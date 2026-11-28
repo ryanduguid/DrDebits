@@ -64,8 +64,16 @@ impl Total {
     }
 }
 
+/// `q` in full, to at least 2 places: a price read from decimal text, and a
+/// cost from such prices and whole token counts, always ends.
+fn exact(q: &Q) -> String {
+    let full = |places| gate::number(&gate::decimal(q, places)).is_some_and(|(r, ..)| r.equals(q));
+    let places = (2..=40).find(|&p| full(p)).unwrap_or(40);
+    gate::decimal(q, places)
+}
+
 fn usd(q: &Q) -> String {
-    format!("${} USD", gate::decimal(q, 6))
+    format!("${} USD", exact(q))
 }
 
 fn ms(q: &Q) -> String {
@@ -93,8 +101,8 @@ pub fn usage_lines(
         let priced = match (price, &model) {
             (Some(p), _) => format!(
                 "${} input and ${} output per million tokens",
-                gate::decimal(&p.input_per_million, 6),
-                gate::decimal(&p.output_per_million, 6)
+                exact(&p.input_per_million),
+                exact(&p.output_per_million)
             ),
             (None, Some(m)) if pricing.is_some() => format!("no price for model {m}"),
             _ => "price not recorded".into(),

@@ -255,10 +255,10 @@ fn compare_usage_prices_each_answer_and_never_shows_a_missing_figure_as_zero() {
         usage,
         format!(
             "prices as of 2026-11-29 from the pricing file; a figure an answers file does not record reads not recorded\n\
-             a repeat 1: {a}; model model-a; $3.000000 input and $15.000000 output per million tokens\n\
-             a repeat 1 {}: cost $0.006000 USD, latency 1500 ms\n\
-             a repeat 1 {}: cost $0.007500 USD, latency 900 ms\n\
-             a total over 2 answers: cost $0.013500 USD, latency 2400 ms\n\
+             a repeat 1: {a}; model model-a; $3.00 input and $15.00 output per million tokens\n\
+             a repeat 1 {}: cost $0.006 USD, latency 1500 ms\n\
+             a repeat 1 {}: cost $0.0075 USD, latency 900 ms\n\
+             a total over 2 answers: cost $0.0135 USD, latency 2400 ms\n\
              b repeat 1: {b}; model model-z; no price for model model-z\n\
              b repeat 1 {}: cost not recorded, latency not recorded\n\
              b repeat 1 {}: cost not recorded, latency not recorded\n\
@@ -285,6 +285,36 @@ fn compare_usage_prices_each_answer_and_never_shows_a_missing_figure_as_zero() {
         "b total over 0 answers: cost not recorded, latency not recorded\n".to_string(),
     ] {
         assert!(out.contains(&line), "{line}\n{out}");
+    }
+
+    // A total over answers that only partly record a figure is no total, and
+    // a cost below a millionth of a dollar is shown in full.
+    let tiny = write(
+        dir.path(),
+        "tiny.json",
+        r#"{"as_of": "2026-11-29", "models": [{"name": "model-a", "input_per_million": "0.01", "output_per_million": "0.01"}]}"#,
+    );
+    let mixed = write(
+        dir.path(),
+        "mixed.json",
+        &recorded(
+            Some("model-a"),
+            r#", "input_tokens": 1, "output_tokens": 0, "latency_ms": 5"#,
+            r#", "input_tokens": 1"#,
+        ),
+    );
+    let partial = run(&["--a", &a, "--b", &mixed, "--usage", "--pricing", &tiny]);
+    assert_eq!(partial.code, 0, "{}", partial.stderr);
+    for line in [
+        format!("b repeat 1: {mixed}; model model-a; $0.01 input and $0.01 output per million tokens
+"),
+        format!("b repeat 1 {}: cost $0.00000001 USD, latency 5 ms
+", ids[0]),
+        "b total over 2 answers: cost not recorded (1 of 2 answers lack it), latency not recorded (1 of 2 answers lack it)
+".to_string(),
+    ] {
+        assert!(partial.stdout.contains(&line), "{line}
+{}", partial.stdout);
     }
 
     // Without --usage nothing changes.

@@ -98,7 +98,7 @@ Add `--usage` to print each answer's cost and latency, then each condition's tot
 {"run": {"model": "model-a"}, "answers": {"D7A-001": {"value": "8.77", "authorities": ["s 109N(2) of the Income Tax Assessment Act 1936"], "input_tokens": 1200, "output_tokens": 310, "latency_ms": 2140}}}
 ```
 
-The price comes only from a pricing file you give with `--pricing FILE`, in the form `bench estimate` reads, which here must carry `as_of`, the date you read the prices; the output states that date. Nothing in this repository holds a price. A file's `run.model` picks its row. An answer's cost needs both token counts and a price for its file's model; its latency needs `latency_ms`. A figure that is missing reads `not recorded`, never 0, and a condition's total reads `not recorded` with the number of answers that lack the figure unless every answer has it. Prices and costs are exact decimal arithmetic shown to 6 places in USD.
+The price comes only from a pricing file you give with `--pricing FILE`, in the form `bench estimate` reads, which here must carry `as_of`, the date you read the prices; the output states that date. Nothing in this repository holds a price. A file's `run.model` picks its row. An answer's cost needs both token counts and a price for its file's model; its latency needs `latency_ms`. A figure that is missing reads `not recorded`, never 0, and a condition's total reads `not recorded` with the number of answers that lack the figure unless every answer has it. Prices and costs are in USD, worked and shown in full in exact decimal arithmetic.
 
 ## What 2 naive date methods score
 
