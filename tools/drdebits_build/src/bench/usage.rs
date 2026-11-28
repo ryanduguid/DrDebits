@@ -93,8 +93,8 @@ pub fn usage_lines(
         let priced = match (price, &model) {
             (Some(p), _) => format!(
                 "${} input and ${} output per million tokens",
-                gate::decimal(&p.input_per_million, 2),
-                gate::decimal(&p.output_per_million, 2)
+                gate::decimal(&p.input_per_million, 6),
+                gate::decimal(&p.output_per_million, 6)
             ),
             (None, Some(m)) if pricing.is_some() => format!("no price for model {m}"),
             _ => "price not recorded".into(),

@@ -255,7 +255,7 @@ fn compare_usage_prices_each_answer_and_never_shows_a_missing_figure_as_zero() {
         usage,
         format!(
             "prices as of 2026-11-29 from the pricing file; a figure an answers file does not record reads not recorded\n\
-             a repeat 1: {a}; model model-a; $3.00 input and $15.00 output per million tokens\n\
+             a repeat 1: {a}; model model-a; $3.000000 input and $15.000000 output per million tokens\n\
              a repeat 1 {}: cost $0.006000 USD, latency 1500 ms\n\
              a repeat 1 {}: cost $0.007500 USD, latency 900 ms\n\
              a total over 2 answers: cost $0.013500 USD, latency 2400 ms\n\
