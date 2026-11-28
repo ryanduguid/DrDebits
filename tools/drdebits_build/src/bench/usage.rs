@@ -64,12 +64,15 @@ impl Total {
     }
 }
 
-/// `q` in full, to at least 2 places: a price read from decimal text, and a
-/// cost from such prices and whole token counts, always ends.
+/// `q` in full, to at least 2 places. A price is read from decimal text, so
+/// its denominator is a power of 10 (times 100 for a percentage), and a cost
+/// of whole token counts at such prices has one too: the search always ends,
+/// at no more places than the price shows plus 8.
 fn exact(q: &Q) -> String {
-    let full = |places| gate::number(&gate::decimal(q, places)).is_some_and(|(r, ..)| r.equals(q));
-    let places = (2..=40).find(|&p| full(p)).unwrap_or(40);
-    gate::decimal(q, places)
+    (2..)
+        .map(|p| gate::decimal(q, p))
+        .find(|shown| gate::number(shown).is_some_and(|(r, ..)| r.equals(q)))
+        .expect("a terminating decimal")
 }
 
 fn usd(q: &Q) -> String {

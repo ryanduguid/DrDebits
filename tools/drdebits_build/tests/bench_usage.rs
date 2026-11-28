@@ -292,7 +292,16 @@ fn compare_usage_prices_each_answer_and_never_shows_a_missing_figure_as_zero() {
     let tiny = write(
         dir.path(),
         "tiny.json",
-        r#"{"as_of": "2026-11-29", "models": [{"name": "model-a", "input_per_million": "0.01", "output_per_million": "0.01"}]}"#,
+        r#"{"as_of": "2026-11-29", "models": [{"name": "model-a", "input_per_million": "0.01", "output_per_million": "0.01"}, {"name": "model-fine", "input_per_million": "0.0000000000000000000000000000000000001", "output_per_million": "0"}]}"#,
+    );
+    let fine = write(
+        dir.path(),
+        "fine.json",
+        &recorded(
+            Some("model-fine"),
+            r#", "input_tokens": 1, "output_tokens": 0"#,
+            "",
+        ),
     );
     let mixed = write(
         dir.path(),
@@ -303,9 +312,15 @@ fn compare_usage_prices_each_answer_and_never_shows_a_missing_figure_as_zero() {
             r#", "input_tokens": 1"#,
         ),
     );
-    let partial = run(&["--a", &a, "--b", &mixed, "--usage", "--pricing", &tiny]);
+    let partial = run(&["--a", &fine, "--b", &mixed, "--usage", "--pricing", &tiny]);
     assert_eq!(partial.code, 0, "{}", partial.stderr);
     for line in [
+        format!(
+            "a repeat 1 {}: cost $0.{}1 USD, latency not recorded
+",
+            ids[0],
+            "0".repeat(42)
+        ),
         format!("b repeat 1: {mixed}; model model-a; $0.01 input and $0.01 output per million tokens
 "),
         format!("b repeat 1 {}: cost $0.00000001 USD, latency 5 ms
