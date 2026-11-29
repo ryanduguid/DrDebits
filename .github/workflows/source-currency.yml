@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned toolchain
-        run: rustup toolchain install 1.99 --profile minimal
+        run: rustup toolchain install 1.100 --profile minimal
 
       - name: Build the checker
         run: cargo build --locked --release
