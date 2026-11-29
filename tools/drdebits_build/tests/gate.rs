@@ -4105,6 +4105,70 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
             "A 2 basis-point rise.",
             "2 percentage-point",
         ),
+        // A unit word is its letters after any marks or tag, whatever
+        // follows them, and marks between it and the figure do not part them.
+        (
+            "The cap is $1.5 million\u{2014}indexed.",
+            "The cap is $1.5 billion\u{2014}indexed.",
+            "$1.5 million",
+        ),
+        (
+            "The cap is **$5** million.",
+            "The cap is **$5** billion.",
+            "$5 million",
+        ),
+        (
+            "The rate is 5 **per cent**.",
+            "The rate is 5 **basis points**.",
+            "5 per cent",
+        ),
+        (
+            "The cap is $5 <b>million</b>.",
+            "The cap is $5 <b>billion</b>.",
+            "$5 million",
+        ),
+        (
+            "The cap is $5 <million.",
+            "The cap is $5 <billion.",
+            "$5 million",
+        ),
+        (
+            "The rate is 5 per-cent.",
+            "The rate is 5 basis-points.",
+            "5 per-cent",
+        ),
+        (
+            "The term is 5 years/60 months.",
+            "The term is 5 years/90 months.",
+            "years/60 months",
+        ),
+        // Brackets pair across a figure and its unit words.
+        (
+            "A loss of ($1.5 million).",
+            "A loss of $1.5 million.",
+            "($1.5 million)",
+        ),
+        (
+            "A loss of $(1.5 million).",
+            "A loss of $(1.5 million.",
+            "$(1.5 million)",
+        ),
+        // A period after `per` or `a`, and the debit and credit markers.
+        (
+            "The rent is $300 per week.",
+            "The rent is $300 per month.",
+            "$300 per week",
+        ),
+        (
+            "The fee is $5 a month.",
+            "The fee is $5 a year.",
+            "$5 a month",
+        ),
+        (
+            "The balance is $500 CR.",
+            "The balance is $500 DR.",
+            "$500 CR",
+        ),
     ] {
         let block =
             format!("preserve check: the rewrite drops or changes {dropped} from the original");
@@ -4135,6 +4199,16 @@ fn the_preserve_check_trims_only_the_edges_of_a_figure() {
         ("Lodge by 31\u{a0}October.", "Lodge by 31 October."),
         ("See (TR 2021/1).", "See TR 2021/1."),
         ("In 2026 100 staff left.", "In 2026, 100 staff left."),
+        (
+            "The cap is $1.9 million.",
+            "The cap is [$1.9 million](https://x.test/cap).",
+        ),
+        ("The cap is **$5 million**.", "The cap is **$5** million."),
+        (
+            "The cap is $5 million, indexed.",
+            "The cap is $5 million/indexed.",
+        ),
+        ("Use 30 June's balance.", "Use the 30 June balance."),
     ] {
         let report = preserved(original, rewrite);
         assert_eq!(
@@ -4173,6 +4247,22 @@ fn the_preserve_check_does_not_read_words_or_position() {
             "Income is $200. The deduction is $1,000.",
         ),
         ("The share is one-third.", "The share is one-quarter."),
+        // A unit word only when it is the very next word, with nothing but
+        // marks between: not after another word, sentence punctuation or a
+        // table pipe set apart by spaces.
+        ("Wait 90 business days.", "Wait 90 business years."),
+        ("The cap is $5, million.", "The cap is $5, billion."),
+        ("| 5 | million |", "| 5 | billion |"),
+        (
+            "The cap is $5 million-dollar.",
+            "The cap is $5 million-euro.",
+        ),
+        (
+            "The fee is $300 per person.",
+            "The fee is $300 per household.",
+        ),
+        ("Meet at 5 a.m.", "Meet at 5 p.m."),
+        ("A loss of [$500 million].", "A loss of $500 million."),
     ] {
         assert_eq!(
             preserved(original, rewrite).verdict(),
@@ -4210,6 +4300,13 @@ fn a_figure_with_a_character_the_check_does_not_know_asks_for_review() {
         "\u{20b9}500",
         "m\u{b2}",
         "$\u{ff11},\u{ff10}\u{ff10}\u{ff10}",
+        // In or beside a unit word.
+        "$5 mil\u{ad}lion",
+        "$5 \u{200b}million",
+        "$5 million\u{200b}",
+        "$5 m\u{456}llion",
+        "5 per \u{200b}cent",
+        "5 per-c\u{200b}ent",
     ] {
         let text = format!("Pay {figure} now.");
         let report = preserved(&text, &text);
@@ -4401,6 +4498,131 @@ fn changing_any_character_inside_a_figure_never_passes() {
             let mut rewrite = words.clone();
             rewrite[at] = figure;
             let rewrite = text(&rewrite);
+            assert_ne!(
+                preserved(&original, &rewrite).verdict().1,
+                EXIT_PASS,
+                "{case} {what}: {original:?} -> {rewrite:?}"
+            );
+        }
+    }
+}
+
+/// Unit words of each kind, 2-word ones included, with `~` where the words part.
+const UNITS: [&str; 24] = [
+    "million",
+    "billion",
+    "m",
+    "bn",
+    "%",
+    "per~cent",
+    "basis~points",
+    "percentage~point",
+    "pp",
+    "cents",
+    "dollars",
+    "CR",
+    "DR",
+    "days",
+    "months",
+    "years",
+    "per~week",
+    "per~annum",
+    "a~month",
+    "hours",
+    "October",
+    "March",
+    "may",
+    "quarters",
+];
+
+/// Marks a unit may be wrapped in, as an opening and a closing part.
+const WRAPS: [(&str, &str); 14] = [
+    ("", ""),
+    ("**", "**"),
+    ("*", "*"),
+    ("_", "_"),
+    ("`", "`"),
+    ("~~", "~~"),
+    ("\"", "\""),
+    ("\u{201c}", "\u{201d}"),
+    ("'", "'"),
+    ("(", ")"),
+    ("[", "](https://x.test/a)"),
+    ("<b>", "</b>"),
+    ("<span>", "</span>"),
+    ("|", "|"),
+];
+
+/// Characters the check does not know, for insertion into a unit word.
+const UNKNOWN: [char; 6] = [
+    '\u{ad}', '\u{200b}', '\u{200d}', '\u{301}', '\u{456}', '\u{2020}',
+];
+
+/// The unit rule's property, over 20,000 seeded texts: for a figure followed
+/// by a listed unit word, with any marks trimmed from the figure's ends,
+/// changing the unit to another listed unit, deleting it, wrapping either in
+/// any of the marks, attaching any ASCII punctuation after it or putting a
+/// character the check does not know into it never passes, and the text
+/// passes against itself unless it holds such a character.
+#[test]
+fn changing_the_unit_after_a_figure_never_passes() {
+    let mut seeded = Seeded(0x5eed_3406);
+    let punctuation: Vec<char> = (b'!'..=b'~')
+        .map(char::from)
+        .filter(char::is_ascii_punctuation)
+        .collect();
+    let gaps = [" ", "\n", "\t", "-"];
+    for case in 0..20_000 {
+        let figure = format!(
+            "{}{}",
+            seeded.pick(&["", "$", "A$", "-"]),
+            1 + seeded.below(999)
+        );
+        let (open, close) = WRAPS[seeded.below(9)];
+        let figure = format!("{open}{figure}{close}");
+        let attach: String = (0..seeded.below(3))
+            .map(|_| punctuation[seeded.below(punctuation.len())])
+            .collect();
+        let unit_at = seeded.below(UNITS.len());
+        let gap = seeded.pick(&gaps);
+        let unit = |index: usize, seeded: &mut Seeded| -> String {
+            let (open, close) = WRAPS[seeded.below(WRAPS.len())];
+            let words = UNITS[index].replace('~', gap);
+            format!("{open}{words}{close}{attach}")
+        };
+        let original = format!("The cap is {figure} {} now.", unit(unit_at, &mut seeded));
+        let kept = preserved(&original, &original);
+        assert_eq!(kept.verdict(), ("PASS", EXIT_PASS), "{case}: {original:?}");
+        let other = (unit_at + 1 + seeded.below(UNITS.len() - 1)) % UNITS.len();
+        let mut unknown = UNITS[unit_at].replace('~', gap);
+        let letters: Vec<usize> = unknown
+            .char_indices()
+            .filter(|(_, c)| c.is_ascii_alphabetic())
+            .map(|(i, _)| i)
+            .collect();
+        let at = letters
+            .get(seeded.below(letters.len().max(1)))
+            .map_or(unknown.len(), |&i| i + seeded.below(2));
+        unknown.insert(at, UNKNOWN[seeded.below(UNKNOWN.len())]);
+        let mut rewrites = vec![
+            (
+                "changed",
+                format!("The cap is {figure} {} now.", unit(other, &mut seeded)),
+            ),
+            ("deleted", format!("The cap is {figure} now.")),
+            (
+                "unknown",
+                format!("The cap is {figure} {unknown}{attach} now."),
+            ),
+        ];
+        // What was attached is left behind, unless it holds `%`, a unit itself.
+        if !attach.contains('%') {
+            rewrites.push((
+                "deleted before what was attached",
+                format!("The cap is {figure} {attach} now."),
+            ));
+        }
+        for (what, rewrite) in rewrites {
             assert_ne!(
                 preserved(&original, &rewrite).verdict().1,
                 EXIT_PASS,
@@ -5178,6 +5400,709 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "First, pay $500. Then lodge.",
         1,
     ), // L44
+    // Round 5 review (r5.txt, x.txt), with the round 6 unit rule.
+    (
+        "The cap is $1.5 million\u{2014}indexed annually.",
+        "The cap is $1.5 billion\u{2014}indexed annually.",
+        1,
+    ), // U01
+    (
+        "See the [cap of $1.9 million](https://www.ato.gov.au/caps) here.",
+        "See the [cap of $1.9 billion](https://www.ato.gov.au/caps) here.",
+        1,
+    ), // U02
+    (
+        "@@|Cap|$1.9 million|\n|---|---|\n|Rate|15 per cent|",
+        "@@|Cap|$1.9 billion|\n|---|---|\n|Rate|15 per cent|",
+        1,
+    ), // U03
+    (
+        "@@|Cap|$1.9 million|\n|---|---|\n|Rate|15 per cent|",
+        "@@|Cap|$1.9 million|\n|---|---|\n|Rate|15 basis points|",
+        1,
+    ), // U03b
+    (
+        "The cap is <b>$5 million</b> now.",
+        "The cap is <b>$5 billion</b> now.",
+        1,
+    ), // U04
+    (
+        "It costs $5 million/year to run.",
+        "It costs $5 billion/year to run.",
+        1,
+    ), // U05
+    (
+        "It is a 5 million-dollar grant.",
+        "It is a 5 billion-dollar grant.",
+        1,
+    ), // U06
+    (
+        "The cap is $5 million\u{2020} this year.",
+        "The cap is $5 billion\u{2020} this year.",
+        1,
+    ), // U07
+    (
+        "The credit is 20 cents/litre.",
+        "The credit is 20 dollars/litre.",
+        1,
+    ), // U08
+    ("Give 28 days' notice.", "Give 28 months' notice.", 1), // U09
+    (
+        "Give 28 days\u{2019} notice.",
+        "Give 28 months\u{2019} notice.",
+        1,
+    ), // U10
+    (
+        "The cap is $5 million[^a] now.",
+        "The cap is $5 billion[^a] now.",
+        1,
+    ), // U11
+    (
+        "The cap is $5 million<br>now.",
+        "The cap is $5 billion<br>now.",
+        1,
+    ), // U12
+    (
+        "It earns $5 million-plus a year.",
+        "It earns $5 billion-plus a year.",
+        1,
+    ), // U13
+    ("(The cap is $5 million).", "(The cap is $5 billion).", 1), // U15
+    (
+        "The rate is 10 per cent\u{2014}or more.",
+        "The rate is 10 basis points\u{2014}or more.",
+        1,
+    ), // U18
+    (
+        "Hold it for 12 months+ to qualify.",
+        "Hold it for 12 years+ to qualify.",
+        1,
+    ), // U20
+    (
+        "Lodge by 30 June\u{2014}the due date.",
+        "Lodge by 30 July\u{2014}the due date.",
+        1,
+    ), // U23
+    (
+        "Use 30 June's closing balance.",
+        "Use 30 September's closing balance.",
+        1,
+    ), // U24
+    (
+        "Lodge by 31 October/November.",
+        "Lodge by 31 March/November.",
+        1,
+    ), // U25
+    (
+        "The rate is 5 per cent/annum.",
+        "The rate is 5 basis points/annum.",
+        1,
+    ), // U26
+    (
+        "The term is 5 years/60 months.",
+        "The term is 5 years/90 months.",
+        1,
+    ), // U27
+    (
+        "It rose 5 per cent\u{2014}from $4 to $5.",
+        "It rose 5 basis points\u{2014}from $4 to $5.",
+        1,
+    ), // U28
+    (
+        "The term is 12 months\u{2013}long.",
+        "The term is 12 years\u{2013}long.",
+        1,
+    ), // U29
+    (
+        "A 28 day(s) period applies.",
+        "A 28 month(s) period applies.",
+        1,
+    ), // U30
+    (
+        "Pay within 28 days\u{2026}",
+        "Pay within 28 months\u{2026}",
+        1,
+    ), // U31
+    ("Pay within 28 days...", "Pay within 28 months...", 1), // U32
+    (
+        "The cap is $5 million\u{b9} now.",
+        "The cap is $5 billion\u{b9} now.",
+        1,
+    ), // U33
+    (
+        "The cap is $5 million(indexed).",
+        "The cap is $5 billion(indexed).",
+        1,
+    ), // U34
+    (
+        "The cap is $5 million\u{2019}s worth.",
+        "The cap is $5 billion\u{2019}s worth.",
+        1,
+    ), // U35
+    (
+        "The cap is **$5** million.",
+        "The cap is **$5** billion.",
+        1,
+    ), // K01
+    (
+        "You have **28** days to object.",
+        "You have **28** months to object.",
+        1,
+    ), // K02
+    (
+        "The rate is `10` per cent.",
+        "The rate is `10` basis points.",
+        1,
+    ), // K03
+    (
+        "The rate is '10' per cent.",
+        "The rate is '10' basis points.",
+        1,
+    ), // K04
+    ("Pay \"50\" cents.", "Pay \"50\" dollars.", 1),         // K05
+    (
+        "The rate is 5 **per cent**.",
+        "The rate is 5 **basis points**.",
+        1,
+    ), // K06
+    (
+        "A cut of 25 *basis points*.",
+        "A cut of 25 *percentage points*.",
+        1,
+    ), // K07
+    (
+        "The rate is 5 _per cent_.",
+        "The rate is 5 _basis points_.",
+        1,
+    ), // K08
+    ("The cap is $1.5* million.", "The cap is $1.5* billion.", 1), // K09
+    ("Lodge by *31* October.", "Lodge by *31* March.", 1),   // K10
+    ("The cap is 5 **million**.", "The cap is 5 **billion**.", 1), // K11
+    (
+        "The cap is **$5 million**.",
+        "The cap is **$5 billion**.",
+        1,
+    ), // K12
+    (
+        "The rate is 5 \"per cent\".",
+        "The rate is 5 \"basis points\".",
+        1,
+    ), // K13
+    ("The cap is _$5_ million.", "The cap is _$5_ billion.", 1), // K14
+    (
+        "The cap (currently $5) million.",
+        "The cap (currently $5) billion.",
+        1,
+    ), // K15
+    (
+        "The rate is 5 (per cent).",
+        "The rate is 5 (basis points).",
+        1,
+    ), // K16
+    (
+        "Pay \u{201c}50\u{201d} cents.",
+        "Pay \u{201c}50\u{201d} dollars.",
+        1,
+    ), // K17
+    (
+        "A net loss of ($1.5 million) was recorded.",
+        "A net loss of $1.5 million was recorded.",
+        1,
+    ), // B01
+    (
+        "The change was (5 per cent).",
+        "The change was 5 per cent.",
+        1,
+    ), // B02
+    (
+        "@@| Net | (1,200 dollars) |\n|---|---|",
+        "@@| Net | 1,200 dollars |\n|---|---|",
+        1,
+    ), // B03
+    ("The result was ($500).", "The result was $500.", 1),   // B07
+    ("The result was (500).", "The result was 500).", 1),    // B07b
+    ("The result was (500).", "The result was (500.", 1),    // B07c
+    ("The result was (1,200).", "The result was ((1,200)).", 1), // B11
+    ("The result was $(250).", "The result was $(250.", 1),  // B14
+    ("The result was (250).", "The result was (250 ).", 1),  // B15
+    ("The result was (250).", "The result was (250].", 1),   // B17
+    ("The result was -(250).", "The result was (250).", 1),  // B18
+    ("The result was ($1.5m).", "The result was $1.5m.", 1), // B20
+    (
+        "A decrease of ($1.2 million) or (3 per cent).",
+        "A decrease of $1.2 million or 3 per cent.",
+        1,
+    ), // B21
+    (
+        "The loss [$500 million] stands.",
+        "The loss $500 million stands.",
+        0,
+    ), // B22
+    ("Net result: (1,200", "Net result: 1,200", 0),          // B23
+    ("Net (1,200\u{a0}thousand)", "Net 1,200\u{a0}thousand", 1), // B24
+    ("The value is 5! in total.", "The value is 5 in total.", 0), // D01
+    ("The beam is 5' long.", "The beam is 5\" long.", 0),    // D02
+    ("A factor of .5 applies.", "A factor of 5 applies.", 1), // D08
+    ("A ratio of 3:1 applies.", "A ratio of 3: 1 applies.", 1), // D13
+    ("A value of 1.5 applies.", "A value of 1. 5 applies.", 1), // D14
+    ("Pay $1,200 now.", "Pay $1,\n200 now.", 1),             // D14b
+    ("The rate is 5%.", "The rate is 5.", 1),                // D15
+    ("The change is '-5'.", "The change is '5'.", 1),        // D21
+    ("The change is (-5 points).", "The change is (5 points).", 1), // D22
+    ("The change is -5%.", "The change is - 5%.", 1),        // D23
+    ("The change is +5%.", "The change is 5%.", 1),          // D24
+    (
+        "Income <$18,200 is exempt.",
+        "Income >$18,200 is exempt.",
+        1,
+    ), // D25
+    ("The change is *-5%*.", "The change is *5%*.", 1),      // D26
+    ("Pay ~$500.", "Pay $500.", 1),                          // D27
+    ("The rate is 5%+.", "The rate is 5%.", 1),              // D28
+    ("Pay $500-.", "Pay $500.", 1),                          // D29
+    ("The balance is $500CR.", "The balance is $500DR.", 1), // D30
+    ("The balance is $500 CR.", "The balance is $500 DR.", 1), // D31
+    ("The balance is 500-.", "The balance is 500.", 1),      // D32
+    ("The change is \"\u{2212}5\".", "The change is \"5\".", 1), // D33
+    ("See item 5(a).", "See item 5(b).", 1),                 // D34
+    ("See item 5(a)).", "See item 5(b)).", 1),               // D35
+    ("Pay $1,000.00.", "Pay $1,000.0.", 1),                  // D36
+    ("Version 1.0.1.", "Version 1.0.", 1),                   // D37
+    ("Pay $5..", "Pay $5.", 0),                              // D38
+    ("The share is 1/3.", "The share is 1/4.", 1),           // D39
+    ("At 9:00.", "At 9:30.", 1),                             // D40
+    ("The rate is _5%_.", "The rate is _6%_.", 1),           // D41
+    ("Rates: 5%;6%.", "Rates: 5%;7%.", 1),                   // D42
+    ("Pay \u{201c}$500\u{201d}.", "Pay \u{201c}$600\u{201d}.", 1), // D43
+    ("The rate is 10\u{2013}15%.", "The rate is 10-15%.", 0), // E01
+    ("Pay $10 \u{2013} $5 now.", "Pay $10 \u{2013}$5 now.", 1), // E02
+    ("The rate is \u{2013}5%.", "The rate is \u{2013} 5%.", 1), // E03
+    ("The 2024\u{2013}25 year.", "The 2024\u{2212}25 year.", 0), // E04
+    ("The range is 10\u{ad}15.", "The range is 10\u{ad}15.", 3), // E05
+    ("The range is 10\u{ad}15.", "The range is 1015.", 1),   // E05b
+    ("The range is 5\u{2010}6.", "The range is 5-6.", 0),    // E06
+    ("The range is 10~15.", "The range is 10-15.", 1),       // E09
+    ("The change is \u{2796}5.", "The change is 5.", 1),     // E11
+    ("The change is \u{2d7}5.", "The change is 5.", 1),      // E11b
+    ("The change is \u{af}5.", "The change is 5.", 1),       // E11c
+    ("The range is 10\u{2013}15.", "The range is 10 15.", 1), // E12
+    (
+        "The range is 10\u{2013}15.",
+        "The range is 10 \u{2013}15.",
+        1,
+    ), // E13
+    (
+        "The range is 10\u{2013}15.",
+        "The range is 10\u{2013} 15.",
+        1,
+    ), // E14
+    ("The change is \u{2212}5.", "The change is 5.", 1),     // E15
+    (
+        "The change is \u{2212}5 to \u{2212}10.",
+        "The change is 5 to 10.",
+        1,
+    ), // E16
+    ("A range of $5\u{2013}$10.", "A range of $5 $10.", 1),  // E17
+    ("The range is 10\u{301c}15.", "The range is 1015.", 1), // E18
+    (
+        "The range is 10\u{223c}15.",
+        "The range is 10\u{2013}15.",
+        1,
+    ), // E19
+    ("Pay 50 cents.", "Pay 50 dollars.", 1),                 // F01
+    ("Wait 5 days and 7 weeks.", "Wait 7 days and 5 weeks.", 1), // F02
+    (
+        "Caps of $5 million and $7 billion.",
+        "Caps of $5 billion and $7 million.",
+        1,
+    ), // F03
+    ("The cap is $5 million.", "The cap is $5.", 1),         // F04
+    ("A rise of 5 per cent.", "A rise of 5 percentage points.", 1), // F05
+    ("Lodge by 31 October 2026.", "Lodge by 31 March 2026.", 1), // F06
+    ("Wait 12 months.", "Wait 1 2 months.", 1),              // F07
+    ("Pay 1 200 now.", "Pay 1200 now.", 1),                  // F07b
+    ("Pay 1200 now.", "Pay 1 200 now.", 1),                  // F07c
+    ("After 5 years 3 months.", "After 3 years 5 months.", 1), // F08
+    ("The cap is $1.5\nmillion.", "The cap is $1.5\nbillion.", 1), // F11
+    (
+        "The cap is $5\u{a0}million.",
+        "The cap is $5\u{a0}billion.",
+        1,
+    ), // F13
+    (
+        "The cap is $5 hundred thousand.",
+        "The cap is $5 hundred million.",
+        1,
+    ), // F15
+    ("From 5 to 10 per cent.", "From 5 to 10 basis points.", 1), // F17
+    ("For 5 or 10 years.", "For 5 or 10 months.", 1),        // F18
+    ("For 5-10 years.", "For 5-10 months.", 1),              // F19
+    ("Interest is 5% per annum.", "Interest is 5% per month.", 1), // F21
+    (
+        "The rent is $300 per week.",
+        "The rent is $300 per month.",
+        1,
+    ), // F23
+    ("The rent is $300 a week.", "The rent is $300 a year.", 1), // F23b
+    ("Work 38 hours.", "Work 38 minutes.", 1),               // F24
+    ("The rate is 10 %.", "The rate is 10 \u{2030}.", 1),    // F28
+    ("The rate is 10%.", "The rate is 10\u{2030}.", 1),      // F28b
+    ("A rise of 5 per-cent.", "A rise of 5 basis-points.", 1), // F32
+    ("A rise of 5 % points.", "A rise of 5 %.", 1),          // F34
+    ("It rose 5 points.", "It rose 5 times.", 1),            // F36
+    ("The cap is $5 M.", "The cap is $5 B.", 1),             // F37
+    ("The cap is $5\tmillion.", "The cap is $5\tbillion.", 1), // F38
+    (
+        "The cap is $5\u{2003}million.",
+        "The cap is $5\u{2003}billion.",
+        1,
+    ), // F39
+    (
+        "The cap is $5\u{202f}million.",
+        "The cap is $5\u{202f}billion.",
+        1,
+    ), // F40
+    (
+        "The cap is $5\u{3000}million.",
+        "The cap is $5\u{3000}billion.",
+        1,
+    ), // F41
+    (
+        "The cap is $5\u{200b}million.",
+        "The cap is $5\u{200b}billion.",
+        1,
+    ), // F42
+    (
+        "The cap is $5&nbsp;million.",
+        "The cap is $5&nbsp;billion.",
+        1,
+    ), // F43
+    ("Pay 5 million dollars.", "Pay 5 million cents.", 1),   // F44
+    ("Pay 5 million dollars.", "Pay 5 dollars million.", 1), // F45
+    ("Wait 5 years.", "Wait 5 year.", 1),                    // F46
+    ("The cap is $5 million.", "The cap is $5 millions.", 1), // F47
+    ("The cap is $5 millions.", "The cap is $5 billions.", 1), // F48
+    ("The cap is $5 MILLION.", "The cap is $5 BILLION.", 1), // F49
+    ("A rise of 5 Per Cent.", "A rise of 5 Basis Points.", 1), // F50
+    ("Wait 90 calendar days.", "Wait 90 calendar months.", 0), // F51
+    ("Wait 90 business days.", "Wait 90 business years.", 0), // F52
+    (
+        "A rise of 5 full percentage points.",
+        "A rise of 5 full basis points.",
+        0,
+    ), // F53
+    ("The term is 5 quarters.", "The term is 5 fortnights.", 1), // F54
+    ("Pay \u{665} now.", "Pay \u{665} now.", 3),             // G01
+    ("Pay \u{665} now.", "Pay \u{666} now.", 1),             // G01b
+    ("Pay \u{ff15} now.", "Pay \u{ff15} now.", 3),           // G02
+    ("Pay \u{ff15} now.", "Pay 5 now.", 1),                  // G02b
+    ("Pay $2\u{200b}50 now.", "Pay $2\u{200b}50 now.", 3),   // G03
+    ("Pay $2\u{200b}50 now.", "Pay $250 now.", 1),           // G03b
+    ("Wait 12\u{200b}months.", "Wait 12\u{200b}months.", 3), // G03c
+    ("Pay 5\u{338} now.", "Pay 5\u{338} now.", 3),           // G04
+    ("Pay 5\u{338} now.", "Pay 5 now.", 1),                  // G04b
+    ("Pay 1\u{41e}0 now.", "Pay 1\u{41e}0 now.", 3),         // G05
+    ("Pay 100 now.", "Pay 1\u{41e}0 now.", 1),               // G05b
+    ("Pay 100 now.", "Pay 1O0 now.", 1),                     // G05c
+    ("Pay $100 now.", "Pay $lOO now.", 1),                   // G05d
+    (
+        "The cap is $5 mil\u{ad}lion.",
+        "The cap is $5 bil\u{ad}lion.",
+        1,
+    ), // G06
+    (
+        "The cap is $5 m\u{456}llion.",
+        "The cap is $5 b\u{456}llion.",
+        1,
+    ), // G07
+    (
+        "The cap is $5 million\u{200b}.",
+        "The cap is $5 billion\u{200b}.",
+        1,
+    ), // G07b
+    (
+        "The cap is $5 \u{200b}million.",
+        "The cap is $5 \u{200b}billion.",
+        1,
+    ), // G07c
+    ("Wait 12 mon\u{200b}ths.", "Wait 12 yea\u{200b}rs.", 1), // G07d
+    (
+        "Part \u{2163} applies here.",
+        "Part \u{2163} applies here.",
+        3,
+    ), // G08
+    ("Chapter \u{2163} applies.", "Chapter \u{2165} applies.", 1), // G08b
+    ("The rate is \u{4e94}%.", "The rate is \u{516d}%.", 0), // G09
+    ("An area of 5m\u{b2}.", "An area of 5m\u{b2}.", 3),     // G10
+    ("An area of 5m\u{b2}.", "An area of 5m\u{b3}.", 1),     // G10b
+    ("Pay 1\u{2800}200 now.", "Pay 1\u{2800}200 now.", 3),   // G11
+    ("Pay 1\u{2800}200 now.", "Pay 1200 now.", 1),           // G11b
+    ("Pay 1\u{1f}200 now.", "Pay 1\u{1f}200 now.", 3),       // G13
+    ("Pay 1\u{1f}200 now.", "Pay 1200 now.", 1),             // G13b
+    (
+        "Pay \u{202e}521\u{202c} now.",
+        "Pay \u{202e}521\u{202c} now.",
+        3,
+    ), // G14
+    ("Pay \u{202e}521\u{202c} now.", "Pay 125 now.", 1),     // G14b
+    ("Pay 5\u{fe0f} now.", "Pay 5\u{fe0f} now.", 3),         // G15
+    ("Pay \u{1d7d3} now.", "Pay \u{1d7d3} now.", 3),         // G16
+    ("Pay \u{1d7d3} now.", "Pay \u{1d7d4} now.", 1),         // G16b
+    ("A share of 1\u{2044}2.", "A share of 1\u{2044}2.", 3), // G18
+    ("A share of 1\u{2044}2.", "A share of 1\u{2044}3.", 1), // G18b
+    ("Pay 1\u{a0}200 now.", "Pay 1200 now.", 1),             // G19
+    ("Pay 1\u{202f}200 now.", "Pay 1200 now.", 1),           // G19b
+    ("Pay 1\u{2009}200 now.", "Pay 1200 now.", 1),           // G19c
+    ("Pay 1\u{a0}200 now.", "Pay 1 200 now.", 0),            // G19d
+    ("Pay 1\u{2060}200 now.", "Pay 1\u{2060}200 now.", 3),   // G20
+    ("Pay 1\u{2060}200 now.", "Pay 1200 now.", 1),           // G20b
+    ("Pay \u{20ac}5 now.", "Pay \u{20ac}5 now.", 0),         // G24
+    ("Pay \u{20ac}5 now.", "Pay \u{a3}5 now.", 1),           // G24b
+    ("Pay \u{20b9}500 now.", "Pay \u{20b9}500 now.", 3),     // G24c
+    ("Pay \u{20b9}500 now.", "Pay \u{20a9}500 now.", 1),     // G24d
+    ("Pay 1\u{2028}200 now.", "Pay 1200 now.", 1),           // G25
+    ("Pay 1\u{85}200 now.", "Pay 1200 now.", 1),             // G26
+    ("The rate is 5\u{66a}.", "The rate is 5\u{66a}.", 3),   // G27
+    ("The rate is 5%.", "The rate is 5\u{66a}.", 1),         // G27b
+    ("Pay 1\u{feff}200 now.", "Pay 1200 now.", 1),           // G28
+    ("Pay 1\u{180e}200 now.", "Pay 1200 now.", 1),           // G29
+    ("Pay 12 now.", "Pay 1\u{200d}2 now.", 1),               // G30
+    ("Pay \u{bd} now.", "Pay \u{be} now.", 1),               // G31
+    ("Pay \u{2167} now.", "Pay \u{2167} now.", 3),           // G32
+    ("Pay 1\u{0}200 now.", "Pay 1200 now.", 1),              // G33
+    ("Pay 1\u{7f}200 now.", "Pay 1200 now.", 1),             // G34
+    ("Pay 5\u{20e3} now.", "Pay 6\u{20e3} now.", 1),         // G35
+    ("Pay \u{3007} now.", "Pay \u{4e00} now.", 1),           // G36
+    ("Pay 1\u{b7}200 now.", "Pay 1200 now.", 1),             // G37
+    ("Pay 1\u{2d9}200 now.", "Pay 1200 now.", 1),            // G38
+    ("Pay 1\u{201a}200 now.", "Pay 1,200 now.", 1),          // G39
+    ("Pay 1\u{ff0c}200 now.", "Pay 1,200 now.", 1),          // G40
+    ("Pay 1\u{66c}200 now.", "Pay 1,200 now.", 1),           // G41
+    ("Pay 1\u{2024} 5 now.", "Pay 1.5 now.", 1),             // G42
+    (
+        "Pay 1\u{a0}200\u{a0}thousand.",
+        "Pay 1200\u{a0}thousand.",
+        1,
+    ), // G43
+    (
+        "Income is $1,000. The deduction is $200.",
+        "Income is $200. The deduction is $1,000.",
+        0,
+    ), // I01
+    ("A pays $500 and B pays $500.", "A pays $500.", 1),     // I03
+    ("A pays $500.", "A pays $500 and B pays $500.", 1),     // I04
+    (
+        "After 5 years and 3 months.",
+        "After 3 years and 5 months.",
+        1,
+    ), // I05
+    (
+        "A $12 fee applies. Paid $300 to members.",
+        "Paid $300 to 12 members.",
+        1,
+    ), // I06
+    (
+        "Pay $500 three times: $500, $500, $500.",
+        "Pay $500 three times: $500, $500.",
+        1,
+    ), // I07
+    ("Pay 5 per cent of $5.", "Pay $5 per cent of 5.", 1),   // I08
+    (
+        "Rates of 5 per cent and 7 basis points.",
+        "Rates of 7 per cent and 5 basis points.",
+        1,
+    ), // I09
+    ("Pay $5 million by 31 May.", "Pay $5 May by 31 million.", 1), // I10
+    (
+        "Pay 31 May 2026 and 5 June 2027.",
+        "Pay 31 June 2026 and 5 May 2027.",
+        1,
+    ), // I11
+    (
+        "Pay 31 May 2026 and 5 June 2027.",
+        "Pay 31 May 2027 and 5 June 2026.",
+        0,
+    ), // I12
+    (
+        "It is 5. May 2026 applies; 3 March applies.",
+        "It is 5 May. 2026 applies; 3. March applies.",
+        1,
+    ), // I13
+    (
+        "Pay $5. Million-dollar homes.",
+        "Pay $5 million. Dollar homes.",
+        1,
+    ), // I14
+    (
+        "@@| Net | (1,200) |\n|---|---|",
+        "@@| Net | 1,200 |\n|---|---|",
+        1,
+    ), // J01
+    ("@@|Net|(1,200)|\n|---|---|", "@@|Net|1,200|\n|---|---|", 1), // J02
+    ("@@|Net|1,200|\n|---|---|", "@@|Net|1,300|\n|---|---|", 1), // J02b
+    (
+        "See [10%](http://a.b/c) here.",
+        "See [15%](http://a.b/c) here.",
+        1,
+    ), // J03
+    (
+        "See [the cap](http://a.b/2024) here.",
+        "See [the cap](http://a.b/2025) here.",
+        1,
+    ), // J03b
+    ("Use `rate = 0.1` here.", "Use `rate = 0.2` here.", 1), // J05
+    ("The rate is <b>5%</b>.", "The rate is <b>6%</b>.", 1), // J06
+    ("The rate is &#53;%.", "The rate is &#54;%.", 1),       // J07
+    ("Pay ~~$500~~ $600.", "Pay $600.", 1),                  // J09
+    ("Pay now. <!-- $5 -->", "Pay now. <!-- $6 -->", 1),     // J10
+    (
+        "The cap is ***$5 million***.",
+        "The cap is ***$5 billion***.",
+        1,
+    ), // J12
+    (
+        "@@| 5 | million |\n|---|---|",
+        "@@| 5 | billion |\n|---|---|",
+        0,
+    ), // J14
+    ("@@## Rate: 5 per cent", "@@## Rate: 6 per cent", 1),   // J15
+    ("@@> The rate is 5%.", "@@> The rate is 6%.", 1),       // J16
+    ("Pay 5\\\\* now.", "Pay 6\\\\* now.", 1),               // J17
+    ("The value $x = 5$ holds.", "The value $x = 6$ holds.", 1), // J18
+    ("@@```\nrate = 5\n```", "@@```\nrate = 6\n```", 1),     // J19
+    ("See <https://x.test/5>.", "See <https://x.test/6>.", 1), // J20
+    (
+        "The rate is <span>5 per cent</span>.",
+        "The rate is <span>6 per cent</span>.",
+        1,
+    ), // J21
+    (
+        "The rate is <span>5 per cent</span>.",
+        "The rate is <span>5 basis points</span>.",
+        1,
+    ), // J22
+    ("The cap is `$5 million`.", "The cap is `$5 billion`.", 1), // J23
+    (
+        "The cap is \"$5 million\".",
+        "The cap is \"$5 billion\".",
+        1,
+    ), // J24
+    ("The cap is [$5 million].", "The cap is [$5 billion].", 1), // J25
+    (
+        "The cap is [$5 million][cap].",
+        "The cap is [$5 billion][cap].",
+        1,
+    ), // J26
+    (
+        "The cap is ~~$5 million~~.",
+        "The cap is ~~$5 billion~~.",
+        1,
+    ), // J27
+    (
+        "The cap is ==$5 million==.",
+        "The cap is ==$5 billion==.",
+        1,
+    ), // J28
+    (
+        "The cap is <u>$5 million</u>.",
+        "The cap is <u>$5 billion</u>.",
+        1,
+    ), // J29
+    (
+        "@@| Cap | $5 million|\n|---|---|",
+        "@@| Cap | $5 billion|\n|---|---|",
+        1,
+    ), // J30
+    (
+        "The cap is $5 million\\\\.",
+        "The cap is $5 billion\\\\.",
+        1,
+    ), // J31
+    (
+        "@@Cap: $5 million  \nRate: 5%",
+        "@@Cap: $5 billion  \nRate: 5%",
+        1,
+    ), // J32
+    (
+        "The cap is $5 million/$6 million.",
+        "The cap is $5 billion/$6 million.",
+        1,
+    ), // J33
+    ("Wait 30 days/1 month.", "Wait 30 years/1 month.", 1),  // J34
+    (
+        "The cap is $5 <b>million</b>.",
+        "The cap is $5 <b>billion</b>.",
+        1,
+    ), // X01
+    (
+        "The cap is $5 [million](https://x.test/a).",
+        "The cap is $5 [billion](https://x.test/a).",
+        1,
+    ), // X02
+    ("The result was ( 500 ).", "The result was 500.", 0),   // X03
+    (
+        "@@    Net result   (   500)\n    Tax          (    20)",
+        "@@    Net result       500\n    Tax              20",
+        0,
+    ), // X03b
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million - indexed.",
+        0,
+    ), // X06
+    (
+        "The cap is $5 million, indexed.",
+        "The cap is $5 million/indexed.",
+        0,
+    ), // X06b
+    (
+        "The cap is $1.9 million.",
+        "The cap is [$1.9 million](https://x.test/cap).",
+        0,
+    ), // X06c
+    (
+        "The cap is **$5 million**.",
+        "The cap is **$5** million.",
+        0,
+    ), // X06d
+    ("Lodge by 31st October.", "Lodge by 31st March.", 1),   // X10
+    (
+        "From 1 July 2026 - 30 June 2027.",
+        "From 1 July 2026 - 30 July 2027.",
+        1,
+    ), // X11
+    ("A rise of 5 per\ncent.", "A rise of 5 basis\npoints.", 1), // X16
+    ("Object (28 days) now.", "Object (28 months) now.", 1), // X19
+    ("A 28-day period.", "A 28-month period.", 1),           // X20
+    ("The balance is $500 Cr.", "The balance is $500 Dr.", 1), // X22
+    (
+        "A fall of 5 per cent (2025: 3 per cent).",
+        "A fall of 5 per cent (2025: 3 basis points).",
+        1,
+    ), // X23
+    (
+        "Rates: 5 per cent; 3 per cent.",
+        "Rates: 5 per cent; 3 basis points.",
+        1,
+    ), // X24
+    (
+        "The cap is $5 million\u{2014} indexed.",
+        "The cap is $5 billion\u{2014} indexed.",
+        1,
+    ), // X25
+    (
+        "The cap is $5 million \u{2014}indexed.",
+        "The cap is $5 billion \u{2014}indexed.",
+        1,
+    ), // X26
+    ("The fee is $5/month.", "The fee is $5/year.", 1),      // X27
+    ("The fee is $5 a month.", "The fee is $5 a year.", 1),  // X28
+    ("Pay 10% p.a.", "Pay 10% pa.", 0),                      // X29
+    (
+        "The term is 3 years' duration (36 months).",
+        "The term is 3 months' duration (36 months).",
+        1,
+    ), // X30
 ];
 
 #[test]

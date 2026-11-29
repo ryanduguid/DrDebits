@@ -2452,20 +2452,29 @@ const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
 /// emphasis and code marks.
 const QUOTE_MARKS: [char; 9] = ['"', '\'', '‘', '’', '“', '”', '*', '_', '`'];
 /// Bracket pairs. A bracket at an edge of a word with no partner in the word
-/// is trimmed, so `(1,200)` keeps both and `($500` loses its `(`.
+/// is trimmed, so `(1,200)` keeps both and `($500` loses its `(`; see
+/// `unpaired` for the one bracket rule.
 const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+/// The marks skipped before a unit word's letters and allowed between the
+/// words a figure joins: the quotation, emphasis and code marks, each bracket,
+/// `~` and `|`.
+const MARKS: [char; 17] = [
+    '"', '\'', '‘', '’', '“', '”', '*', '_', '`', '(', ')', '[', ']', '{', '}', '~', '|',
+];
 /// The characters a figure may hold besides printable ASCII; a figure with
 /// any other asks for review.
 const ALSO_KNOWN: [char; 8] = ['€', '£', '¥', '§', '‘', '’', '“', '”'];
-/// The words that belong to the figure before them when a space or line
-/// break joins them, in lower case with `-` read as a space: scale, per cent
-/// and point, currency, period and month words. Joined by a hyphen, they are
-/// part of the figure's word already.
+/// The unit words, in lower case, that belong to the figure before them (see
+/// `unit_at`): scale, per cent and point, currency, debit and credit, period
+/// and month words, and a period after `per` or `a`.
 const UNIT_WORDS: &[&str] = &[
     "hundred",
+    "hundreds",
     "thousand",
+    "thousands",
     "k",
     "million",
+    "millions",
     "m",
     "mm",
     "mn",
@@ -2473,12 +2482,14 @@ const UNIT_WORDS: &[&str] = &[
     "mill",
     "mln",
     "billion",
+    "billions",
     "b",
     "bn",
     "bil",
     "bill",
     "bln",
     "trillion",
+    "trillions",
     "tn",
     "trn",
     "%",
@@ -2494,18 +2505,43 @@ const UNIT_WORDS: &[&str] = &[
     "basis points",
     "bp",
     "bps",
+    "point",
+    "points",
     "dollar",
     "dollars",
     "cent",
     "cents",
+    "cr",
+    "dr",
+    "hour",
+    "hours",
     "day",
     "days",
     "week",
     "weeks",
+    "fortnight",
+    "fortnights",
     "month",
     "months",
+    "quarter",
+    "quarters",
     "year",
     "years",
+    "per hour",
+    "per day",
+    "per week",
+    "per fortnight",
+    "per month",
+    "per quarter",
+    "per year",
+    "per annum",
+    "an hour",
+    "a day",
+    "a week",
+    "a fortnight",
+    "a month",
+    "a quarter",
+    "a year",
     "january",
     "february",
     "march",
@@ -2546,93 +2582,180 @@ const PART_ID: &str = r"(?:\d+[A-Za-z]*|(?-i:[IVXLC]+[A-Z]*))(?:-(?:[A-Za-z]+|\d
 static ONE_PART_ID: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(PART_ID).expect("pattern"));
 
-/// A word without what the preserve check trims from its edges (see
-/// `SENTENCE_END`, `QUOTE_MARKS` and `BRACKETS`), and whether its end was
-/// trimmed.
-fn edges(word: &str) -> (&str, bool) {
-    let mut opens = BRACKETS.map(|(open, _)| word.matches(open).count());
-    let mut closes = BRACKETS.map(|(_, close)| word.matches(close).count());
-    let (mut text, mut cut) = (word, false);
+/// How many more of a bracket pair's opener than its closer `text` holds.
+/// The one bracket rule: a bracket at an edge is kept only when its partner
+/// is on the other side, counted over a figure's own word (see `edges`) and,
+/// for `(` and `)`, over the figure with its unit words (see `figures`). So
+/// `(1,200)` and `($1.5 million)` keep both brackets, whilst `($500` and
+/// `($20,000 for 2025-26)` lose their `(`.
+fn unpaired(text: &str, (open, close): (char, char)) -> i32 {
+    text.chars()
+        .map(|c| i32::from(c == open) - i32::from(c == close))
+        .sum()
+}
+
+/// A word split into what the preserve check trims from its start, the rest
+/// and what it trims from its end: `SENTENCE_END` at the end, `QUOTE_MARKS`
+/// at either edge and a bracket that `unpaired` does not keep.
+fn edges(word: &str) -> (&str, &str, &str) {
+    let mut open = BRACKETS.map(|pair| unpaired(word, pair));
+    let (mut start, mut end) = (0, word.len());
     loop {
+        let text = &word[start..end];
         let last = text.chars().next_back().unwrap_or(' ');
         let first = text.chars().next().unwrap_or(' ');
         let closer = BRACKETS
             .iter()
             .position(|&(_, close)| close == last)
-            .filter(|&i| closes[i] > opens[i]);
+            .filter(|&i| open[i] < 0);
         let opener = BRACKETS
             .iter()
-            .position(|&(open, _)| open == first)
-            .filter(|&i| opens[i] > closes[i]);
+            .position(|&(start, _)| start == first)
+            .filter(|&i| open[i] > 0);
         if SENTENCE_END.contains(&last) || QUOTE_MARKS.contains(&last) || closer.is_some() {
             if let Some(i) = closer {
-                closes[i] -= 1;
+                open[i] += 1;
             }
-            text = &text[..text.len() - last.len_utf8()];
-            cut = true;
+            end -= last.len_utf8();
         } else if QUOTE_MARKS.contains(&first) || opener.is_some() {
             if let Some(i) = opener {
-                opens[i] -= 1;
+                open[i] -= 1;
             }
-            text = &text[first.len_utf8()..];
+            start += first.len_utf8();
         } else {
-            return (text, cut);
+            return (&word[..start], text, &word[end..]);
         }
     }
 }
 
-/// The unit word (see `UNIT_WORDS`) that opens `words`, as written with its
-/// edges trimmed, with how many words it takes and whether its end was
-/// trimmed.
-fn unit_at(words: &[&str]) -> Option<(String, usize, bool)> {
-    [2, 1].into_iter().find_map(|n| {
-        let group = words.get(..n)?;
-        let (last, cut) = edges(group[n - 1]);
-        let written = [&group[..n - 1], &[last]].concat().join(" ");
-        let word = written.to_lowercase().replace('-', " ");
-        UNIT_WORDS
-            .contains(&word.as_str())
-            .then_some((written, n, cut))
-    })
+/// Whether `text` holds only `MARKS`, so a figure joins across it.
+fn marks_only(text: &str) -> bool {
+    text.chars().all(|c| MARKS.contains(&c))
+}
+
+/// A word after a figure, read as a unit word: past each HTML tag (`<b>`),
+/// `MARKS` character and other ASCII punctuation but `%` at its start, its
+/// run of ASCII letters (or one `%`), and what follows that run. `None` when
+/// a character the check does not know (see `known`) starts or ends the run.
+fn read(word: &str) -> Option<(&str, &str)> {
+    let skipped = |c: char| MARKS.contains(&c) || (c.is_ascii_punctuation() && c != '%');
+    // Once no `>` is left, no tag can follow, so each word is read once.
+    let (mut rest, mut tags) = (word, true);
+    loop {
+        let tag = rest
+            .strip_prefix('<')
+            .filter(|_| tags)
+            .map(|r| r.split_once('>'));
+        if let Some(Some((_, after))) = tag {
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(skipped) {
+            tags &= tag.is_none();
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    let run = if rest.starts_with('%') {
+        1
+    } else {
+        rest.find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len())
+    };
+    let (run, after) = rest.split_at(run);
+    [rest, after]
+        .iter()
+        .all(|text| text.chars().next().is_none_or(known_char))
+        .then_some((run, after))
+}
+
+/// The unit (see `UNIT_WORDS`) that opens `words`, each word read with
+/// `read`: as written with its letters only, how many words it takes and what
+/// follows its last letters. A 2-word unit's second word follows a hyphen in
+/// the first or, when only marks follow the first word's letters, is the next
+/// word. A word with a character the check does not know is taken as written,
+/// with nothing after it, so the figure asks for review.
+fn unit_at<'a>(words: &[&'a str]) -> Option<(String, usize, Option<&'a str>)> {
+    let first = *words.first()?;
+    let Some((run, after)) = read(first) else {
+        return Some((first.to_string(), 1, None));
+    };
+    let listed = |unit: &str| UNIT_WORDS.contains(&unit.to_ascii_lowercase().as_str());
+    let opens_pair = UNIT_WORDS.iter().any(|unit| {
+        unit.split_once(' ')
+            .is_some_and(|(head, _)| head.eq_ignore_ascii_case(run))
+    });
+    let (second, used, gap) = match after.strip_prefix('-') {
+        Some(rest) => (Some(rest), 1, "-"),
+        None if marks_only(after) => (words.get(1).copied(), 2, " "),
+        None => (None, 1, ""),
+    };
+    if let Some(second) = second.filter(|_| opens_pair) {
+        match read(second) {
+            None => return Some((words[..used].join(" "), used, None)),
+            Some((next, rest)) if listed(&format!("{run} {next}")) => {
+                return Some((format!("{run}{gap}{next}"), used, Some(rest)));
+            }
+            Some(_) => {}
+        }
+    }
+    listed(run).then(|| (run.to_string(), 1, Some(after)))
 }
 
 /// Each figure a text writes, in order and as often as it appears: a word,
-/// split at whitespace, that holds a digit of any script, as written once its
-/// edges are trimmed (see `edges`) and each dash or minus sign is `-`, then
-/// each unit word that follows it (see `unit_at`) until a word whose end was
-/// trimmed, so `$5 million` and `31 October` are one figure each.
+/// split at whitespace, that holds a number character of any script, as
+/// written once its edges are trimmed (see `edges`) and each dash or minus
+/// sign is `-`, then each unit word after it (see `unit_at`) whilst only
+/// `MARKS` lie between them, with `(` and `)` kept when they pair across the
+/// figure and its unit words (see `unpaired`). So `$5 million`, `**$5**
+/// million` and `$5 [million](url)` are one figure, `$5 million`;
+/// `($1.5 million)` is another; and `$5, million` is `$5`.
 fn figures(text: &str) -> Vec<String> {
     let text = ANY_DASH.replace_all(text, "-");
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut found = Vec::new();
     let mut at = 0;
     while at < words.len() {
-        let (word, mut cut) = edges(words[at]);
+        let written = words[at];
+        let (lead, word, end) = edges(written);
         at += 1;
         if !word.contains(char::is_numeric) {
             continue;
         }
         let mut figure = word.to_string();
-        while !cut {
-            let Some((unit, used, unit_cut)) = unit_at(&words[at..]) else {
+        let (mut after, mut closes) = (Some(end), 0);
+        while after.is_some_and(marks_only) {
+            let Some((unit, used, next)) = unit_at(&words[at..]) else {
                 break;
             };
             figure.push(' ');
             figure.push_str(&unit);
-            at += used;
-            cut = unit_cut;
+            // A unit word with a number after its letters (`years/60`) is
+            // also read as a word of its own.
+            at += used - usize::from(next.is_some_and(|rest| rest.contains(char::is_numeric)));
+            closes += next.map_or(0, |next| unpaired(next, BRACKETS[0]));
+            after = next;
+        }
+        if unpaired(written, BRACKETS[0]) > 0 && closes < 0 {
+            if lead.contains('(') {
+                figure.insert(0, '(');
+            }
+            figure.push(')');
         }
         found.push(figure);
     }
     found
 }
 
-/// Whether the preserve check knows every character of a figure: printable
-/// ASCII, a space before a unit word and `ALSO_KNOWN`.
+/// Whether the preserve check knows a character: printable ASCII and
+/// `ALSO_KNOWN`.
+fn known_char(c: char) -> bool {
+    c.is_ascii_graphic() || ALSO_KNOWN.contains(&c)
+}
+
+/// Whether the preserve check knows every character of a figure (see
+/// `known_char`) or it is the space before a unit word.
 fn known(figure: &str) -> bool {
-    figure
-        .chars()
-        .all(|c| c.is_ascii_graphic() || c == ' ' || ALSO_KNOWN.contains(&c))
+    figure.chars().all(|c| c == ' ' || known_char(c))
 }
 
 /// Each Division, Subdivision, Part or Schedule a text names, one per id and

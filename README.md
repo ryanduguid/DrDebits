@@ -182,46 +182,77 @@ inside it is removed, joined or read another way. Only its edges are trimmed,
 from one list: sentence punctuation at the end (`.`, `,`, `;`, `:`, `!`, `?`),
 quotation marks and the Markdown marks `*`, `_` and `` ` `` at either edge, and
 a bracket at either edge with no partner in the word, so `(1,200)` keeps both
-brackets and `($20,000` loses its `(`. A unit word after a figure, joined by a
-space or a line break, is part of it, from closed lists: scale (`hundred`,
-`thousand`, `k`, `million`, `m`, `mm`, `mn`, `mil`, `mill`, `mln`, `billion`, `b`, `bn`, `bil`,
-`bill`, `bln`, `trillion`, `tn`, `trn`), per cent and points (`%`, `per cent`,
-`percent`, `pct`, `percentage point(s)`, `pp`, `ppt(s)`, `basis point(s)`, `bp`,
-`bps`), currency (`dollar(s)`, `cent(s)`), period (`day(s)`, `week(s)`,
-`month(s)`, `year(s)`) and month (`January` to `December`, `Jan` to `Dec`,
-`Sept`). Joined by a hyphen (`$5-million`), it is in the figure's word already.
-So `50 cents` and `50 dollars`, `31 October` and `31 March`, `$5-million` and
-`$5-billion`, `.5%` and `5%`, `12A` and `12C`, and `10~15%` and `1015%` are
-different figures. Each figure in the original must appear in the rewrite as
-often, and the rewrite may add none: one dropped, changed or added blocks (exit
-1) and is named as written. A figure holding a character other than printable
-ASCII, `€`, `£`, `¥`, `§` and curly quotation marks, such as a digit of another
-script, a zero-width space or `²`, asks for review (exit 3) even when unchanged.
-An unreadable original stops the gate with exit 2. Act sections, ruling ids and
-the part that opens a composite citation (`paragraph (a) of subsection 9-5(1)`)
-also compare by the form the authorities check reads, so `section 8-1 of the
-Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)` does
-not; one the rewrite drops or changes blocks, and one it adds asks for review
-(exit 3), and blocks too when it adds a figure (`TR 2021/1` adds `2021/1`). A
-citation the gate cannot read whole, such as `s 8-1 ITAA 1997` or `ss 8(3) and
-8(4)`, asks for review even when unchanged. A Division, Subdivision, Part or
-Schedule, abbreviated, plural or in lower case (`Div 7A`, `divisions 40 and
-43`, `Pt IVA`), compares by its word and id, so `Div 7A` keeps `Division 7A` but
-`Part IVB` does not keep `Part IVA`. The check does not read figures in words
-(`fifteen per cent`); a word or sign before a figure, so not sign or negating
-words (`loss` to `profit`, `may` to `may not`), currency codes (`AUD 1,000` to
-`USD 1,000`), a sign or comparison set apart by a space (`+ 7%` to `- 7%`, `<
-$18,200` to `> $18,200`), a month before the day (`October 31`) or a ruling
-series or court the authorities check does not read (`SMSFR 2008/1` to `SMSFD
-2008/1`, `[2019] FCA 123` to `[2019] FCAFC 123`); a word after a figure outside
-the lists (`4.5% p.a.` to `4.5% p.m.`); a Roman numeral outside a Division, Part
-or Schedule (`Chapter III`); or which figure belongs to which noun, so 2 swapped
-amounts pass. Failing closed has a cost: the same value written another way
-blocks (`$1000` or `$1,000.00` for `$1,000`, `10 per cent` for `10%`, `$1.5
-million` for `$1.5m`, `-$250` for `($250)`, `31 Oct` for `31 October`, `COVID
-19` for `COVID-19`, and `$20 000` with any space, which is 2 figures), as do a
-numbered list turned into prose and a renumbered heading, and `part I` in
-ordinary prose reads as `Part I`.
+brackets and `($20,000` loses its `(`. A unit word after a figure is part of it,
+by one rule. The check takes the next word after the figure and skips, at its
+start, any HTML tag (`<b>`), quotation, emphasis or code mark, bracket, `~`, `|`
+and other ASCII punctuation but `%`; it then takes the word's run of ASCII
+letters, or one `%`, and ignores whatever follows the run (a dash, slash,
+bracket, pipe, link target or possessive). If the run, in any case, is on the
+closed lists below, it joins the figure written as that run alone, so `**$5**
+million`, `$5 [million](url)`, `$5 million—indexed` and `$5 <b>million</b>` are
+each `$5 million`. A 2-word unit's second word is read the same way, after a
+hyphen in the first (`per-cent`) or, when only marks follow the first word's
+letters, from the next word (`5 **per cent**`). Marks trimmed from the figure's
+end and marks between 2 unit words never part them; sentence punctuation (`$5,
+million`), or anything else after a unit's letters, ends the figure. Brackets
+follow one rule: a bracket at an edge is kept only when its partner is on the
+other side, counted over the figure's word and, for `(` and `)`, over the figure
+with its unit words, so `($1.5 million)` and `$1.5 million` differ. A unit word
+with a digit after its letters (`years/60`) is also read as a word of its own.
+The lists are scale (`hundred(s)`, `thousand(s)`, `k`, `million(s)`, `m`, `mm`,
+`mn`, `mil`, `mill`, `mln`, `billion(s)`, `b`, `bn`, `bil`, `bill`, `bln`,
+`trillion(s)`, `tn`, `trn`), per cent and points (`%`, `per cent`, `percent`,
+`pct`, `percentage point(s)`, `pp`, `ppt(s)`, `basis point(s)`, `bp`, `bps`,
+`point(s)`), currency (`dollar(s)`, `cent(s)`), debit and credit (`CR`, `DR`),
+period (`hour(s)`, `day(s)`, `week(s)`, `fortnight(s)`, `month(s)`,
+`quarter(s)`, `year(s)`), a period after `per` (`per hour` to `per year`, `per
+annum`) or `a` (`an hour`, `a day` to `a year`), and month (`January` to
+`December`, `Jan` to `Dec`, `Sept`). Joined to the figure by a hyphen
+(`$5-million`), a unit is in the figure's word already. A character other than
+ASCII where a unit word's letters start or end, such as a soft hyphen, a
+zero-width space or joiner, a combining mark or a letter of another script (a
+Cyrillic `і` in `million`), keeps that word as written in the figure, so it asks
+for review (exit 3) and blocks when changed. So `50 cents` and `50 dollars`, `31
+October` and `31 March`, `$300 per week` and `$300 per month`, `$500 CR` and
+`$500 DR`, `$5-million` and `$5-billion`, `.5%` and `5%`, `12A` and `12C`, and
+`10~15%` and `1015%` are different figures. Each figure in the original must
+appear in the rewrite as often, and the rewrite may add none: one dropped,
+changed or added blocks (exit 1) and is named as written. A figure holding a
+character other than printable ASCII, `€`, `£`, `¥`, `§` and curly quotation
+marks, such as a digit of another script, a zero-width space or `²`, asks for
+review (exit 3) even when unchanged. An unreadable original stops the gate with
+exit 2. Act sections, ruling ids and the part that opens a composite citation
+(`paragraph (a) of subsection 9-5(1)`) also compare by the form the authorities
+check reads, so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s
+8-1` of that Act but `s 8-1(1)` does not; one the rewrite drops or changes
+blocks, and one it adds asks for review (exit 3), and blocks too when it adds a
+figure (`TR 2021/1` adds `2021/1`). A citation the gate cannot read whole, such
+as `s 8-1 ITAA 1997` or `ss 8(3) and 8(4)`, asks for review even when unchanged.
+A Division, Subdivision, Part or Schedule, abbreviated, plural or in lower case
+(`Div 7A`, `divisions 40 and 43`, `Pt IVA`), compares by its word and id, so
+`Div 7A` keeps `Division 7A` but `Part IVB` does not keep `Part IVA`. The check
+does not read figures in words (`fifteen per cent`); a word or sign before a
+figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`),
+currency codes (`AUD 1,000` to `USD 1,000`), a sign or comparison set apart by a
+space (`+ 7%` to `- 7%`, `< $18,200` to `> $18,200`), a month before the day
+(`October 31`) or a ruling series or court the authorities check does not read
+(`SMSFR 2008/1` to `SMSFD 2008/1`, `[2019] FCA 123` to `[2019] FCAFC 123`); a
+unit that is not the very next word, as after another word (`90 business days`,
+`$5 full percentage points`), after sentence punctuation (`$5, million`) or in
+the next table cell (`| 5 | million |`); a word after a figure or unit outside
+the lists (`$300 per person`, `$5 million-dollar` to `million-euro`, `4.5% p.a.`
+to `4.5% p.m.`); square brackets around a figure and its unit (`[$500 million]`
+is `$500 million`); a Roman numeral outside a Division, Part or Schedule
+(`Chapter III`); or which figure belongs to which noun, so 2 swapped amounts
+pass. Failing closed has a cost: the same value written another way blocks
+(`$1000` or `$1,000.00` for `$1,000`, `10 per cent` for `10%`, `$1.5 million`
+for `$1.5m`, `-$250` for `($250)`, `31 Oct` for `31 October`, `COVID 19` for
+`COVID-19`, and `$20 000` with any space, which is 2 figures), as do a numbered
+list turned into prose and a renumbered heading, `part I` in ordinary prose
+reads as `Part I`, and a listed word that is no unit joins its figure (`2026 Dr
+Smith`, `2026 may`). A character the check does not know at the start of the
+word after a figure, or right after that word's letters, asks for review even
+when the word is no unit (`5 →`, `5 people…`).
 
 ## Ethical routing and boundary architecture
 
