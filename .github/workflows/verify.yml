@@ -56,7 +56,9 @@ jobs:
         with:
           name: docs-only-selector
           path: tools/drdebits_build/target/debug/drdebits_build
-          retention-days: 1
+          # Kept for GitHub's 30-day re-run window, so re-running only the
+          # failed gate still finds the selector.
+          retention-days: 30
 
   verify:
     needs: changes

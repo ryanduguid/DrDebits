@@ -53,15 +53,17 @@ fn is_doc(path: &str) -> bool {
         || matches!(name, "llms.txt" | "CITATION.cff")
 }
 
-/// Run git; its exit code (None if killed) and its stdout as UTF-8.
+/// Run git; its exit code (None if killed) and its stdout. Output that is not
+/// UTF-8 counts as a failed call, so every job runs.
 fn git(args: &[&str]) -> Result<(Option<i32>, String), String> {
     let out = Process::new("git")
         .args(args)
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
-    let stdout =
-        String::from_utf8(out.stdout).map_err(|e| format!("git output is not UTF-8: {e}"))?;
-    Ok((out.status.code(), stdout))
+    Ok(match String::from_utf8(out.stdout) {
+        Ok(stdout) => (out.status.code(), stdout),
+        Err(_) => (None, String::new()),
+    })
 }
 
 /// Whether a tracked file other than documentation names the file. A failed
@@ -102,17 +104,19 @@ fn docs_only(event: Option<&str>, checked: &[String]) -> Result<(bool, String), 
         return Ok((false, "cannot list the changed paths".into()));
     }
     for path in &paths {
+        // Escaped, so a name cannot write a line of its own into the log.
+        let shown = path.escape_debug();
         if !is_doc(path) {
-            return Ok((false, format!("{path} is not documentation")));
+            return Ok((false, format!("{shown} is not documentation")));
         }
         if checked
             .iter()
             .any(|prefix| path.starts_with(prefix.as_str()))
         {
-            return Ok((false, format!("checks read {path}")));
+            return Ok((false, format!("checks read {shown}")));
         }
         if referenced(path)? {
-            return Ok((false, format!("a tracked file names {path}")));
+            return Ok((false, format!("a tracked file names {shown}")));
         }
     }
     Ok((

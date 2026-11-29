@@ -4,8 +4,9 @@
 - `docs-only select` and `docs-only gate` replace `.github/ci/docs_only.py`
   in `verify.yml`: the same selection, reasons, gate messages and exit codes,
   checked against the Python script on recorded trees. Usage errors now come
-  from the argument parser (still exit 2), and a `RESULTS` document with a
-  repeated key is refused.
+  from the argument parser (still exit 2), a `RESULTS` document with a
+  repeated key is refused, a changed path that is not UTF-8 runs every job
+  instead of failing, and a reason line escapes control characters in a path.
 
 # drdebits_build changes
 

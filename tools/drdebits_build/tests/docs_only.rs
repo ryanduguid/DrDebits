@@ -162,14 +162,25 @@ fn select_without_git_fails() {
 fn a_name_with_a_line_break_counts_as_named() {
     for name in ["x\ny.md", "x\r.md"] {
         let dir = merged(&[(name, "n\n")], &[]);
-        let reason = format!("a tracked file names {name}");
+        let reason = format!("a tracked file names {}", name.escape_debug());
         assert_select(dir.path(), &[PR], false, &reason);
     }
 }
 
+#[test]
+fn a_failed_search_counts_as_named() {
+    // An unreadable index leaves `git cat-file` and `git diff` working but
+    // makes `git grep` exit 128.
+    let dir = merged(&[("notes.md", "n\n")], &[]);
+    let index = dir.path().join("garbage-index");
+    std::fs::write(&index, b"not an index").unwrap();
+    let env = [PR, ("GIT_INDEX_FILE", index.to_str().unwrap())];
+    assert_select(dir.path(), &env, false, "a tracked file names notes.md");
+}
+
 #[cfg(unix)]
 #[test]
-fn a_path_git_cannot_give_as_utf8_fails() {
+fn a_path_git_cannot_give_as_utf8_runs_every_job() {
     use std::os::unix::ffi::OsStrExt;
     let dir = merged(&[("notes.md", "n\n")], &[]);
     let d = dir.path();
@@ -179,13 +190,7 @@ fn a_path_git_cannot_give_as_utf8_fails() {
     git(d, &["commit", "-q", "-m", "bad name"]);
     git(d, &["checkout", "-q", "main"]);
     git(d, &["merge", "-q", "--no-ff", "-m", "merge 2", "pr"]);
-    let out = run(d, SELECT, &[PR]);
-    assert_eq!(out.code, 1);
-    assert!(
-        out.stderr.starts_with("git output is not UTF-8: "),
-        "{}",
-        out.stderr
-    );
+    assert_select(d, &[PR], false, "cannot list the changed paths");
 }
 
 fn gate(results: &str, event: Option<&str>) -> Result<(), String> {
