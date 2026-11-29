@@ -38,6 +38,7 @@ pub mod bench;
 pub mod builder;
 pub mod bundle;
 pub mod compare;
+pub mod docs_only;
 pub mod error;
 pub mod evals;
 pub mod fuzz;
@@ -172,6 +173,8 @@ enum Command {
     Gate(gate::Args),
     /// Reproduce the benchmark's keys, or mark a file of answers.
     Bench(bench::Args),
+    /// Skip CI jobs on a documentation-only pull request, and check the gate.
+    DocsOnly(docs_only::Args),
     /// Write the behaviour cases as an Inspect dataset in JSON Lines, for a
     /// run outside this repository. Nothing calls a model.
     InspectExport {
@@ -349,6 +352,7 @@ fn dispatch(cli: Cli) -> u8 {
         Command::Quote(args) => quotecheck::main(args),
         Command::Gate(args) => gate::main(cli.root.as_deref(), args),
         Command::Bench(args) => bench::main(cli.root.as_deref(), args),
+        Command::DocsOnly(args) => docs_only::main(args),
         Command::InspectExport { out } => run_inspect_export(cli.root.as_deref(), &out),
     }
 }

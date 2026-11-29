@@ -1,6 +1,11 @@
 # Unreleased
 
 - Relicensed Ryan Duguid's original work under Apache-2.0. Earlier releases keep their original terms.
+- `docs-only select` and `docs-only gate` replace `.github/ci/docs_only.py`
+  in `verify.yml`: the same selection, reasons, gate messages and exit codes,
+  checked against the Python script on recorded trees. Usage errors now come
+  from the argument parser (still exit 2), and a `RESULTS` document with a
+  repeated key is refused.
 
 # drdebits_build changes
 
