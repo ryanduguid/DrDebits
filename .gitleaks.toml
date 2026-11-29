@@ -47,6 +47,20 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "A public ABN in one test row of commit 04decc8"
+# A preserve-check test transposed 2 groups of 51 824 753 556; the next commit
+# relabels the row, and history is not rewritten. AND limits this to that
+# commit, that file and that number.
+condition = "AND"
+commits = ["04decc8c363784d22dcf35a8bc878bf3253ef3a4"]
+paths = [
+  '''(?:^|[\\/])tools[\\/]drdebits_build[\\/]tests[\\/]gate\.rs$''',
+]
+regexes = [
+  '''^51 824 (?:753 556|556 753)$''',
+]
+
+[[allowlists]]
 description = "Placeholder client identifiers such as <tfn>"
 regexes = [
   '''(?i)^<(?:tfn|abn|bsb|account[ -]?number|medicare[ -]?number)>$''',

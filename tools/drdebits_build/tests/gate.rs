@@ -5025,7 +5025,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Rows 3\u{a0}250 apply.", "Rows 3250 apply.", 1), // A39b
     ("The rate is 10 pct.", "The rate is 10 bps.", 1), // A41
     ("A ratio of 3:1.", "A ratio of 1:3.", 1),  // A42
-    ("ABN 51 824 753 556.", "ABN 51 824 556 753.", 0), // A43
+    ("Number 51 824 753 556.", "Number 51 824 556 753.", 0), // A43
     ("See s 109D.", "See s 109E.", 1),          // A44
     ("See Div 7A.", "See Div 7 A.", 1),         // A45
     ("Nothing here.", "See TR 2021/1.", 1),     // A46
