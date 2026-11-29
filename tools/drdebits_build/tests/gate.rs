@@ -4169,6 +4169,17 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
             "The balance is $500 DR.",
             "$500 CR",
         ),
+        // A word split at a line's end is read whole; doubled brackets stay.
+        (
+            "The cap is $5 thou-\nsand.",
+            "The cap is $5 hun-\ndred.",
+            "$5 thousand",
+        ),
+        (
+            "A loss of (($1.5 million)).",
+            "A loss of ($1.5 million).",
+            "(($1.5 million))",
+        ),
     ] {
         let block =
             format!("preserve check: the rewrite drops or changes {dropped} from the original");
@@ -4209,6 +4220,24 @@ fn the_preserve_check_trims_only_the_edges_of_a_figure() {
             "The cap is $5 million/indexed.",
         ),
         ("Use 30 June's balance.", "Use the 30 June balance."),
+        // Markup and soft breaks are removed before the figures are read.
+        ("The cap is $5 million.", "The cap is $5 mil\u{ad}lion."),
+        ("The cap is $5 million.", "The cap is $5 mil&shy;lion."),
+        ("The cap is $5 thousand.", "The cap is $5 thou-\nsand."),
+        ("Lodge by 14 September.", "> Lodge by 14\n> September."),
+        ("Under Schedule 4.", "> Under Schedule\n> 4."),
+        (
+            "The cap is $5 million.",
+            "The cap is $5 <span class=\"hl\">million</span>.",
+        ),
+        (
+            "The cap is $5 million a year.",
+            "The cap is $5 [million](https://x.test/a) a year.",
+        ),
+        (
+            "The rate is 5 per cent.",
+            "The rate is 5 <em>per</em> <em>cent</em>.",
+        ),
     ] {
         let report = preserved(original, rewrite);
         assert_eq!(
@@ -4263,6 +4292,16 @@ fn the_preserve_check_does_not_read_words_or_position() {
         ),
         ("Meet at 5 a.m.", "Meet at 5 p.m."),
         ("A loss of [$500 million].", "A loss of $500 million."),
+        ("| 500 | DR |", "| 500 | CR |"),
+        ("A loss of (1,200 AUD).", "A loss of 1,200 AUD."),
+        (
+            "The cap is $5 mi\u{2019}llion.",
+            "The cap is $5 bi\u{2019}llion.",
+        ),
+        ("The result was ( 500 ).", "The result was 500."),
+        ("It is 5' long.", "It is 5\" long."),
+        ("Wait 5!", "Wait 5."),
+        ("The rate is \u{4e94}%.", "The rate is \u{516d}%."),
     ] {
         assert_eq!(
             preserved(original, rewrite).verdict(),
@@ -4283,6 +4322,13 @@ fn the_preserve_check_does_not_read_words_or_position() {
         ("Lodge by 31 October.", "Lodge by 31 Oct."),
         ("COVID-19 relief.", "COVID 19 relief."),
         ("Steps:\n\n1. Lodge.\n2. Pay.", "First lodge, then pay."),
+        ("The cap is $5 million.", "The cap ($5 million) applies."),
+        ("The cap is $5 million.", "The cap is $5 million.[^1]"),
+        (
+            "The cap is $5 million.",
+            "The cap is $5 million \u{2192} indexed.",
+        ),
+        ("Pay 5 and 6.", "Pay 5 &amp; 6."),
     ] {
         assert_eq!(
             preserved(original, rewrite).verdict(),
@@ -4301,7 +4347,6 @@ fn a_figure_with_a_character_the_check_does_not_know_asks_for_review() {
         "m\u{b2}",
         "$\u{ff11},\u{ff10}\u{ff10}\u{ff10}",
         // In or beside a unit word.
-        "$5 mil\u{ad}lion",
         "$5 \u{200b}million",
         "$5 million\u{200b}",
         "$5 m\u{456}llion",
@@ -4536,7 +4581,7 @@ const UNITS: [&str; 24] = [
 ];
 
 /// Marks a unit may be wrapped in, as an opening and a closing part.
-const WRAPS: [(&str, &str); 14] = [
+const WRAPS: [(&str, &str); 19] = [
     ("", ""),
     ("**", "**"),
     ("*", "*"),
@@ -4551,17 +4596,28 @@ const WRAPS: [(&str, &str); 14] = [
     ("<b>", "</b>"),
     ("<span>", "</span>"),
     ("|", "|"),
+    ("<span class=\"hl\">", "</span>"),
+    ("<em\nclass=\"u\">", "</em >"),
+    ("[", "](https://x.test/2)"),
+    ("\n> ", ""),
+    ("\n> > ", ""),
+];
+
+/// Breaks the check reads past, for insertion between 2 letters of a unit.
+const SPLITS: [&str; 7] = [
+    "\u{ad}", "&shy;", "&zwnj;", "<wbr>", "-\n", "-\n> ", "\u{2010}",
 ];
 
 /// Characters the check does not know, for insertion into a unit word.
 const UNKNOWN: [char; 6] = [
-    '\u{ad}', '\u{200b}', '\u{200d}', '\u{301}', '\u{456}', '\u{2020}',
+    '\u{2060}', '\u{200b}', '\u{200d}', '\u{301}', '\u{456}', '\u{2020}',
 ];
 
 /// The unit rule's property, over 20,000 seeded texts: for a figure followed
 /// by a listed unit word, with any marks trimmed from the figure's ends,
 /// changing the unit to another listed unit, deleting it, wrapping either in
-/// any of the marks, attaching any ASCII punctuation after it or putting a
+/// any of the marks or tags, splitting it with a soft break, attaching any
+/// ASCII punctuation after it or putting a
 /// character the check does not know into it never passes, and the text
 /// passes against itself unless it holds such a character.
 #[test]
@@ -4587,7 +4643,17 @@ fn changing_the_unit_after_a_figure_never_passes() {
         let gap = seeded.pick(&gaps);
         let unit = |index: usize, seeded: &mut Seeded| -> String {
             let (open, close) = WRAPS[seeded.below(WRAPS.len())];
-            let words = UNITS[index].replace('~', gap);
+            let mut words = UNITS[index].replace('~', gap);
+            let inside: Vec<usize> = (1..words.len())
+                .filter(|&i| {
+                    words.as_bytes()[i - 1..=i]
+                        .iter()
+                        .all(u8::is_ascii_alphabetic)
+                })
+                .collect();
+            if let Some(&at) = inside.get(seeded.below(2 * inside.len().max(1))) {
+                words.insert_str(at, seeded.pick(&SPLITS));
+            }
             format!("{open}{words}{close}{attach}")
         };
         let original = format!("The cap is {figure} {} now.", unit(unit_at, &mut seeded));
@@ -6103,6 +6169,236 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "The term is 3 months' duration (36 months).",
         1,
     ), // X30
+    // Round 6: a tag with attributes or spaces, or one standing as a word.
+    (
+        "The cap is $5 <span class=\"hl\">million</span>.",
+        "The cap is $5 <span class=\"hl\">billion</span>.",
+        1,
+    ), // T01
+    (
+        "The cap is $5 <a href=\"https://x.test/a\">million</a>.",
+        "The cap is $5 <a href=\"https://x.test/a\">billion</a>.",
+        1,
+    ), // T02
+    (
+        "The cap is $5 <abbr title=\"million\">m</abbr>.",
+        "The cap is $5 <abbr title=\"billion\">b</abbr>.",
+        1,
+    ), // T03
+    (
+        "The cap is $5 <!-- cap -->million.",
+        "The cap is $5 <!-- cap -->billion.",
+        0,
+    ), // T08, stated: a comment is a word before the unit
+    (
+        "The cap is $5 <font color=\"red\">million</font>.",
+        "The cap is $5 <font color=\"red\">billion</font>.",
+        1,
+    ), // T10
+    (
+        "The rate is 5 <em>per</em> <em>cent</em>.",
+        "The rate is 5 <em>basis</em> <em>points</em>.",
+        1,
+    ), // T12
+    (
+        "The cap is <strong>$5</strong> <em class=\"u\">million</em>.",
+        "The cap is <strong>$5</strong> <em class=\"u\">billion</em>.",
+        1,
+    ), // T17
+    (
+        "The cap is $5 <span\nclass=\"hl\">million</span>.",
+        "The cap is $5 <span\nclass=\"hl\">billion</span>.",
+        1,
+    ), // T19
+    (
+        "The cap is $5 <span style=\"color:red;\">million</span> per year.",
+        "The cap is $5 <span style=\"color:red;\">billion</span> per year.",
+        1,
+    ), // T30
+    (
+        "<td align=\"right\">500</td> <td align=\"right\">CR</td>",
+        "<td align=\"right\">500</td> <td align=\"right\">DR</td>",
+        1,
+    ), // L14
+    (
+        "<td class=\"n\">$5</td> <td class=\"u\">million</td>",
+        "<td class=\"n\">$5</td> <td class=\"u\">billion</td>",
+        1,
+    ), // L15
+    (
+        "Paid $300 <span class=\"p\">per week</span>.",
+        "Paid $300 <span class=\"p\">per month</span>.",
+        1,
+    ), // L24
+    (
+        "The balance is 500 <span class=\"cr\">CR</span>.",
+        "The balance is 500 <span class=\"cr\">DR</span>.",
+        1,
+    ), // L25
+    (
+        "The rate is 5 <span title=\"per cent\">%</span>.",
+        "The rate is 5 <span title=\"per mille\">pp</span>.",
+        1,
+    ), // L26
+    (
+        "The loss is ($5 <span class=\"u\">million</span>).",
+        "The loss is $5 <span class=\"u\">million</span>.",
+        1,
+    ), // L40
+    (
+        "The cap is $5 <span class=\"hl\">million</span> and the rate is 5 per cent.",
+        "The cap is $5 <span class=\"hl\">billion</span> and the rate is 5 per cent.",
+        1,
+    ), // X07
+    (
+        "@@| Item | Amount |\n|---|---|\n| Cap | $5 <span style=\"color:red\">million</span> |",
+        "@@| Item | Amount |\n|---|---|\n| Cap | $5 <span style=\"color:red\">billion</span> |",
+        1,
+    ), // X08
+    (
+        "The cap is $5 <br>\nmillion.",
+        "The cap is $5 <br>\nbillion.",
+        1,
+    ), // H13
+    (
+        "The cap is $5 <br/> million.",
+        "The cap is $5 <br/> billion.",
+        1,
+    ), // H14
+    // A second unit after a closing tag or a link target.
+    (
+        "It costs $5 <b>million</b> a year.",
+        "It costs $5 <b>million</b> a month.",
+        1,
+    ), // T14
+    (
+        "It costs $5 [million](https://x.test/a) per year.",
+        "It costs $5 [million](https://x.test/a) per month.",
+        1,
+    ), // T16
+    (
+        "The cap is $5 <b>million</b > a year.",
+        "The cap is $5 <b>million</b > a month.",
+        1,
+    ), // L39
+    // A unit word split by a hyphen, a soft break or an entity.
+    ("The cap is $5 thou-\nsand.", "The cap is $5 hun-\ndred.", 1), // H02
+    ("Lodge by 31 Octo-\nber.", "Lodge by 31 Novem-\nber.", 1),     // H03
+    (
+        "The cap is $5 tril-\nlion.",
+        "The cap is $5 quadril-\nlion.",
+        1,
+    ), // H04
+    ("The cap is $5 mi-llion.", "The cap is $5 bi-llion.", 1),      // H05
+    ("The rate is 5 per-\ncent.", "The rate is 5 per-\nmonth.", 1), // H15
+    (
+        "The cap is $5 mi\u{2010}llion.",
+        "The cap is $5 bi\u{2010}llion.",
+        1,
+    ), // Z08
+    (
+        "The cap is $5 mi&shy;llion.",
+        "The cap is $5 bi&shy;llion.",
+        1,
+    ), // E03
+    (
+        "The cap is $5 milli&shy;on.",
+        "The cap is $5 billi&shy;on.",
+        1,
+    ), // E10
+    (
+        "The cap is $5 mi&zwnj;llion.",
+        "The cap is $5 bi&zwnj;llion.",
+        1,
+    ), // L18
+    (
+        "The cap is $5 mi<wbr>llion.",
+        "The cap is $5 bi<wbr>llion.",
+        1,
+    ), // L10
+    (
+        "The rate is 5 per&nbsp;cent.",
+        "The rate is 5 per&nbsp;month.",
+        1,
+    ), // L19
+    (
+        "The cap is $5 &nbsp;million.",
+        "The cap is $5 &nbsp;billion.",
+        1,
+    ), // E02
+    (
+        "The rate is 5 &percnt; now.",
+        "The rate is 5 &permil; now.",
+        1,
+    ), // E06
+    ("The rate is 5 &#37; now.", "The rate is 5 &#8240; now.", 1),  // E06b
+    (
+        "The cap is $5 &lt;b&gt;million.",
+        "The cap is $5 &lt;b&gt;billion.",
+        1,
+    ), // E07
+    (
+        "The cap is $5 &ndash; million.",
+        "The cap is $5 &ndash; billion.",
+        0,
+    ), // E11, stated: the entity is a word before the unit
+    (
+        "The cap is $5 \\text{million}.",
+        "The cap is $5 \\text{billion}.",
+        1,
+    ), // X01
+    // A wrapped blockquote.
+    (
+        "> The cap is $5\n> million.",
+        "> The cap is $5\n> billion.",
+        1,
+    ), // H07
+    (
+        "@@> The cap is $5\n> million.",
+        "@@> The cap is $5\n> billion.",
+        1,
+    ), // H09
+    // Doubled brackets.
+    (
+        "A loss of (($1.5 million)).",
+        "A loss of ($1.5 million).",
+        1,
+    ), // N15
+    // Rewrites that keep each figure and unit.
+    ("The cap is $5 thou-\nsand.", "The cap is $5 thousand.", 0),
+    (
+        "@@> The cap is $5\n> million.",
+        "@@- The cap is $5 million.",
+        0,
+    ),
+    (
+        "The cap is $5 <span class=\"hl\">million</span> a year.",
+        "The cap is $5 million a year.",
+        0,
+    ),
+    ("The cap is $5 mi\u{ad}llion.", "The cap is $5 million.", 0), // Z07
+    (
+        "The cap is $5 &nbsp;million.",
+        "The cap is $5 &nbsp;million.",
+        0,
+    ), // E02c
+    (
+        "The cap is $5 <https://x.test/a>million.",
+        "The cap is $5 <https://x.test/a>billion.",
+        1,
+    ), // L34
+    // Stated limits.
+    (
+        "The cap is $5 mi\u{2019}llion.",
+        "The cap is $5 bi\u{2019}llion.",
+        0,
+    ), // Z22
+    ("A loss of (1,200 AUD).", "A loss of 1,200 AUD.", 0), // N08
+    (
+        "@@| Account | Amount | Side |\n|---|---|---|\n| Cash | 500 | DR |\n| Loan | 700 | CR |",
+        "@@| Account | Amount | Side |\n|---|---|---|\n| Cash | 500 | CR |\n| Loan | 700 | DR |",
+        0,
+    ), // C10
 ];
 
 #[test]

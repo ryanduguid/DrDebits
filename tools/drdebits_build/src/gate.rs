@@ -2446,6 +2446,45 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
 /// Each dash and minus sign, which the preserve check reads as `-`.
 static ANY_DASH: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"[\p{Pd}\x{2212}]").expect("pattern"));
+/// The `>` marks that open a quoted line, which the preserve check removes
+/// before it reads anything.
+static QUOTED: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:>[ \t]*)+").expect("pattern"));
+/// An HTML tag, with any attributes, spaces or line breaks inside it, which
+/// the preserve check removes before it reads figures (see `unmarked`).
+static MARKUP: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>").expect("pattern")
+});
+/// A break after an ASCII letter that the preserve check removes first, so
+/// the word reads whole: a soft hyphen, a zero-width non-joiner, `&shy;`,
+/// `&zwnj;` or `<wbr>`, and the line break after a hyphen that ends a line
+/// (`thou-` and `sand` read as `thou-sand`).
+static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"([A-Za-z])(?:\x{AD}|\x{200C}|&shy;|&zwnj;|<wbr\s*/?>|(-)[ \t]*\r?\n[ \t]*)")
+        .expect("pattern")
+});
+
+/// `text` with each `MARKUP` match removed, or made a space where it parts 2
+/// letters or digits (`million<br>now`), so a tag neither joins nor parts the
+/// words around it.
+fn unmarked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for found in MARKUP.find_iter(text) {
+        out.push_str(&text[last..found.start()]);
+        let before = out.chars().next_back();
+        let after = text[found.end()..].chars().next();
+        if before
+            .zip(after)
+            .is_some_and(|(b, a)| b.is_alphanumeric() && a.is_alphanumeric())
+        {
+            out.push(' ');
+        }
+        last = found.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
 /// What the preserve check trims from the end of a word: sentence punctuation.
 const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
 /// What it trims from either edge of a word: quotation marks and the Markdown
@@ -2628,43 +2667,86 @@ fn edges(word: &str) -> (&str, &str, &str) {
     }
 }
 
-/// Whether `text` holds only `MARKS`, so a figure joins across it.
+/// Whether `text` holds only `MARKS` and Markdown link targets (`](url)`), so
+/// a figure joins across it.
 fn marks_only(text: &str) -> bool {
-    text.chars().all(|c| MARKS.contains(&c))
-}
-
-/// A word after a figure, read as a unit word: past each HTML tag (`<b>`),
-/// `MARKS` character and other ASCII punctuation but `%` at its start, its
-/// run of ASCII letters (or one `%`), and what follows that run. `None` when
-/// a character the check does not know (see `known`) starts or ends the run.
-fn read(word: &str) -> Option<(&str, &str)> {
-    let skipped = |c: char| MARKS.contains(&c) || (c.is_ascii_punctuation() && c != '%');
-    // Once no `>` is left, no tag can follow, so each word is read once.
-    let (mut rest, mut tags) = (word, true);
+    let mut rest = text;
     loop {
-        let tag = rest
-            .strip_prefix('<')
-            .filter(|_| tags)
-            .map(|r| r.split_once('>'));
-        if let Some(Some((_, after))) = tag {
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix(skipped) {
-            tags &= tag.is_none();
-            rest = after;
-        } else {
-            break;
+        let target = rest.strip_prefix("](").and_then(|r| r.split_once(')'));
+        match target
+            .map(|(_, after)| after)
+            .or_else(|| rest.strip_prefix(MARKS))
+        {
+            Some(after) => rest = after,
+            None => return rest.is_empty(),
         }
     }
-    let run = if rest.starts_with('%') {
+}
+
+/// Whether `text` opens an HTML entity (`&nbsp;`, `&#37;`), an autolink
+/// (`<https:`) or a LaTeX command (`\text`), which the preserve check does not
+/// read.
+fn escape(text: &str) -> bool {
+    let letter = |rest: &str| rest.starts_with(|c: char| c.is_ascii_alphabetic());
+    let scheme = |rest: &str| {
+        letter(rest)
+            && rest
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .starts_with(':')
+    };
+    text.strip_prefix('\\').is_some_and(letter)
+        || text.strip_prefix('<').is_some_and(scheme)
+        || text.strip_prefix('&').is_some_and(|rest| {
+            letter(rest)
+                || rest
+                    .strip_prefix('#')
+                    .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        })
+}
+
+/// Whether `unit` is on `UNIT_WORDS`, in any case.
+fn listed(unit: &str) -> bool {
+    UNIT_WORDS.contains(&unit.to_ascii_lowercase().as_str())
+}
+
+/// A word after a figure, read as a unit word: past each `MARKS` character
+/// and other ASCII punctuation but `%` at its start, its run of ASCII letters
+/// (or one `%`), and what follows that run. A hyphen inside the run joins its
+/// letters when they then make a word of `UNIT_WORDS` and the 2 parts are not
+/// a 2-word unit (`thou-sand` is `thousand`, `per-cent` stays 2 words). `None`
+/// when a character the check does not know (see `known`) or an entity,
+/// autolink or LaTeX command (see `escape`) starts or ends the run.
+fn read(word: &str) -> Option<(String, &str)> {
+    let skipped = |c: char| MARKS.contains(&c) || (c.is_ascii_punctuation() && c != '%');
+    let mut rest = word;
+    while let Some(after) = rest.strip_prefix(skipped).filter(|_| !escape(rest)) {
+        rest = after;
+    }
+    let letters = |text: &str| {
+        text.find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(text.len())
+    };
+    let length = if rest.starts_with('%') {
         1
     } else {
-        rest.find(|c: char| !c.is_ascii_alphabetic())
-            .unwrap_or(rest.len())
+        letters(rest)
     };
-    let (run, after) = rest.split_at(run);
+    let (mut run, mut after) = (rest[..length].to_string(), &rest[length..]);
+    if let Some(next) = after.strip_prefix('-') {
+        let (more, tail) = next.split_at(letters(next));
+        let joined = format!("{run}{more}");
+        let part = |word: &str| {
+            UNIT_WORDS
+                .iter()
+                .any(|unit| unit.split(' ').any(|p| p.eq_ignore_ascii_case(word)))
+        };
+        if !more.is_empty() && part(&joined) && !listed(&format!("{run} {more}")) {
+            (run, after) = (joined, tail);
+        }
+    }
     [rest, after]
         .iter()
-        .all(|text| text.chars().next().is_none_or(known_char))
+        .all(|text| text.chars().next().is_none_or(known_char) && !escape(text))
         .then_some((run, after))
 }
 
@@ -2679,10 +2761,9 @@ fn unit_at<'a>(words: &[&'a str]) -> Option<(String, usize, Option<&'a str>)> {
     let Some((run, after)) = read(first) else {
         return Some((first.to_string(), 1, None));
     };
-    let listed = |unit: &str| UNIT_WORDS.contains(&unit.to_ascii_lowercase().as_str());
     let opens_pair = UNIT_WORDS.iter().any(|unit| {
         unit.split_once(' ')
-            .is_some_and(|(head, _)| head.eq_ignore_ascii_case(run))
+            .is_some_and(|(head, _)| head.eq_ignore_ascii_case(&run))
     });
     let (second, used, gap) = match after.strip_prefix('-') {
         Some(rest) => (Some(rest), 1, "-"),
@@ -2698,19 +2779,22 @@ fn unit_at<'a>(words: &[&'a str]) -> Option<(String, usize, Option<&'a str>)> {
             Some(_) => {}
         }
     }
-    listed(run).then(|| (run.to_string(), 1, Some(after)))
+    listed(&run).then_some((run, 1, Some(after)))
 }
 
 /// Each figure a text writes, in order and as often as it appears: a word,
 /// split at whitespace, that holds a number character of any script, as
 /// written once its edges are trimmed (see `edges`) and each dash or minus
 /// sign is `-`, then each unit word after it (see `unit_at`) whilst only
-/// `MARKS` lie between them, with `(` and `)` kept when they pair across the
-/// figure and its unit words (see `unpaired`). So `$5 million`, `**$5**
-/// million` and `$5 [million](url)` are one figure, `$5 million`;
-/// `($1.5 million)` is another; and `$5, million` is `$5`.
+/// marks lie between them (see `marks_only`), with `(` and `)` kept when they
+/// pair across the figure and its unit words (see `unpaired`). The text is
+/// read with each `SOFT_BREAK` and then its `MARKUP` removed (see `unmarked`). So `$5 million`, `**$5**
+/// million`, `$5 [million](url)` and `$5 <span class="u">million</span>` are
+/// one figure, `$5 million`; `($1.5 million)` is another; and `$5, million`
+/// is `$5`.
 fn figures(text: &str) -> Vec<String> {
     let text = ANY_DASH.replace_all(text, "-");
+    let text = unmarked(&SOFT_BREAK.replace_all(&text, "${1}${2}"));
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut found = Vec::new();
     let mut at = 0;
@@ -2729,17 +2813,19 @@ fn figures(text: &str) -> Vec<String> {
             };
             figure.push(' ');
             figure.push_str(&unit);
-            // A unit word with a number after its letters (`years/60`) is
-            // also read as a word of its own.
-            at += used - usize::from(next.is_some_and(|rest| rest.contains(char::is_numeric)));
+            // A unit word with a number after its letters (`years/60`) ends
+            // the figure and is also read as a word of its own.
+            let again = next.is_some_and(|rest| rest.contains(char::is_numeric));
+            at += used - usize::from(again);
             closes += next.map_or(0, |next| unpaired(next, BRACKETS[0]));
-            after = next;
+            after = next.filter(|_| !again);
         }
-        if unpaired(written, BRACKETS[0]) > 0 && closes < 0 {
+        let pairs = unpaired(written, BRACKETS[0]).min(-closes);
+        if pairs > 0 {
             if lead.contains('(') {
-                figure.insert(0, '(');
+                figure.insert_str(0, &"(".repeat(pairs as usize));
             }
-            figure.push(')');
+            figure.push_str(&")".repeat(pairs as usize));
         }
         found.push(figure);
     }
@@ -2829,8 +2915,14 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
 /// may hold only a fragment of it, and of each figure with a character it
 /// does not know (see `known`). Citations compare by their normalised form,
 /// so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s 8-1` of
-/// that Act but `s 8-1(1)` does not.
+/// that Act but `s 8-1(1)` does not. Both texts are read with the `QUOTED`
+/// marks removed.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
+    let (response, original) = (
+        QUOTED.replace_all(response, ""),
+        QUOTED.replace_all(original, ""),
+    );
+    let (response, original) = (response.as_ref(), original.as_ref());
     let (was, now) = (figures(original), figures(response));
     let (mut cited, mut recited) = (stated_citations(original), stated_citations(response));
     let mut seen = std::collections::HashSet::new();

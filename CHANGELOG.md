@@ -13,9 +13,11 @@ release.
 - `gate --preserve-from ORIGINAL` blocks a rewrite that drops, changes or adds
   a figure, counting repeats: a word holding a digit, compared as written with
   only its edges trimmed and with any listed unit word after it, read by one
-  rule (its run of ASCII letters past any leading marks or tag, whatever
-  follows), so `**$5** million`, `$5 [million](url)` and `$5 million—indexed`
-  keep the unit, and `($1.5 million)` keeps its brackets. It also blocks
+  rule (its run of ASCII letters past any leading marks, whatever follows) once
+  quoted-line marks, HTML tags and soft breaks are removed, so `**$5**
+  million`, `$5 [million](url)`, `$5 <span class="u">million</span>`, `$5
+  thou-` then `sand` on the next line and `$5 million—indexed` keep the unit,
+  and `($1.5 million)` keeps its brackets. It also blocks
   a rewrite that drops or changes an Act section, ruling id, Division, Part or
   Schedule the original names. It asks for review of each citation the rewrite
   adds, each one it cannot read whole and each figure with a character it does
