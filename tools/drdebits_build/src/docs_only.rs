@@ -68,6 +68,11 @@ fn git(args: &[&str]) -> Result<(Option<i32>, String), String> {
 /// search counts as a reference, so every job runs.
 fn referenced(path: &str) -> Result<bool, String> {
     let name = path.rsplit('/').next().unwrap_or(path);
+    // git grep reads a line break in a pattern as a second pattern, so a name
+    // holding one cannot be searched for: count it as named.
+    if name.contains(['\n', '\r']) {
+        return Ok(true);
+    }
     let mut args = vec!["grep", "-l", "-F", "-e", name, "--", "."];
     args.extend(DOCS_EXCLUDES);
     Ok(git(&args)?.0 != Some(1))

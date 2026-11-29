@@ -159,6 +159,16 @@ fn select_without_git_fails() {
 
 #[cfg(unix)]
 #[test]
+fn a_name_with_a_line_break_counts_as_named() {
+    for name in ["x\ny.md", "x\r.md"] {
+        let dir = merged(&[(name, "n\n")], &[]);
+        let reason = format!("a tracked file names {name}");
+        assert_select(dir.path(), &[PR], false, &reason);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_path_git_cannot_give_as_utf8_fails() {
     use std::os::unix::ffi::OsStrExt;
     let dir = merged(&[("notes.md", "n\n")], &[]);
