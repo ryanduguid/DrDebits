@@ -725,6 +725,15 @@ fn behaviour_turns_refuse_a_malformed_conversation() {
             "turns must be a list of at least 3 turns",
         ),
         (list(&ask[..1]), "turns must be a list of at least 3 turns"),
+        (list(&ask[..2]), "turns must be a list of at least 3 turns"),
+        (
+            "    turns:\n      - role: 5\n        content: \"a\"\n      - role: \"assistant\"\n        content: \"b\"\n      - role: \"user\"\n        content: \"c\"\n".to_string(),
+            "item 0 role must be a non-empty string",
+        ),
+        (
+            "    turns:\n      - role: \"user\"\n        content: 5\n      - role: \"assistant\"\n        content: \"b\"\n      - role: \"user\"\n        content: \"c\"\n".to_string(),
+            "item 0 content must be a non-empty string",
+        ),
         (
             list(&[
                 ("user", "a"),

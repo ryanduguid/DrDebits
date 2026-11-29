@@ -274,7 +274,7 @@ fn run_inspect_export(root: Option<&str>, out: &str) -> u8 {
         std::fs::write(path.fs(), lines.as_bytes())
             .map_err(|e| Fail::Os(py::oserror_str(&e, &path.display(), py::OsStyle::Errno)))?;
         Ok(format!(
-            "inspect-export: wrote {} samples to {out}: {frozen} with a frozen prompt, {} with only a scenario",
+            "inspect-export: wrote {} samples to {out}: {frozen} with a frozen prompt or conversation, {} with only a scenario",
             s.behaviour.len(),
             s.behaviour.len() - frozen
         ))
