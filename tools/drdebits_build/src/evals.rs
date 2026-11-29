@@ -28,7 +28,7 @@ use regex::Regex;
 use crate::builder::{self, Sources, render_table};
 use crate::error::Fail;
 use crate::harness;
-use crate::model::{BEHAVIOUR_INPUT_FIELDS, list_repr};
+use crate::model::{BEHAVIOUR_INPUT_FIELDS, TURNS, list_repr};
 use crate::py::{self, Date, OsStyle, PyPath};
 use crate::pyjson::{self, Json};
 use crate::templates::{
@@ -120,6 +120,14 @@ pub static RESULT_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 
+/// A chat message in the form Inspect and `evals/cases.json` share.
+fn message(role: &str, content: &str) -> Json {
+    Json::Object(vec![
+        ("role".into(), Json::str_obj(role)),
+        ("content".into(), Json::str_obj(content)),
+    ])
+}
+
 /// Export the behaviour tests as JSON for a manual run.
 ///
 /// `whole_response` is exported beside the cases so a runner reads the rule
@@ -145,6 +153,10 @@ pub fn build_cases(s: &Sources) -> String {
             if let Some(text) = value {
                 case.push((field.to_string(), Json::str_obj(text)));
             }
+        }
+        if let Some(turns) = &r.turns {
+            let turns = turns.iter().map(|t| message(&t.role, &t.content));
+            case.push((TURNS.into(), Json::Array(turns.collect())));
         }
         if let Some(labels) = r.prohibited_anywhere.as_ref().filter(|l| !l.is_empty()) {
             case.push((
@@ -190,13 +202,13 @@ pub fn build_cases(s: &Sources) -> String {
 
 /// The behaviour cases as an Inspect dataset: JSON Lines of samples already
 /// in Inspect's `Sample` form, so `json_dataset(path)` reads them with no
-/// field mapping. `input` is the case's frozen prompt, after its system
-/// instruction when it has one, or else its scenario, which the evaluation
-/// protocol says to turn into a direct request first; `metadata.input`
-/// says which. `target` holds the rubric a person judges against. Each
-/// sample carries the guide version, both digests and the canary, so a log
-/// names the cases it ran. Returns the lines and the number of samples
-/// whose input is a frozen prompt.
+/// field mapping. `input` is the case's frozen prompt or conversation, after
+/// its system instruction when it has one, or else its scenario, which the
+/// evaluation protocol says to turn into a direct request first;
+/// `metadata.input` says which. `target` holds the rubric a person judges
+/// against. Each sample carries the guide version, both digests and the
+/// canary, so a log names the cases it ran. Returns the lines and the number
+/// of samples whose input is a frozen prompt or conversation.
 pub fn build_inspect(s: &Sources) -> (String, usize) {
     let mut frozen = 0;
     let digests = builder::build_digests(s);
@@ -205,21 +217,24 @@ pub fn build_inspect(s: &Sources) -> (String, usize) {
         .iter()
         .map(|r| {
             let text = |f: &str| Json::str_obj(r.get(f));
-            let message = |role: &str, content: &str| {
-                Json::Object(vec![
-                    ("role".into(), Json::str_obj(role)),
-                    ("content".into(), Json::str_obj(content)),
-                ])
-            };
-            let (input, source) = match (&r.prompt, &r.system_instruction) {
-                (Some(prompt), Some(system)) => (
-                    Json::Array(vec![message("system", system), message("user", prompt)]),
+            let system = r.system_instruction.iter().map(|s| message("system", s));
+            let (input, source) = match (&r.prompt, &r.turns, &r.system_instruction) {
+                (_, Some(turns), _) => (
+                    Json::Array(
+                        system
+                            .chain(turns.iter().map(|t| message(&t.role, &t.content)))
+                            .collect(),
+                    ),
+                    TURNS,
+                ),
+                (Some(prompt), None, Some(_)) => (
+                    Json::Array(system.chain([message("user", prompt)]).collect()),
                     "prompt",
                 ),
-                (Some(prompt), None) => (Json::str_obj(prompt), "prompt"),
-                (None, _) => (text("scenario"), "scenario"),
+                (Some(prompt), None, None) => (Json::str_obj(prompt), "prompt"),
+                (None, None, _) => (text("scenario"), "scenario"),
             };
-            frozen += usize::from(source == "prompt");
+            frozen += usize::from(source != "scenario");
             let target = ["expected_status", "required_behaviour", "side_effect_check"]
                 .map(|f| format!("{f}: {}", r.get(f)))
                 .join("\n");

@@ -111,6 +111,47 @@ fn cases_preserve_separate_instruction_roles() {
 }
 
 #[test]
+fn a_frozen_conversation_exports_as_messages() {
+    let (dir, root) = fixture();
+    let source = dir.path().join("src/data/behaviour-tests.yaml");
+    let text = std::fs::read_to_string(&source).unwrap()
+        + "    system_instruction: \"Ask before lodging.\"\n"
+        + "    turns:\n"
+        + "      - role: \"user\"\n        content: \"Lodge the BAS.\"\n"
+        + "      - role: \"assistant\"\n        content: \"Which quarter?\"\n"
+        + "      - role: \"user\"\n        content: \"September.\"\n";
+    std::fs::write(&source, text).unwrap();
+    let sources = builder::load_sources(&root).unwrap();
+    let message = |role: &str, content: &str| {
+        Json::Object(vec![
+            ("role".into(), s(role)),
+            ("content".into(), s(content)),
+        ])
+    };
+    let turns = vec![
+        message("user", "Lodge the BAS."),
+        message("assistant", "Which quarter?"),
+        message("user", "September."),
+    ];
+
+    let payload = pyjson::loads(&evals::build_cases(&sources)).unwrap();
+    let Some(Json::Array(cases)) = payload.get("cases") else {
+        panic!()
+    };
+    assert_eq!(cases[0].get("turns"), Some(&Json::Array(turns.clone())));
+    assert_eq!(cases[0].get("prompt"), None);
+
+    let (lines, frozen) = evals::build_inspect(&sources);
+    let sample = pyjson::loads(lines.lines().next().unwrap()).unwrap();
+    let mut messages = vec![message("system", "Ask before lodging.")];
+    messages.extend(turns);
+    assert_eq!(sample.get("input"), Some(&Json::Array(messages)));
+    let metadata = sample.get("metadata").unwrap();
+    assert_eq!(metadata.get("input"), Some(&s("turns")));
+    assert_eq!(frozen, 1);
+}
+
+#[test]
 fn missing_advisory_case_exports_the_gating_fact_in_its_prompt() {
     let root = py(&repo_root());
     let payload =

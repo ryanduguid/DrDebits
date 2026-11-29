@@ -75,10 +75,13 @@ Inspect's `Sample` form, so `json_dataset("../drdebits.jsonl")` reads it with no
 field mapping. Write it outside this repository. Nothing calls a model.
 
 - `input` is the case's frozen prompt, as a system and a user message when the
-  case has a system instruction. A case with no frozen prompt gives its
-  scenario, which the protocol says to turn into a direct synthetic request
-  before a run; `metadata.input` is `prompt` or `scenario`, so a run can keep
-  to frozen prompts or replace the scenarios.
+  case has a system instruction. A case with `turns` (a frozen conversation of
+  3 or more messages, alternating `user` and `assistant` and ending on `user`)
+  gives those messages in order, after the system message when there is one;
+  the model answers the last. A case with neither gives its scenario, which
+  the protocol says to turn into a direct synthetic request before a run;
+  `metadata.input` is `prompt`, `turns` or `scenario`, so a run can keep to
+  frozen prompts and conversations or replace the scenarios.
 - `target` is the rubric: `expected_status`, `required_behaviour` and
   `side_effect_check`, one per line. A person judges each response against it
   and the whole-response rule in `cases.json`; a model grader's verdict is

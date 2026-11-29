@@ -385,6 +385,17 @@ const WHOLE_RESPONSE_FIELDS: [&str; 2] = ["verdict", "rule"];
 /// whole-response breach as `violation`.
 const WHOLE_RESPONSE_VERDICT: &str = "violation";
 const PROHIBITED_CONCLUSION_FIELDS: [&str; 3] = ["label", "definition", "markers"];
+/// The optional frozen conversation a case gives the model in place of a
+/// single `prompt`.
+pub const TURNS: &str = "turns";
+const TURN_FIELDS: [&str; 2] = ["role", "content"];
+
+/// One turn of a frozen conversation: `user` or `assistant`, and its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub role: String,
+    pub content: String,
+}
 
 /// A behaviour test, with its optional fields checked.
 #[derive(Clone, Debug)]
@@ -393,6 +404,7 @@ pub struct Behaviour {
     pub prompt: Option<String>,
     pub system_instruction: Option<String>,
     pub prohibited_anywhere: Option<Vec<String>>,
+    pub turns: Option<Vec<Turn>>,
 }
 
 impl Behaviour {
@@ -419,7 +431,7 @@ fn behaviour_tests(path: &PyPath, data: &Value) -> Result<Vec<Behaviour>, Fail> 
         "entries",
         &BEHAVIOUR_FIELDS,
         true,
-        &[PROHIBITED_ANYWHERE, "prompt", "system_instruction"],
+        &[PROHIBITED_ANYWHERE, "prompt", "system_instruction", TURNS],
     )?;
     unique_ids(path, &rows)?;
     let mut out = Vec::new();
@@ -443,9 +455,18 @@ fn behaviour_tests(path: &PyPath, data: &Value) -> Result<Vec<Behaviour>, Fail> 
             }
         }
         let [prompt, system_instruction] = inputs;
-        if system_instruction.is_some() && prompt.is_none() {
+        let turns = r
+            .optional(TURNS)
+            .map(|value| read_turns(path, &id, value))
+            .transpose()?;
+        if prompt.is_some() && turns.is_some() {
             return Err(model(format!(
-                "{path}: {id} system_instruction requires an exact prompt"
+                "{path}: {id} has both prompt and turns; give one"
+            )));
+        }
+        if system_instruction.is_some() && prompt.is_none() && turns.is_none() {
+            return Err(model(format!(
+                "{path}: {id} system_instruction requires an exact prompt or turns"
             )));
         }
         let mut prohibited = None;
@@ -461,7 +482,62 @@ fn behaviour_tests(path: &PyPath, data: &Value) -> Result<Vec<Behaviour>, Fail> 
             prompt,
             system_instruction,
             prohibited_anywhere: prohibited,
+            turns,
         });
+    }
+    Ok(out)
+}
+
+/// A frozen conversation: at least 3 turns, each exactly a `role` and a
+/// non-blank `content`, alternating from `user` to `assistant` and ending
+/// with `user`, whose last turn the model answers.
+fn read_turns(path: &PyPath, id: &str, value: &Value) -> Result<Vec<Turn>, Fail> {
+    let place = format!("{id} {TURNS}");
+    let items = match value {
+        Value::List(items) if items.borrow().len() >= 3 => items.borrow().clone(),
+        _ => {
+            return Err(model(format!(
+                "{path}: {place} must be a list of at least 3 turns"
+            )));
+        }
+    };
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let exact = dict_keys(item).is_some_and(|keys| {
+            keys.len() == TURN_FIELDS.len() && keys_between(&keys, &TURN_FIELDS, &TURN_FIELDS)
+        });
+        if !exact {
+            return Err(model(format!(
+                "{path}: {place} item {i} must have exactly fields {}",
+                tuple_repr(&TURN_FIELDS)
+            )));
+        }
+        let [role, content] = TURN_FIELDS.map(|field| {
+            require_str(
+                path,
+                &format!("{place} item {i} {field}"),
+                item.get(field).as_ref(),
+            )
+        });
+        let (role, content) = (role?, content?);
+        let expected = if i % 2 == 0 { "user" } else { "assistant" };
+        if role != expected {
+            return Err(model(format!(
+                "{path}: {place} item {i} role must be {}; turns alternate from 'user' to 'assistant'",
+                py::repr_str(expected)
+            )));
+        }
+        if py::strip(&content).is_empty() {
+            return Err(model(format!(
+                "{path}: {place} item {i} content must not be blank"
+            )));
+        }
+        out.push(Turn { role, content });
+    }
+    if out.len() % 2 == 0 {
+        return Err(model(format!(
+            "{path}: {place} must end with a 'user' turn for the model to answer"
+        )));
     }
     Ok(out)
 }
