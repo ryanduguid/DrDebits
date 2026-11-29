@@ -178,15 +178,21 @@ rewrites. Each dollar amount, percentage, Act section or ruling id the original
 states that the rewrite drops or changes blocks (exit 1), and each the rewrite
 adds asks for review (exit 3). It counts repeats, so dropping one of 2 `$500`s
 blocks. Amounts compare by value, so `$1000` keeps `$1,000` and `10 per cent`
-keeps `10%`. It also reads `1.5 million` and the second end of `$18,201–45,000`;
-other plain numbers (`1,000 shares`) are not read. Citations compare by the form
-the authorities check reads, so `section 8-1 of the Income Tax Assessment Act
-1997` keeps `s 8-1` of that Act but `s 8-1(1)` does not. A citation the gate
-cannot read whole, such as `s 8-1 ITAA 1997` or `ss 8(3) and 8(4)`, a bracketed
-amount such as `$(250)` and a Division, Subdivision, Part or Schedule are
-compared as written and always ask for review. The check compares which figures
-appear and how often, not where each sits or what it is attached to, so 2
-swapped amounts pass. Signs, dates and negations are not compared.
+keeps `10%`. It also reads `1.5 million`, both ends of `10–15%` and `10 to 15 per
+cent`, the second end of `$18,201–45,000`, `$18,201 to 45,000` and `$1–2 million`
+with its scale word, and a currency before `$`, so `US$1,000` to `A$1,000`
+blocks. The number after `$500 to` is read as a range's end even when it is not
+one, as in `$500 to 30 June`. Figures in words (`fifteen per cent`), currency
+codes (`AUD 1,000`) and other plain numbers (`1,000 shares`) are not read.
+Citations compare by the form the authorities check reads, so `section 8-1 of
+the Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)`
+does not. A citation the gate cannot read whole, such as `s 8-1 ITAA 1997`,
+`ss 8(3) and 8(4)` or the `paragraph (a)` that opens `paragraph (a) of
+subsection 9-5(1)`, a bracketed amount such as `$(250)` and a Division,
+Subdivision, Part or Schedule, abbreviated or not (`Div 7A`), are compared as
+written and always ask for review. The check compares which figures appear and
+how often, not where each sits or what it is attached to, so 2 swapped amounts
+pass. Signs, dates and negations are not compared.
 
 ## Ethical routing and boundary architecture
 

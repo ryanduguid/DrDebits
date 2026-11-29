@@ -2473,6 +2473,9 @@ fn an_amount_is_read_whole_or_reported_never_matched_by_a_prefix() {
         "$1.2 Thousand",
         "$5k",
         "$5 bn",
+        "$5b",
+        "$5tn",
+        "$1.2 trillion",
         "$ 1,200",
         "$1 200",
         ".5%",
@@ -2509,7 +2512,7 @@ fn an_amount_is_read_whole_or_reported_never_matched_by_a_prefix() {
     assert!(failed.is_empty(), "not reported whole: {failed:?}");
     // A word that only starts like a scale word, sentence punctuation and a
     // percentage inside a word are not part of an amount.
-    for text in ["$5 more", "$1,200.", "$1,200, then", "ref x12%"] {
+    for text in ["$5 more", "$5 bonus", "$1,200.", "$1,200, then", "ref x12%"] {
         let report = with_facts(text, facts);
         assert!(
             facts_reviews(&report).is_empty(),
@@ -4018,7 +4021,7 @@ fn a_rewrite_that_keeps_every_amount_and_citation_passes() {
     assert_eq!(
         report.notes,
         [
-            "preserve check: it compares how often each dollar amount, percentage, Act section and ruling id the gate reads appears, not where it sits or what it is attached to, nor signs, dates, negations, plain numbers or other identifiers"
+            "preserve check: it compares how often each dollar amount, percentage, Act section and ruling id the gate reads appears, not where it sits or what it is attached to, nor signs, dates, negations, figures in words, plain numbers or other identifiers"
         ]
     );
 }
@@ -4038,6 +4041,17 @@ fn a_citation_the_gate_cannot_read_whole_asks_for_review_even_when_unchanged() {
             "See s 8-1 of the ITAA.",
             "See s 8-1 of the ITAA 1936.",
             "s 8-1",
+        ),
+        // The part that opens a composite citation is held as written.
+        (
+            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "paragraph (a)",
+        ),
+        (
+            "Under Div 7A, Subdiv 328-D, Pt IVA and Sch 1.",
+            "Under Division 7A, Subdivision 328-D, Part IVA and Schedule 1.",
+            "Division 7A, Subdivision 328-D, Part IVA, Schedule 1",
         ),
     ] {
         let report = preserved(original, rewrite);
@@ -4085,6 +4099,75 @@ fn the_preserve_check_reads_words_ranges_and_scales_and_counts_repeats() {
         ("A loss of $(250).", "A loss of $(999).", "$(250)"),
         ("Under Division 7A.", "Under Division 7.", "Division 7A"),
         ("Under Part IVA.", "Under Part IV.", "Part IVA"),
+        // A part that opens a composite citation, changed or dropped.
+        (
+            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "See paragraph (b) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "paragraph (a)",
+        ),
+        (
+            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "See subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "paragraph (a)",
+        ),
+        (
+            "See subsection (2) of section 8-1 of the Income Tax Assessment Act 1997.",
+            "See subsection (1) of section 8-1 of the Income Tax Assessment Act 1997.",
+            "subsection (2)",
+        ),
+        // A range's end keeps its scale word.
+        (
+            "The cap is $1–2 million.",
+            "The cap is $1–2 billion.",
+            "2 million",
+        ),
+        (
+            "The cap is $1-2 million.",
+            "The cap is $1-2 thousand.",
+            "2 million",
+        ),
+        (
+            "From $18,201 to 45,000.",
+            "From $18,201 to 54,000.",
+            "45,000",
+        ),
+        ("The fee is $5k-10k.", "The fee is $5k-20k.", "10k"),
+        (
+            "The cap is $1 million to 2 million.",
+            "The cap is $1 million to 3 million.",
+            "2 million",
+        ),
+        // Both ends of a percentage range.
+        ("The rate is 10–15%.", "The rate is 12–15%.", "10%"),
+        (
+            "The rate is 10 to 15 per cent.",
+            "The rate is 12 to 15 per cent.",
+            "10%",
+        ),
+        (
+            "The rate is 10 to 15 per cent.",
+            "The rate is 10 to 20 per cent.",
+            "15%",
+        ),
+        // Abbreviations, wrapped figures, scale words and currencies.
+        ("Under Div 7A.", "Under Div 7.", "Division 7A"),
+        (
+            "Under Subdiv 328-D.",
+            "Under Subdiv 328-E.",
+            "Subdivision 328-D",
+        ),
+        ("Under Pt IVA.", "Under Pt IV.", "Part IVA"),
+        ("Under Sch 1.", "Under Sch 2.", "Schedule 1"),
+        ("Under Part 3-1.", "Under Part 3-3.", "Part 3-1"),
+        (
+            "The rate is 10 per\ncent.",
+            "The rate is 15 per\ncent.",
+            "10 per cent",
+        ),
+        ("The cap is $1.5b.", "The cap is $1.5 trillion.", "$1.5b"),
+        ("Pay US$1,000.", "Pay A$1,000.", "US$"),
+        // Stated: the number after `$500 to` is read as a range's end.
+        ("Pay $500 to 30 June.", "Pay $500 by 30 June.", "30"),
     ] {
         assert_eq!(
             blocks(original, rewrite),
@@ -4124,6 +4207,12 @@ fn the_preserve_check_does_not_compare_position_or_sign() {
         ),
         ("A loss of ($250).", "A gain of $250."),
         ("A loss of -$250.", "A gain of $250."),
+        // Figures in words and currency codes are not read.
+        (
+            "The rate is fifteen per cent.",
+            "The rate is twenty per cent.",
+        ),
+        ("Pay AUD 1,000.", "Pay AUD 2,000."),
     ] {
         assert_eq!(
             preserved(original, rewrite).verdict(),
@@ -4211,4 +4300,54 @@ fn the_preserve_option_blocks_through_the_command_and_stops_on_a_bad_file() {
         "{}",
         missing.stderr
     );
+}
+
+#[test]
+fn the_command_blocks_a_changed_opening_part_range_end_or_abbreviation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo_root();
+    let root = root.to_str().unwrap();
+    for (original, rewrite, dropped) in [
+        (
+            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "See paragraph (b) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "paragraph (a)",
+        ),
+        (
+            "See subsection (2) of section 8-1 of the Income Tax Assessment Act 1997.",
+            "See subsection (1) of section 8-1 of the Income Tax Assessment Act 1997.",
+            "subsection (2)",
+        ),
+        (
+            "The cap is $1–2 million.",
+            "The cap is $1–2 billion.",
+            "2 million",
+        ),
+        (
+            "The cap is $1-2 million.",
+            "The cap is $1-2 thousand.",
+            "2 million",
+        ),
+        ("The rate is 10–15%.", "The rate is 12–15%.", "10%"),
+        ("See Div 7A.", "See Div 7.", "Division 7A"),
+    ] {
+        for (name, line) in [("original.md", original), ("rewrite.md", rewrite)] {
+            let text = DRAFT.replace("- None identified.", &format!("- {line}"));
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let args = [
+            "--root",
+            root,
+            "gate",
+            "rewrite.md",
+            "--preserve-from",
+            "original.md",
+        ];
+        let out = run_in(dir.path(), &args, false);
+        assert_eq!(out.code, i32::from(EXIT_BLOCK), "{rewrite}: {}", out.stdout);
+        let block = format!(
+            "block: preserve check: the rewrite drops or changes {dropped} from the original"
+        );
+        assert!(out.stdout.contains(&block), "{rewrite}: {}", out.stdout);
+    }
 }

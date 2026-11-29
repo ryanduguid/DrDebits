@@ -59,6 +59,8 @@ release.
   as `꞊` or `═`, as in `2 + 3 ꞊ 6`; and an apostrophe that groups digits, as
   in `1'000 + 1 = 1'002`. Correct lines written these ways block too, such as
   `5 times 3 = 15`.
+- `gate --facts` asks for review of `$1.5b`, `$5tn` and `$1.2 trillion` as amounts
+  it cannot read, where it read `$1.5`, `$5` and `$1.2`.
 
 ## [v0.8.0] - 2026-11-24
 

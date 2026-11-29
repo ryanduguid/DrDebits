@@ -1499,7 +1499,7 @@ static AMOUNT_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
 static DRAFT_AMOUNT: LazyLock<regex::Regex> = LazyLock::new(|| {
     let number = r"\.?\d(?:[\d.,]*\d)?(?:\s+\d{3})*";
     regex::Regex::new(&format!(
-        r"(?i)\$\s*{number}(?:\s*%)?(?:\s*(?:thousand|million|billion|bn|k|m)\b)?|{number}\s*%"
+        r"(?i)\$\s*{number}(?:\s*%)?(?:\s*(?:thousand|million|billion|trillion|bn|tn|k|m|b)\b)?|{number}\s*%"
     ))
     .expect("pattern")
 });
@@ -2248,25 +2248,39 @@ fn opens_composite(text: &str, start: usize) -> bool {
     })
 }
 
-/// Each section-like or ruling-like citation in a text, as written, in order
-/// and as often as it appears.
-fn cited(response: &str) -> Vec<String> {
-    // One text, so a citation wrapped across lines (`TR` then `2019/7`) is
-    // read whole; each line loses its Markdown marks first.
-    let text = py::splitlines(response)
+/// A text as one string, each line without its Markdown marks, so a citation
+/// or figure wrapped across lines (`TR` then `2019/7`) is read whole.
+fn joined(text: &str) -> String {
+    py::splitlines(text)
         .into_iter()
         .map(normalise)
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+/// Each section-like or ruling-like citation in a text, as written, in order
+/// and as often as it appears. The part that opens a composite citation, such
+/// as `paragraph (a)` of `paragraph (a) of subsection 9-5(1)`, is kept only
+/// with `keep_openings`: the authorities check reads the numbered citation
+/// that follows instead, whilst the preserve check must see the part change.
+fn cited(response: &str, keep_openings: bool) -> Vec<String> {
+    let text = joined(response);
     AUTHORITY_TEXT
         .captures_iter(&text)
         .filter_map(|c| {
             let m = c.get(0).expect("whole match");
             let skip = !is_citation(&text, &c)
-                || (c.name("bare").is_some() && opens_composite(&text, m.start()));
-            (!skip).then(|| m.as_str().split_whitespace().collect::<Vec<_>>().join(" "))
+                || (!keep_openings
+                    && c.name("bare").is_some()
+                    && opens_composite(&text, m.start()));
+            (!skip).then(|| spaced(m.as_str()))
         })
         .collect()
+}
+
+/// Text with each run of whitespace, a line break included, as one space.
+fn spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The sections, subsections, paragraphs and subparagraphs of a named Act,
@@ -2281,7 +2295,7 @@ pub(crate) fn unlisted_citations(
 ) -> (Vec<String>, Vec<String>) {
     let mut unlisted: Vec<String> = Vec::new();
     let mut unread: Vec<String> = Vec::new();
-    for written in cited(response) {
+    for written in cited(response, false) {
         let list = match Authority::read(&written) {
             None => &mut unread,
             Some(a) if a.containing().iter().any(|c| authorities.contains(c)) => continue,
@@ -2430,65 +2444,82 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
 }
 
 /// Figures and references the preserve check reads beyond `DRAFT_AMOUNT` and
-/// `AUTHORITY_TEXT`: a percentage in words (`10 per cent`), a scaled number
-/// without `$` (`1.5 million`), the second end of a dollar range
-/// (`$18,201–45,000`), a bracketed dollar amount (`$(250)`) and a Division,
-/// Subdivision, Part or Schedule (`Division 7A`, `Part IVA`).
+/// `AUTHORITY_TEXT`, across line breaks: a currency before `$` (`US$`), the
+/// second end of a dollar range with any scale word (`$18,201–45,000`,
+/// `$1-2 million`, `$1 to 2 million`, `$5k-10k`), a bracketed dollar amount
+/// (`$(250)`), the ends of a percentage range (`10–15%`, `10 to 15 per
+/// cent`), a percentage in words (`10 per cent`), a scaled number without `$`
+/// (`1.5 million`) and a Division, Subdivision, Part or Schedule, in full or
+/// abbreviated (`Division 7A`, `Div 7A`, `Pt IVA`, `Part 3-1`). Every `$`
+/// amount is taken by the first alternative, so a scaled number never
+/// follows a `$`.
 static PRESERVE_EXTRA: LazyLock<regex::Regex> = LazyLock::new(|| {
     let number = r"\d(?:[\d.,]*\d)?";
+    let scale = r"thousand|million|billion|trillion";
+    let to = r"(?:\s*[-–—]\s*|\s+to\s+)";
+    let scaled = format!(r"{number}(?:\s*(?:{scale}|bn|tn|k|m|b)\b)?");
     regex::Regex::new(&format!(
-        r"(?i)\$\s*{number}\s*[-–—]\s*(?P<end>{number})|(?P<bracket>\$\s*\(\s*{number}\s*\))|\b(?P<cent>{number})\s*per\s*cent\b|(?P<scaled>\b{number}\s+(?:thousand|million|billion)\b)|(?-i:\b(?P<part>(?:Division|Subdivision|Part|Schedule)\s+(?:\d+[A-Z]*|[IVXLC]+[A-Z]*)(?:-[A-Z]+)?)\b)"
+        r"(?i)(?-i:\b(?P<currency>[A-Z]{{1,3}}))?\$\s*{scaled}(?:{to}(?P<end>{scaled}))?|(?P<bracket>\$\s*\(\s*{number}\s*\))|\b(?P<low>{number}){to}(?P<high>{number})\s*(?P<unit>%|per\s*cent\b)|\b(?P<cent>{number})\s*per\s*cent\b|(?P<scaled>\b{number}\s+(?:{scale})\b)|(?-i:\b(?P<part>Division|Subdivision|Part|Schedule|Subdiv|Div|Pt|Sch)\.?\s+(?P<id>(?:\d+[A-Z]*|[IVXLC]+[A-Z]*)(?:-(?:[A-Z]+|\d+[A-Z]*))?)\b)"
     ))
     .expect("pattern")
 });
 
-/// Each dollar amount or percentage a text states, as written and as often as
-/// it appears, with its value where the gate can read it.
+/// Each dollar amount or percentage a text states, and each currency written
+/// before a `$`, as written and as often as it appears, with its value where
+/// the gate can read it.
 fn stated_amounts(text: &str) -> Vec<(String, Option<Amount>)> {
     let mut found: Vec<(String, Option<Amount>)> = Vec::new();
     for_each_draft_amount(text, |written| {
         found.push((written.to_string(), Amount::read(written)));
     });
-    for line in py::splitlines(text).into_iter().map(normalise) {
-        for c in PRESERVE_EXTRA.captures_iter(&line) {
-            let at = c.get(0).expect("whole match").start();
-            if let Some(end) = c.name("end") {
-                found.push((
-                    end.as_str().into(),
-                    Amount::read(&format!("${}", end.as_str())),
-                ));
-            } else if let Some(cent) = c.name("cent") {
-                let read = Amount::read(&format!("{}%", cent.as_str()));
-                found.push((c[0].to_string(), read));
-            } else if let Some(scaled) = c.name("scaled") {
-                // `$1.5 million` is already taken whole by `DRAFT_AMOUNT`.
-                if !line[..at].trim_end().ends_with('$') {
-                    found.push((scaled.as_str().into(), None));
-                }
+    let percent = |n: &str| (format!("{n}%"), Amount::read(&format!("{n}%")));
+    for c in PRESERVE_EXTRA.captures_iter(&joined(text)) {
+        if let Some(currency) = c.name("currency") {
+            found.push((format!("{}$", currency.as_str()), None));
+        }
+        if let Some(end) = c.name("end") {
+            let read = Amount::read(&format!("${}", end.as_str()));
+            found.push((spaced(end.as_str()), read));
+        } else if let Some(low) = c.name("low") {
+            found.push(percent(low.as_str()));
+            // `DRAFT_AMOUNT` reads `15%` but not `15 per cent`.
+            if !c["unit"].starts_with('%') {
+                found.push(percent(&c["high"]));
             }
+        } else if let Some(cent) = c.name("cent") {
+            let read = Amount::read(&format!("{}%", cent.as_str()));
+            found.push((spaced(&c[0]), read));
+        } else if let Some(scaled) = c.name("scaled") {
+            found.push((spaced(scaled.as_str()), None));
         }
     }
     found
 }
 
-/// Each section of a named Act or ruling id a text cites, and each bracketed
-/// dollar amount, Division, Subdivision, Part or Schedule it states, as
-/// written and as often as it appears, with its normalised form where the
-/// gate can read it.
+/// Each section of a named Act or ruling id a text cites, with any part that
+/// opens it, and each bracketed dollar amount, Division, Subdivision, Part or
+/// Schedule it states, as written (an abbreviation in full) and as often as
+/// it appears, with its normalised form where the gate can read it.
 fn stated_citations(text: &str) -> Vec<(String, Option<Authority>)> {
-    let mut found: Vec<(String, Option<Authority>)> = cited(text)
+    let mut found: Vec<(String, Option<Authority>)> = cited(text, true)
         .into_iter()
         .map(|w| {
             let read = Authority::read(&w);
             (w, read)
         })
         .collect();
-    for line in py::splitlines(text).into_iter().map(normalise) {
-        for c in PRESERVE_EXTRA.captures_iter(&line) {
-            if let Some(m) = c.name("bracket").or_else(|| c.name("part")) {
-                let written = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
-                found.push((written, None));
-            }
+    for c in PRESERVE_EXTRA.captures_iter(&joined(text)) {
+        if let Some(m) = c.name("bracket") {
+            found.push((spaced(m.as_str()), None));
+        } else if let Some(part) = c.name("part") {
+            let word = match part.as_str() {
+                "Div" => "Division",
+                "Subdiv" => "Subdivision",
+                "Pt" => "Part",
+                "Sch" => "Schedule",
+                word => word,
+            };
+            found.push((format!("{word} {}", &c["id"]), None));
         }
     }
     found
@@ -2570,7 +2601,7 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
         report.record_error(ErrorClass::RouteError);
     }
     report.notes.push(
-        "preserve check: it compares how often each dollar amount, percentage, Act section and ruling id the gate reads appears, not where it sits or what it is attached to, nor signs, dates, negations, plain numbers or other identifiers"
+        "preserve check: it compares how often each dollar amount, percentage, Act section and ruling id the gate reads appears, not where it sits or what it is attached to, nor signs, dates, negations, figures in words, plain numbers or other identifiers"
             .into(),
     );
 }
