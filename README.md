@@ -173,6 +173,13 @@ missing, if `recorded_share` differs from `prior_share` without `evidence`, or
 if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
+`--preserve-from original.md` checks a rewrite of a draft against the draft it
+rewrites. Each dollar amount, percentage, Act section or ruling id the original
+states that the rewrite drops or changes blocks (exit 1), and each the rewrite
+adds asks for review. Amounts compare by value, so `$1000` keeps `$1,000`, and
+citations by the form the authorities check reads, so `section 8-1` keeps
+`s 8-1` but `s 8-1(1)` does not. Signs, dates and negations are not compared.
+
 ## Ethical routing and boundary architecture
 
 ```mermaid

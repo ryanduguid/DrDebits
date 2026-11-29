@@ -2422,6 +2422,82 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
     ));
 }
 
+/// Each distinct dollar amount or percentage a text states, as written, with
+/// its value where the gate can read it.
+fn stated_amounts(text: &str) -> Vec<(String, Option<Amount>)> {
+    let mut found: Vec<(String, Option<Amount>)> = Vec::new();
+    for_each_draft_amount(text, |written| {
+        if !found.iter().any(|(w, _)| w == written) {
+            found.push((written.to_string(), Amount::read(written)));
+        }
+    });
+    found
+}
+
+/// Each distinct section of a named Act or ruling id a text cites, as
+/// written, with its normalised form where the gate can read it.
+fn stated_citations(text: &str) -> Vec<(String, Option<Authority>)> {
+    let (cited, unread) = unlisted_citations(text, &[]);
+    cited
+        .into_iter()
+        .map(|w| {
+            let read = Authority::read(&w);
+            (w, read)
+        })
+        .chain(unread.into_iter().map(|w| (w, None)))
+        .collect()
+}
+
+/// The items of `from` that `to` does not state: a readable item compares by
+/// value, an unreadable one by its written text.
+fn not_stated<'a, T>(
+    from: &'a [(String, Option<T>)],
+    to: &[(String, Option<T>)],
+    same: fn(&T, &T) -> bool,
+) -> impl Iterator<Item = &'a str> {
+    from.iter()
+        .filter(move |(written, value)| {
+            !to.iter().any(|(w, v)| match (value, v) {
+                (Some(a), Some(b)) => same(a, b),
+                (None, None) => written == w,
+                _ => false,
+            })
+        })
+        .map(|(written, _)| written.as_str())
+}
+
+/// Block each dollar amount, percentage, section of a named Act or ruling id
+/// the original states that the rewrite does not, so a rewrite cannot drop or
+/// change one, and ask for review of each the rewrite adds. Amounts compare
+/// by value, so `$1000` keeps `$1,000`; citations by their normalised form,
+/// so `section 8-1` keeps `s 8-1` but `s 8-1(1)` does not.
+pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
+    let (was, now) = (stated_amounts(original), stated_amounts(response));
+    let (cited, recited) = (stated_citations(original), stated_citations(response));
+    let dropped: Vec<&str> = not_stated(&was, &now, Amount::same)
+        .chain(not_stated(&cited, &recited, Authority::eq))
+        .collect();
+    let added: Vec<&str> = not_stated(&now, &was, Amount::same)
+        .chain(not_stated(&recited, &cited, Authority::eq))
+        .collect();
+    if !dropped.is_empty() {
+        report.blocks.push(format!(
+            "preserve check: the rewrite drops or changes {} from the original",
+            dropped.join(", ")
+        ));
+    }
+    if !added.is_empty() {
+        report.reviews.push(format!(
+            "preserve check: {} not in the original; a person must check each",
+            added.join(", ")
+        ));
+    }
+    report.notes.push(
+        "preserve check: it compares the dollar amounts, percentages, Act sections and ruling ids the gate reads, not their signs, dates, negations or other identifiers"
+            .into(),
+    );
+}
+
 fn report_json(report: &Report) -> Json {
     let list = |items: &[String]| Json::Array(items.iter().map(|s| Json::str_obj(s)).collect());
     let (verdict, _) = report.verdict();
@@ -2488,6 +2564,11 @@ pub struct Args {
     /// changes, and calculations applying another share ask for review.
     #[arg(long = "client-context")]
     client_context: Option<String>,
+    /// The UTF-8 text the response rewrites; a dollar amount, percentage,
+    /// Act section or ruling id it states that the response drops or changes
+    /// blocks, and one the response adds asks for review.
+    #[arg(long = "preserve-from")]
+    preserve_from: Option<String>,
 }
 
 fn read_response(path: &str) -> Result<String, Fail> {
@@ -2540,9 +2621,17 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
                 builder::read_text(&PyPath::new(path)).map_err(|e| format!("source file: {e}"))
             })
             .collect::<Result<Vec<String>, String>>()?;
-        Ok((facts, authorities, client_context, quoted))
+        let original = args
+            .preserve_from
+            .as_deref()
+            .map(|path| {
+                builder::read_text(&PyPath::new(path))
+                    .map_err(|e| format!("preserve-from file: {e}"))
+            })
+            .transpose()?;
+        Ok((facts, authorities, client_context, quoted, original))
     });
-    let (facts, authorities, client_context, quoted) = match lists {
+    let (facts, authorities, client_context, quoted, original) = match lists {
         Ok(lists) => lists,
         Err(e) => {
             errln!("gate: {e}");
@@ -2561,6 +2650,9 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
     }
     if !quoted.is_empty() {
         check_quotes(&response, &quoted, &mut report);
+    }
+    if let Some(original) = &original {
+        check_preserved(&response, original, &mut report);
     }
     let (verdict, code) = report.verdict();
     if args.json {

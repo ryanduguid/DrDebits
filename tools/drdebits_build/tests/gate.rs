@@ -4000,3 +4000,83 @@ fn the_client_context_check_only_adds_its_own_findings() {
         with_client_context(text, None, TWO_SPOUSE_CONTEXT)
     });
 }
+
+fn preserved(original: &str, rewrite: &str) -> gate::Report {
+    let mut report = gate::Report::default();
+    gate::check_preserved(rewrite, original, &mut report);
+    report
+}
+
+const ORIGINAL: &str = "Deduct $1,100 (10% of it is GST) under s 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10; a $1.2 million cap.";
+
+#[test]
+fn a_rewrite_that_keeps_every_amount_and_citation_passes() {
+    let rewrite = "Under section 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10 you may deduct $1100, of which 10% is GST, within a $1.2 million cap.";
+    let report = preserved(ORIGINAL, rewrite);
+    assert_eq!((report.blocks.len(), report.reviews.len()), (0, 0));
+    assert_eq!(
+        report.notes,
+        [
+            "preserve check: it compares the dollar amounts, percentages, Act sections and ruling ids the gate reads, not their signs, dates, negations or other identifiers"
+        ]
+    );
+}
+
+#[test]
+fn a_rewrite_that_drops_or_changes_an_amount_or_citation_blocks() {
+    // $1,000 changes $1,100, s 8-1(1) narrows s 8-1, TR 2006/10 is gone and
+    // `$1.2m`, which the gate cannot read, is not the `$1.2 million` written.
+    let rewrite = "Deduct $1,000 (10% of it is GST) under s 8-1(1) of the Income Tax Assessment Act 1997, capped at $1.2m.";
+    let report = preserved(ORIGINAL, rewrite);
+    assert_eq!(
+        report.blocks,
+        [
+            "preserve check: the rewrite drops or changes $1,100, $1.2 million, s 8-1 of the Income Tax Assessment Act 1997, TR 2006/10 from the original"
+        ]
+    );
+    assert_eq!(
+        report.reviews,
+        [
+            "preserve check: $1,000, $1.2m, s 8-1(1) of the Income Tax Assessment Act 1997 not in the original; a person must check each"
+        ]
+    );
+}
+
+#[test]
+fn the_preserve_option_blocks_through_the_command_and_stops_on_a_bad_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo_root();
+    let root = root.to_str().unwrap();
+    std::fs::write(dir.path().join("draft.md"), DRAFT).unwrap();
+    let longer = DRAFT.replace("- None identified.", "- A $550 penalty may apply.");
+    std::fs::write(dir.path().join("original.md"), longer).unwrap();
+    let run = |original: &str| {
+        let args = [
+            "--root",
+            root,
+            "gate",
+            "draft.md",
+            "--preserve-from",
+            original,
+        ];
+        run_in(dir.path(), &args, false)
+    };
+    let kept = run("draft.md");
+    assert_eq!(kept.code, i32::from(EXIT_PASS), "{}", kept.stdout);
+    let dropped = run("original.md");
+    assert_eq!(dropped.code, i32::from(EXIT_BLOCK), "{}", dropped.stdout);
+    assert!(
+        dropped
+            .stdout
+            .contains("block: preserve check: the rewrite drops or changes $550 from the original"),
+        "{}",
+        dropped.stdout
+    );
+    let missing = run("no-such-file.md");
+    assert_eq!(missing.code, i32::from(EXIT_COULD_NOT_RUN));
+    assert!(
+        missing.stderr.starts_with("gate: preserve-from file:"),
+        "{}",
+        missing.stderr
+    );
+}
