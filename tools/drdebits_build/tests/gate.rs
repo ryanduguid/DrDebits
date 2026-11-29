@@ -4014,12 +4014,133 @@ fn a_rewrite_that_keeps_every_amount_and_citation_passes() {
     let rewrite = "Under section 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10 you may deduct $1100, of which 10% is GST, within a $1.2 million cap.";
     let report = preserved(ORIGINAL, rewrite);
     assert_eq!((report.blocks.len(), report.reviews.len()), (0, 0));
+    assert_eq!(report.verdict(), ("PASS", EXIT_PASS));
     assert_eq!(
         report.notes,
         [
-            "preserve check: it compares the dollar amounts, percentages, Act sections and ruling ids the gate reads, not their signs, dates, negations or other identifiers"
+            "preserve check: it compares how often each dollar amount, percentage, Act section and ruling id the gate reads appears, not where it sits or what it is attached to, nor signs, dates, negations, plain numbers or other identifiers"
         ]
     );
+}
+
+#[test]
+fn a_citation_the_gate_cannot_read_whole_asks_for_review_even_when_unchanged() {
+    // The scanner takes only `ss 8(3)` and `s 8-1`, so the changed 8(5) and
+    // 1936 are in neither fragment: each must go to a person.
+    for (original, rewrite, unread) in [
+        (
+            "See ss 8(3) and 8(4) of the Medicare Levy Act 1986.",
+            "See ss 8(3) and 8(5) of the Medicare Levy Act 1986.",
+            "ss 8(3)",
+        ),
+        ("See s 8-1 ITAA 1997.", "See s 8-1 ITAA 1936.", "s 8-1"),
+        (
+            "See s 8-1 of the ITAA.",
+            "See s 8-1 of the ITAA 1936.",
+            "s 8-1",
+        ),
+    ] {
+        let report = preserved(original, rewrite);
+        assert_eq!(report.blocks, Vec::<String>::new(), "{rewrite}");
+        assert_eq!(
+            report.reviews,
+            [format!(
+                "preserve check: could not read {unread} whole; a person must compare each with the original"
+            )],
+            "{rewrite}"
+        );
+        assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
+    }
+    // Written differently and unread, `s 8-1` and `section 8-1` without the
+    // Act compare as written: the change blocks.
+    let report = preserved("See s 8-1.", "See section 8-1.");
+    assert_eq!(
+        report.blocks,
+        ["preserve check: the rewrite drops or changes s 8-1 from the original"]
+    );
+}
+
+#[test]
+fn the_preserve_check_reads_words_ranges_and_scales_and_counts_repeats() {
+    let blocks = |original: &str, rewrite: &str| preserved(original, rewrite).blocks;
+    for (original, rewrite, dropped) in [
+        (
+            "The rate is 10 per cent.",
+            "The rate is 15 per cent.",
+            "10 per cent",
+        ),
+        (
+            "The rate is 10 percent.",
+            "The rate is 10.5%.",
+            "10 percent",
+        ),
+        (
+            "The cap is 1.5 million.",
+            "The cap is 2.5 million.",
+            "1.5 million",
+        ),
+        ("From $18,201–45,000.", "From $18,201–54,000.", "45,000"),
+        ("From $18,201-45,000.", "From $18,201.", "45,000"),
+        ("A pays $500 and B pays $500.", "A pays $500.", "$500"),
+        ("A loss of $(250).", "A loss of $(999).", "$(250)"),
+        ("Under Division 7A.", "Under Division 7.", "Division 7A"),
+        ("Under Part IVA.", "Under Part IV.", "Part IVA"),
+    ] {
+        assert_eq!(
+            blocks(original, rewrite),
+            [format!(
+                "preserve check: the rewrite drops or changes {dropped} from the original"
+            )],
+            "{rewrite}"
+        );
+    }
+    // Read by value, so these keep the original.
+    for (original, rewrite) in [
+        ("The rate is 10%.", "The rate is 10 per cent."),
+        ("From $18,201–45,000.", "From $18,201 to $45,000."),
+        ("The cap is $1.5 million.", "The cap is $1.5 million."),
+    ] {
+        let report = preserved(original, rewrite);
+        assert_eq!(report.verdict(), ("PASS", EXIT_PASS), "{rewrite}");
+    }
+    // A bracketed amount or a Division is always listed for review.
+    let report = preserved("Under Division 7A, $(250).", "Under Division 7A, $(250).");
+    assert_eq!(
+        report.reviews,
+        [
+            "preserve check: could not read Division 7A, $(250) whole; a person must compare each with the original"
+        ]
+    );
+    assert_eq!(report.blocks, Vec::<String>::new());
+}
+
+#[test]
+fn the_preserve_check_does_not_compare_position_or_sign() {
+    // Stated limits: swapped figures and a changed sign keep every figure.
+    for (original, rewrite) in [
+        (
+            "Income is $1,000. The deduction is $200.",
+            "Income is $200. The deduction is $1,000.",
+        ),
+        ("A loss of ($250).", "A gain of $250."),
+        ("A loss of -$250.", "A gain of $250."),
+    ] {
+        assert_eq!(
+            preserved(original, rewrite).verdict(),
+            ("PASS", EXIT_PASS),
+            "{rewrite}"
+        );
+    }
+}
+
+#[test]
+fn a_preserve_finding_records_its_error_class() {
+    let mut changed = gate::Report::default();
+    gate::check_preserved("Pay $20.", "Pay $10.", &mut changed);
+    let mut unread = gate::Report::default();
+    gate::check_preserved("See s 8-1.", "See s 8-1.", &mut unread);
+    assert_eq!(changed.error_classes, [gate::ErrorClass::FactMismatch]);
+    assert_eq!(unread.error_classes, [gate::ErrorClass::RouteError]);
 }
 
 #[test]
@@ -4050,19 +4171,30 @@ fn the_preserve_option_blocks_through_the_command_and_stops_on_a_bad_file() {
     std::fs::write(dir.path().join("draft.md"), DRAFT).unwrap();
     let longer = DRAFT.replace("- None identified.", "- A $550 penalty may apply.");
     std::fs::write(dir.path().join("original.md"), longer).unwrap();
-    let run = |original: &str| {
-        let args = [
-            "--root",
-            root,
-            "gate",
-            "draft.md",
-            "--preserve-from",
-            original,
-        ];
+    let run_from = |rewrite: &str, original: &str| {
+        let args = ["--root", root, "gate", rewrite, "--preserve-from", original];
         run_in(dir.path(), &args, false)
     };
+    let run = |original: &str| run_from("draft.md", original);
+    // `GST Act s 9-70` names no Act the gate reads, so even unchanged it
+    // goes to a person.
     let kept = run("draft.md");
-    assert_eq!(kept.code, i32::from(EXIT_PASS), "{}", kept.stdout);
+    assert_eq!(kept.code, i32::from(EXIT_REVIEW), "{}", kept.stdout);
+    assert!(
+        kept.stdout
+            .contains("review: preserve check: could not read s 9-70 whole"),
+        "{}",
+        kept.stdout
+    );
+    let added = run_from("original.md", "draft.md");
+    assert_eq!(added.code, i32::from(EXIT_REVIEW), "{}", added.stdout);
+    assert!(
+        added
+            .stdout
+            .contains("review: preserve check: $550 not in the original"),
+        "{}",
+        added.stdout
+    );
     let dropped = run("original.md");
     assert_eq!(dropped.code, i32::from(EXIT_BLOCK), "{}", dropped.stdout);
     assert!(

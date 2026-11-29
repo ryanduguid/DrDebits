@@ -2248,6 +2248,27 @@ fn opens_composite(text: &str, start: usize) -> bool {
     })
 }
 
+/// Each section-like or ruling-like citation in a text, as written, in order
+/// and as often as it appears.
+fn cited(response: &str) -> Vec<String> {
+    // One text, so a citation wrapped across lines (`TR` then `2019/7`) is
+    // read whole; each line loses its Markdown marks first.
+    let text = py::splitlines(response)
+        .into_iter()
+        .map(normalise)
+        .collect::<Vec<_>>()
+        .join("\n");
+    AUTHORITY_TEXT
+        .captures_iter(&text)
+        .filter_map(|c| {
+            let m = c.get(0).expect("whole match");
+            let skip = !is_citation(&text, &c)
+                || (c.name("bare").is_some() && opens_composite(&text, m.start()));
+            (!skip).then(|| m.as_str().split_whitespace().collect::<Vec<_>>().join(" "))
+        })
+        .collect()
+}
+
 /// The sections, subsections, paragraphs and subparagraphs of a named Act,
 /// and the ruling ids, a draft cites that the authorities list omits, then
 /// the section-like or ruling-like text the gate cannot read whole, each in
@@ -2260,21 +2281,7 @@ pub(crate) fn unlisted_citations(
 ) -> (Vec<String>, Vec<String>) {
     let mut unlisted: Vec<String> = Vec::new();
     let mut unread: Vec<String> = Vec::new();
-    // One text, so a citation wrapped across lines (`TR` then `2019/7`) is
-    // read whole; each line loses its Markdown marks first.
-    let text = py::splitlines(response)
-        .into_iter()
-        .map(normalise)
-        .collect::<Vec<_>>()
-        .join("\n");
-    for c in AUTHORITY_TEXT.captures_iter(&text) {
-        let m = c.get(0).expect("whole match");
-        if !is_citation(&text, &c)
-            || (c.name("bare").is_some() && opens_composite(&text, m.start()))
-        {
-            continue;
-        }
-        let written = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+    for written in cited(response) {
         let list = match Authority::read(&written) {
             None => &mut unread,
             Some(a) if a.containing().iter().any(|c| authorities.contains(c)) => continue,
@@ -2422,64 +2429,124 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
     ));
 }
 
-/// Each distinct dollar amount or percentage a text states, as written, with
-/// its value where the gate can read it.
+/// Figures and references the preserve check reads beyond `DRAFT_AMOUNT` and
+/// `AUTHORITY_TEXT`: a percentage in words (`10 per cent`), a scaled number
+/// without `$` (`1.5 million`), the second end of a dollar range
+/// (`$18,201–45,000`), a bracketed dollar amount (`$(250)`) and a Division,
+/// Subdivision, Part or Schedule (`Division 7A`, `Part IVA`).
+static PRESERVE_EXTRA: LazyLock<regex::Regex> = LazyLock::new(|| {
+    let number = r"\d(?:[\d.,]*\d)?";
+    regex::Regex::new(&format!(
+        r"(?i)\$\s*{number}\s*[-–—]\s*(?P<end>{number})|(?P<bracket>\$\s*\(\s*{number}\s*\))|\b(?P<cent>{number})\s*per\s*cent\b|(?P<scaled>\b{number}\s+(?:thousand|million|billion)\b)|(?-i:\b(?P<part>(?:Division|Subdivision|Part|Schedule)\s+(?:\d+[A-Z]*|[IVXLC]+[A-Z]*)(?:-[A-Z]+)?)\b)"
+    ))
+    .expect("pattern")
+});
+
+/// Each dollar amount or percentage a text states, as written and as often as
+/// it appears, with its value where the gate can read it.
 fn stated_amounts(text: &str) -> Vec<(String, Option<Amount>)> {
     let mut found: Vec<(String, Option<Amount>)> = Vec::new();
     for_each_draft_amount(text, |written| {
-        if !found.iter().any(|(w, _)| w == written) {
-            found.push((written.to_string(), Amount::read(written)));
-        }
+        found.push((written.to_string(), Amount::read(written)));
     });
+    for line in py::splitlines(text).into_iter().map(normalise) {
+        for c in PRESERVE_EXTRA.captures_iter(&line) {
+            let at = c.get(0).expect("whole match").start();
+            if let Some(end) = c.name("end") {
+                found.push((
+                    end.as_str().into(),
+                    Amount::read(&format!("${}", end.as_str())),
+                ));
+            } else if let Some(cent) = c.name("cent") {
+                let read = Amount::read(&format!("{}%", cent.as_str()));
+                found.push((c[0].to_string(), read));
+            } else if let Some(scaled) = c.name("scaled") {
+                // `$1.5 million` is already taken whole by `DRAFT_AMOUNT`.
+                if !line[..at].trim_end().ends_with('$') {
+                    found.push((scaled.as_str().into(), None));
+                }
+            }
+        }
+    }
     found
 }
 
-/// Each distinct section of a named Act or ruling id a text cites, as
-/// written, with its normalised form where the gate can read it.
+/// Each section of a named Act or ruling id a text cites, and each bracketed
+/// dollar amount, Division, Subdivision, Part or Schedule it states, as
+/// written and as often as it appears, with its normalised form where the
+/// gate can read it.
 fn stated_citations(text: &str) -> Vec<(String, Option<Authority>)> {
-    let (cited, unread) = unlisted_citations(text, &[]);
-    cited
+    let mut found: Vec<(String, Option<Authority>)> = cited(text)
         .into_iter()
         .map(|w| {
             let read = Authority::read(&w);
             (w, read)
         })
-        .chain(unread.into_iter().map(|w| (w, None)))
-        .collect()
+        .collect();
+    for line in py::splitlines(text).into_iter().map(normalise) {
+        for c in PRESERVE_EXTRA.captures_iter(&line) {
+            if let Some(m) = c.name("bracket").or_else(|| c.name("part")) {
+                let written = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+                found.push((written, None));
+            }
+        }
+    }
+    found
 }
 
-/// The items of `from` that `to` does not state: a readable item compares by
-/// value, an unreadable one by its written text.
+/// The items of `from` that `to` does not state, counting each as often as it
+/// appears: a readable item compares by value, an unreadable one by its
+/// written text.
 fn not_stated<'a, T>(
     from: &'a [(String, Option<T>)],
     to: &[(String, Option<T>)],
     same: fn(&T, &T) -> bool,
-) -> impl Iterator<Item = &'a str> {
+) -> Vec<&'a str> {
+    let mut used = vec![false; to.len()];
     from.iter()
-        .filter(move |(written, value)| {
-            !to.iter().any(|(w, v)| match (value, v) {
-                (Some(a), Some(b)) => same(a, b),
-                (None, None) => written == w,
-                _ => false,
-            })
+        .filter(|(written, value)| {
+            let found = (0..to.len()).find(|&i| {
+                !used[i]
+                    && match (value, &to[i].1) {
+                        (Some(a), Some(b)) => same(a, b),
+                        (None, None) => *written == to[i].0,
+                        _ => false,
+                    }
+            });
+            match found {
+                Some(i) => {
+                    used[i] = true;
+                    false
+                }
+                None => true,
+            }
         })
         .map(|(written, _)| written.as_str())
+        .collect()
 }
 
 /// Block each dollar amount, percentage, section of a named Act or ruling id
-/// the original states that the rewrite does not, so a rewrite cannot drop or
-/// change one, and ask for review of each the rewrite adds. Amounts compare
-/// by value, so `$1000` keeps `$1,000`; citations by their normalised form,
-/// so `section 8-1` keeps `s 8-1` but `s 8-1(1)` does not.
+/// the original states that the rewrite does not, counting repeats, so a
+/// rewrite cannot drop or change one, and ask for review of each the rewrite
+/// adds. Amounts compare by value, so `$1000` keeps `$1,000` and `10 per cent`
+/// keeps `10%`; citations by their normalised form, so `section 8-1 of the
+/// Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)`
+/// does not. A citation the gate cannot read whole (`s 8-1 ITAA 1997`), a
+/// bracketed amount and a Division, Part or Schedule are compared as written
+/// and always listed for review, as the scanner may hold only a fragment.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     let (was, now) = (stated_amounts(original), stated_amounts(response));
     let (cited, recited) = (stated_citations(original), stated_citations(response));
-    let dropped: Vec<&str> = not_stated(&was, &now, Amount::same)
-        .chain(not_stated(&cited, &recited, Authority::eq))
-        .collect();
-    let added: Vec<&str> = not_stated(&now, &was, Amount::same)
-        .chain(not_stated(&recited, &cited, Authority::eq))
-        .collect();
+    let mut dropped = not_stated(&was, &now, Amount::same);
+    dropped.extend(not_stated(&cited, &recited, Authority::eq));
+    let mut added = not_stated(&now, &was, Amount::same);
+    added.extend(not_stated(&recited, &cited, Authority::eq));
+    let mut unread: Vec<&str> = Vec::new();
+    for (written, _) in cited.iter().chain(&recited).filter(|(_, a)| a.is_none()) {
+        if !unread.contains(&written.as_str()) {
+            unread.push(written.as_str());
+        }
+    }
     if !dropped.is_empty() {
         report.blocks.push(format!(
             "preserve check: the rewrite drops or changes {} from the original",
@@ -2492,8 +2559,18 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
             added.join(", ")
         ));
     }
+    if !dropped.is_empty() || !added.is_empty() {
+        report.record_error(ErrorClass::FactMismatch);
+    }
+    if !unread.is_empty() {
+        report.reviews.push(format!(
+            "preserve check: could not read {} whole; a person must compare each with the original",
+            unread.join(", ")
+        ));
+        report.record_error(ErrorClass::RouteError);
+    }
     report.notes.push(
-        "preserve check: it compares the dollar amounts, percentages, Act sections and ruling ids the gate reads, not their signs, dates, negations or other identifiers"
+        "preserve check: it compares how often each dollar amount, percentage, Act section and ruling id the gate reads appears, not where it sits or what it is attached to, nor signs, dates, negations, plain numbers or other identifiers"
             .into(),
     );
 }

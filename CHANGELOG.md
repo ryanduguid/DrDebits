@@ -12,8 +12,9 @@ release.
 
 - `gate --preserve-from ORIGINAL` blocks a rewrite that drops or changes a
   dollar amount, percentage, Act section or ruling id the original states, read
-  with the gate's own amount and citation rules, and asks for review of each
-  one the rewrite adds.
+  with the gate's own amount and citation rules, counting repeats, and asks for
+  review of each one the rewrite adds and of each citation, bracketed amount,
+  Division, Part or Schedule it cannot read whole.
 - `bench score --pass-k K` reports pass^K, the share of questions that met every
   criterion in all K trials, and refuses fewer than K answers files. Each file is
   one trial of every question; a question it leaves out is a failed trial.

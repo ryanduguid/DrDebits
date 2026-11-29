@@ -176,9 +176,17 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
 rewrites. Each dollar amount, percentage, Act section or ruling id the original
 states that the rewrite drops or changes blocks (exit 1), and each the rewrite
-adds asks for review. Amounts compare by value, so `$1000` keeps `$1,000`, and
-citations by the form the authorities check reads, so `section 8-1` keeps
-`s 8-1` but `s 8-1(1)` does not. Signs, dates and negations are not compared.
+adds asks for review (exit 3). It counts repeats, so dropping one of 2 `$500`s
+blocks. Amounts compare by value, so `$1000` keeps `$1,000` and `10 per cent`
+keeps `10%`. It also reads `1.5 million` and the second end of `$18,201–45,000`;
+other plain numbers (`1,000 shares`) are not read. Citations compare by the form
+the authorities check reads, so `section 8-1 of the Income Tax Assessment Act
+1997` keeps `s 8-1` of that Act but `s 8-1(1)` does not. A citation the gate
+cannot read whole, such as `s 8-1 ITAA 1997` or `ss 8(3) and 8(4)`, a bracketed
+amount such as `$(250)` and a Division, Subdivision, Part or Schedule are
+compared as written and always ask for review. The check compares which figures
+appear and how often, not where each sits or what it is attached to, so 2
+swapped amounts pass. Signs, dates and negations are not compared.
 
 ## Ethical routing and boundary architecture
 
