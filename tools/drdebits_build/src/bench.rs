@@ -258,6 +258,26 @@ fn decimal_field(item: &Json, field: &str, at: &str) -> Result<Q, String> {
     amount(written).ok_or_else(|| format!("{at}: {field} {written} is not a number"))
 }
 
+/// A price or cost: a plain decimal such as `3.00`, never `3%`, `$3` or
+/// `3,000`, and not negative.
+fn price(item: &Json, field: &str, at: &str) -> Result<Q, String> {
+    let written = text(item, field, at)?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = written.trim().strip_prefix('-').unwrap_or(written.trim());
+    let plain = match unsigned.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(unsigned),
+    };
+    if !plain {
+        return Err(format!("{at}: {field} {written} is not a number"));
+    }
+    let q = decimal_field(item, field, at)?;
+    if q.less_than(&ratio(0, 1)) {
+        return Err(format!("{at}: {field} must not be negative"));
+    }
+    Ok(q)
+}
+
 fn whole(item: &Json, field: &str, at: &str) -> Result<u32, String> {
     item.get(field)
         .and_then(json_int)
@@ -1237,10 +1257,11 @@ fn choose(n: usize, k: usize) -> BigInt {
 }
 
 /// pass^k over every question: the share that meet every criterion in all
-/// `k` of `k` trials. A trial is an answers file that answers the question.
-/// With more than `k` trials, a question counts C(c, k) / C(n, k) for `c`
-/// passes in `n` trials: the chance that `k` of them drawn without
-/// replacement all pass.
+/// `k` of `k` trials. Each answers file is one trial of every question; a
+/// question it leaves out is a failed trial, as the single-trial score counts
+/// it unanswered. With `n` files above `k`, a question counts C(c, k) / C(n, k)
+/// for `c` passes: the chance that `k` of its trials drawn without
+/// replacement all pass. `fewest_trials` and `most_trials` both equal `n`.
 #[derive(Debug, PartialEq)]
 pub struct PassK {
     pub k: usize,
@@ -1250,27 +1271,18 @@ pub struct PassK {
     pub most_trials: usize,
 }
 
-/// pass^k from each file and its scored answers, refusing a question with
-/// fewer than `k` trials.
-pub fn pass_k(keys: &[Key], files: &[(Json, Vec<Scored>)], k: usize) -> Result<PassK, String> {
+/// pass^k from each file's scored answers, refusing fewer than `k` files.
+pub fn pass_k(keys: &[Key], files: &[Vec<Scored>], k: usize) -> Result<PassK, String> {
+    let n = files.len();
+    if n < k {
+        return Err(format!(
+            "pass^{k} needs {k} answers files and {n} were given"
+        ));
+    }
     let mut sum = ratio(0, 1);
-    let (mut fewest, mut most) = (usize::MAX, 0);
-    for (q, key) in keys.iter().enumerate() {
-        let trials: Vec<&Scored> = files
-            .iter()
-            .filter(|(f, _)| f.get("answers").and_then(|a| a.get(&key.id)).is_some())
-            .map(|(_, scored)| &scored[q])
-            .collect();
-        let n = trials.len();
-        if n < k {
-            return Err(format!(
-                "pass^{k} needs {k} trials of each question and {} has {n}: a trial is an answers file that answers it",
-                key.id
-            ));
-        }
-        let passed = trials.iter().filter(|s| strict(s)).count();
+    for q in 0..keys.len() {
+        let passed = files.iter().filter(|scored| strict(&scored[q])).count();
         sum = sum.add(&Q::new(choose(passed, k), choose(n, k)), 1);
-        (fewest, most) = (fewest.min(n), most.max(n));
     }
     Ok(PassK {
         k,
@@ -1279,8 +1291,8 @@ pub fn pass_k(keys: &[Key], files: &[(Json, Vec<Scored>)], k: usize) -> Result<P
             4,
         ),
         questions: keys.len(),
-        fewest_trials: fewest,
-        most_trials: most,
+        fewest_trials: n,
+        most_trials: n,
     })
 }
 
@@ -1417,16 +1429,9 @@ pub fn load_pricing(body: &str) -> Result<Pricing, String> {
                 return Err(fail(format!("duplicate model {name}")));
             }
             let at = format!("pricing file {name}");
-            let rate = |field| {
-                let q = decimal_field(row, field, &at)?;
-                if q.less_than(&ratio(0, 1)) {
-                    return Err(format!("{at}: {field} must not be negative"));
-                }
-                Ok(q)
-            };
             Ok(ModelPrice {
-                input_per_million: rate("input_per_million")?,
-                output_per_million: rate("output_per_million")?,
+                input_per_million: price(row, "input_per_million", &at)?,
+                output_per_million: price(row, "output_per_million", &at)?,
                 name,
             })
         })
@@ -1900,19 +1905,17 @@ fn run_score(
     let keys = load_keys(root, topic)?;
     once_each(paths.iter())?;
     let corpus = gate::load_list(authorities, "authorities", gate::load_authorities)?;
-    let files = paths
+    let runs = paths
         .iter()
         .map(|p| {
-            let scored =
-                read_answers(p, topic).and_then(|a| score(&keys, &a).map(|scored| (a, scored)));
+            let scored = read_answers(p, topic).and_then(|a| score(&keys, &a));
             match paths {
                 [_] => scored,
                 _ => scored.map_err(|e| format!("{e} ({p})")),
             }
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let passed = k.map(|k| pass_k(&keys, &files, k as usize)).transpose()?;
-    let runs: Vec<Vec<Scored>> = files.into_iter().map(|(_, scored)| scored).collect();
+        .collect::<Result<Vec<Vec<Scored>>, _>>()?;
+    let passed = k.map(|k| pass_k(&keys, &runs, k as usize)).transpose()?;
     let tallies: Vec<_> = runs.iter().map(|s| tally(s)).collect();
     let rates: Vec<Option<CitationRate>> = runs
         .iter()
@@ -2015,19 +2018,31 @@ fn run_score(
         }
     }
     if let Some(p) = &passed {
-        let trials = match (p.fewest_trials, p.most_trials) {
-            (n, m) if n == m => format!("{n} trials of each question"),
-            (n, m) => format!(
-                "{n} to {m} trials of each question; each question counts every set of {} of its trials",
-                p.k
+        let n = p.most_trials;
+        let count = |n: usize| match n {
+            1 => "1 trial".to_string(),
+            _ => format!("{n} trials"),
+        };
+        let trials = match p.k {
+            _ if n == p.k => format!("{} of each question", count(n)),
+            1 => format!(
+                "{} of each question; each question counts each of its trials",
+                count(n)
+            ),
+            k => format!(
+                "{} of each question; each question counts every set of {k} of its trials",
+                count(n)
             ),
         };
+        let all = match p.k {
+            1 => "1 trial".to_string(),
+            k => format!("all {k} trials"),
+        };
         outln!(
-            "pass^{}: {} of {} questions met every criterion in all {} trials ({trials})",
+            "pass^{}: {} of {} questions met every criterion in {all} ({trials})",
             p.k,
             p.share,
-            p.questions,
-            p.k
+            p.questions
         );
     }
     Ok(EXIT_OK)
