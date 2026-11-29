@@ -1,0 +1,8 @@
+# Findings the secrets scan skips, one fingerprint each:
+# <commit>:<file>:<rule>:<line>. Each needs its own pull request, because a
+# pull request is gated with its base's copy of this file.
+
+# A test row in commit 04decc8 put the Australian Taxation Office's public
+# business number (ABN Lookup: Commonwealth Government Entity) after its label.
+# The next commit relabelled the row; history is not rewritten.
+04decc8c363784d22dcf35a8bc878bf3253ef3a4:tools/drdebits_build/tests/gate.rs:au-business-number:5028
