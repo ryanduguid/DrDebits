@@ -252,7 +252,8 @@ space (`+ 7%` to `- 7%`, `< $18,200` to `> $18,200`), a month before the day
 (`October 31`) or a ruling series or court the authorities check does not read
 (`SMSFR 2008/1` to `SMSFD 2008/1`, `[2019] FCA 123` to `[2019] FCAFC 123`); a
 unit that is not the very next word, as after another word (`90 business days`,
-`$5 full percentage points`, `$5 <!-- note -->million`, `$5 &ndash; million`),
+`$5 full percentage points`, `$5 <!-- note -->million`, `$5 &ndash; million`,
+`5 \text{ million}`),
 after sentence punctuation (`$5, million`) or in
 the next table cell (`| 5 | million |`, and a debit or credit in a column of
 its own, `| 500 | DR |`); a word after a figure or unit outside the lists
