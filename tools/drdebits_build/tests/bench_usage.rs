@@ -57,10 +57,8 @@ fn trial(wrong: &[usize], left_out: &[usize]) -> String {
     format!("{{\"answers\": {{{}}}}}", entries.join(", "))
 }
 
-fn scored(body: &str) -> (Json, Vec<bench::Scored>) {
-    let file = pyjson::loads(body).unwrap();
-    let marks = bench::score(&keys(), &file).unwrap();
-    (file, marks)
+fn scored(body: &str) -> Vec<bench::Scored> {
+    bench::score(&keys(), &pyjson::loads(body).unwrap()).unwrap()
 }
 
 fn write(dir: &Path, name: &str, body: &str) -> String {
@@ -138,8 +136,8 @@ fn bench_score_prints_pass_k_beside_the_single_trial_score() {
     let same = args(&["--pass-k", "1"]);
     assert!(
         same.stdout.ends_with(
-            "pass^1: 0.9570 of 31 questions met every criterion in all 1 trials \
-             (3 trials of each question; each question counts every set of 1 of its trials)\n"
+            "pass^1: 0.9570 of 31 questions met every criterion in 1 trial \
+             (3 trials of each question; each question counts each of its trials)\n"
         ),
         "{}",
         same.stdout
@@ -184,7 +182,7 @@ fn bench_score_prints_pass_k_beside_the_single_trial_score() {
     let one = run_in(&root, &["bench", "score", &files[0], "--pass-k", "1"], true);
     assert!(
         one.stdout.ends_with(
-            "pass^1: 1.0000 of 31 questions met every criterion in all 1 trials (1 trials of each question)\n"
+            "pass^1: 1.0000 of 31 questions met every criterion in 1 trial (1 trial of each question)\n"
         ),
         "{}",
         one.stdout

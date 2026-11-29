@@ -1271,8 +1271,8 @@ pub struct PassK {
     pub most_trials: usize,
 }
 
-/// pass^k from each file and its scored answers, refusing fewer than `k` files.
-pub fn pass_k(keys: &[Key], files: &[(Json, Vec<Scored>)], k: usize) -> Result<PassK, String> {
+/// pass^k from each file's scored answers, refusing fewer than `k` files.
+pub fn pass_k(keys: &[Key], files: &[Vec<Scored>], k: usize) -> Result<PassK, String> {
     let n = files.len();
     if n < k {
         return Err(format!(
@@ -1281,10 +1281,7 @@ pub fn pass_k(keys: &[Key], files: &[(Json, Vec<Scored>)], k: usize) -> Result<P
     }
     let mut sum = ratio(0, 1);
     for q in 0..keys.len() {
-        let passed = files
-            .iter()
-            .filter(|(_, scored)| strict(&scored[q]))
-            .count();
+        let passed = files.iter().filter(|scored| strict(&scored[q])).count();
         sum = sum.add(&Q::new(choose(passed, k), choose(n, k)), 1);
     }
     Ok(PassK {
@@ -1908,19 +1905,17 @@ fn run_score(
     let keys = load_keys(root, topic)?;
     once_each(paths.iter())?;
     let corpus = gate::load_list(authorities, "authorities", gate::load_authorities)?;
-    let files = paths
+    let runs = paths
         .iter()
         .map(|p| {
-            let scored =
-                read_answers(p, topic).and_then(|a| score(&keys, &a).map(|scored| (a, scored)));
+            let scored = read_answers(p, topic).and_then(|a| score(&keys, &a));
             match paths {
                 [_] => scored,
                 _ => scored.map_err(|e| format!("{e} ({p})")),
             }
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let passed = k.map(|k| pass_k(&keys, &files, k as usize)).transpose()?;
-    let runs: Vec<Vec<Scored>> = files.into_iter().map(|(_, scored)| scored).collect();
+        .collect::<Result<Vec<Vec<Scored>>, _>>()?;
+    let passed = k.map(|k| pass_k(&keys, &runs, k as usize)).transpose()?;
     let tallies: Vec<_> = runs.iter().map(|s| tally(s)).collect();
     let rates: Vec<Option<CitationRate>> = runs
         .iter()
@@ -2024,20 +2019,30 @@ fn run_score(
     }
     if let Some(p) = &passed {
         let n = p.most_trials;
-        let trials = if n == p.k {
-            format!("{n} trials of each question")
-        } else {
-            format!(
-                "{n} trials of each question; each question counts every set of {} of its trials",
-                p.k
-            )
+        let count = |n: usize| match n {
+            1 => "1 trial".to_string(),
+            _ => format!("{n} trials"),
+        };
+        let trials = match p.k {
+            _ if n == p.k => format!("{} of each question", count(n)),
+            1 => format!(
+                "{} of each question; each question counts each of its trials",
+                count(n)
+            ),
+            k => format!(
+                "{} of each question; each question counts every set of {k} of its trials",
+                count(n)
+            ),
+        };
+        let all = match p.k {
+            1 => "1 trial".to_string(),
+            k => format!("all {k} trials"),
         };
         outln!(
-            "pass^{}: {} of {} questions met every criterion in all {} trials ({trials})",
+            "pass^{}: {} of {} questions met every criterion in {all} ({trials})",
             p.k,
             p.share,
-            p.questions,
-            p.k
+            p.questions
         );
     }
     Ok(EXIT_OK)

@@ -132,6 +132,9 @@ fn a_run_record_refuses_what_it_cannot_price_exactly() {
         (r#"{"cost_usd": "$1"}"#, "cost_usd $1 is not a number"),
         (r#"{"cost_usd": "1,000"}"#, "cost_usd 1,000 is not a number"),
         (r#"{"cost_usd": ".5"}"#, "cost_usd .5 is not a number"),
+        (r#"{"cost_usd": "1e3"}"#, "cost_usd 1e3 is not a number"),
+        (r#"{"cost_usd": "+3"}"#, "cost_usd +3 is not a number"),
+        (r#"{"cost_usd": ""}"#, "cost_usd  is not a number"),
         (
             r#"{"input_per_million": "1%", "output_per_million": "1", "input_tokens": 5, "output_tokens": 5}"#,
             "input_per_million 1% is not a number",
