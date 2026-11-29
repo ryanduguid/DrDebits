@@ -11,7 +11,8 @@ release.
 ### Added
 
 - `bench score --pass-k K` reports pass^K, the share of questions that met every
-  criterion in all K trials, and refuses when a question has fewer than K trials.
+  criterion in all K trials, and refuses fewer than K answers files. Each file is
+  one trial of every question; a question it leaves out is a failed trial.
 - `bench compare --usage` prints each answer's cost and latency and each condition's
   totals from the `input_tokens`, `output_tokens` and `latency_ms` an answer may now
   record, priced only by a dated `--pricing` file; a missing figure reads
@@ -40,7 +41,10 @@ release.
 
 ### Fixed
 
-- `bench keys --topic payg-medicare` works a Medicare levy key with a liable
+- A pricing file's per-million rates, and a `run` object's rates and `cost_usd`,
+  must be plain decimals: `"3%"`, `"$3"` and `"3,000"` are refused as not a
+  number, where a pricing file read `"3%"` as $3.00.
+ works a Medicare levy key with a liable
   spouse when ss 8(3) and 8(4) cannot change it: when the s 8(2) reduction is nil
   or the levy itself is nil. It still refuses a case where they could.
 - `gate` blocks operators it does not read instead of passing the line
