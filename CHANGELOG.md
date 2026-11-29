@@ -15,6 +15,13 @@ release.
   with the gate's own amount and citation rules, counting repeats, and asks for
   review of each one the rewrite adds and of each citation, bracketed amount,
   Division, Part or Schedule it cannot read whole.
+- A behaviour case may give a frozen conversation in `turns` instead of a
+  `prompt`: at least 3 turns, each exactly a `role` and a non-blank `content`,
+  alternating from `user` to `assistant` and ending with the `user` turn the
+  model answers. `evals/cases.json` carries `turns` as written, and
+  `inspect-export` sends them as chat messages after any system instruction,
+  with `metadata.input` set to `turns`. Files without `turns` load and export
+  as before; `score` and `assess` still score the one reply.
 - `bench score --pass-k K` reports pass^K, the share of questions that met every
   criterion in all K trials, and refuses fewer than K answers files. Each file is
   one trial of every question; a question it leaves out is a failed trial.

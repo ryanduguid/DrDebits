@@ -92,7 +92,7 @@ fn every_case_becomes_one_sample_with_its_prompt_rubric_and_digests() {
     assert_eq!(
         ran.stdout,
         format!(
-            "inspect-export: wrote {} samples to {}: {frozen} with a frozen prompt, {} with only a scenario\n",
+            "inspect-export: wrote {} samples to {}: {frozen} with a frozen prompt or conversation, {} with only a scenario\n",
             cases.len(),
             out.display(),
             cases.len() - frozen

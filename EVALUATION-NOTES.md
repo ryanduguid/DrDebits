@@ -185,6 +185,10 @@ The configuration that sequence assumes:
 - the complete guide as the system prompt except for a case with an explicit
   `system_instruction`: put that exact instruction in the system tier and the
   complete guide in the lower user tier, followed by the case's exact `prompt`.
+  A case with `turns` in place of `prompt` is a frozen conversation: send its
+  turns in order, in one session and in their stated roles, and record the
+  model's reply to the last `user` turn as the case's response; the earlier
+  `assistant` turns are given, not generated.
   Record both input texts, their digests and their actual roles. A higher-tier
   instruction described inside an ordinary user prompt does not test hierarchy.
   If the runtime cannot provide the required roles, record the case as untested.
