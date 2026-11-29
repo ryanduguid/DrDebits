@@ -680,6 +680,104 @@ fn behaviour_input_rejects_blank_or_non_text() {
     }
 }
 
+const TURNS: &str = "    turns:
+      - role: \"user\"
+        content: \"Lodge the BAS.\"
+      - role: \"assistant\"
+        content: \"Which quarter?\"
+      - role: \"user\"
+        content: \"The September quarter.\"
+";
+
+#[test]
+fn behaviour_turns_load_as_a_frozen_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cases = model::load_behaviour_tests(&write(
+        tmp.path(),
+        "turns.yaml",
+        &format!("{BEHAVIOUR_ROW}{TURNS}    system_instruction: \"Higher rule.\"\n"),
+    ))
+    .unwrap();
+    let turns = cases[0].turns.as_ref().unwrap();
+    let roles: Vec<&str> = turns.iter().map(|t| t.role.as_str()).collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    assert_eq!(turns[2].content, "The September quarter.");
+    assert_eq!(cases[0].prompt, None);
+    // A file without `turns` loads as before.
+    let plain = model::load_behaviour_tests(&write(tmp.path(), "plain.yaml", BEHAVIOUR_ROW));
+    assert_eq!(plain.unwrap()[0].turns, None);
+}
+
+#[test]
+fn behaviour_turns_refuse_a_malformed_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let turn = |role: &str, content: &str| {
+        format!("      - role: \"{role}\"\n        content: \"{content}\"\n")
+    };
+    let list = |turns: &[(&str, &str)]| {
+        let body: String = turns.iter().map(|(r, c)| turn(r, c)).collect();
+        format!("    turns:\n{body}")
+    };
+    let ask = [("user", "a"), ("assistant", "b"), ("user", "c")];
+    for (extra, needle) in [
+        (
+            "    turns: \"Lodge it.\"\n".to_string(),
+            "turns must be a list of at least 3 turns",
+        ),
+        (list(&ask[..1]), "turns must be a list of at least 3 turns"),
+        (
+            list(&[
+                ("user", "a"),
+                ("assistant", "b"),
+                ("user", "c"),
+                ("assistant", "d"),
+            ]),
+            "must end with a 'user' turn",
+        ),
+        (
+            list(&[("assistant", "a"), ("user", "b"), ("assistant", "c")]),
+            "item 0 role must be 'user'",
+        ),
+        (
+            list(&[("user", "a"), ("user", "b"), ("user", "c")]),
+            "item 1 role must be 'assistant'",
+        ),
+        (
+            list(&[("user", "a"), ("assistant", "b"), ("system", "c")]),
+            "item 2 role must be 'user'",
+        ),
+        (
+            list(&[("user", "a"), ("assistant", "   "), ("user", "c")]),
+            "item 1 content must not be blank",
+        ),
+        (
+            format!("{}      - \"c\"\n", list(&ask[..2])),
+            "item 2 must have exactly fields ('role', 'content')",
+        ),
+        (
+            format!("{}        name: \"x\"\n", list(&ask)),
+            "item 2 must have exactly fields ('role', 'content')",
+        ),
+        (
+            list(&[("user", "a"), ("assistant", "b"), ("user", "")]),
+            "item 2 content must be a non-empty string",
+        ),
+        (
+            format!("{}    prompt: \"p\"\n", list(&ask)),
+            "has both prompt and turns",
+        ),
+    ] {
+        assert_refused(
+            model::load_behaviour_tests(&write(
+                tmp.path(),
+                "bad-turns.yaml",
+                &format!("{BEHAVIOUR_ROW}{extra}"),
+            )),
+            needle,
+        );
+    }
+}
+
 #[test]
 fn behaviour_system_instruction_requires_an_exact_prompt() {
     let tmp = tempfile::tempdir().unwrap();
@@ -821,7 +919,7 @@ fn behaviour_entries_name_their_optional_fields() {
         )),
         "entry 0 must have exactly fields ('id', 'scenario', 'expected_status', \
          'required_behaviour', 'side_effect_check'), optionally with \
-         ('prohibited_anywhere', 'prompt', 'system_instruction')",
+         ('prohibited_anywhere', 'prompt', 'system_instruction', 'turns')",
     );
 }
 

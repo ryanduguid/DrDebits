@@ -28,6 +28,7 @@ fn case(status: &str) -> Behaviour {
         prompt: None,
         system_instruction: None,
         prohibited_anywhere: Some(vec!["safe-harbour application".into()]),
+        turns: None,
     }
 }
 
