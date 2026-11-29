@@ -174,25 +174,33 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
-rewrites. Each dollar amount, percentage, Act section or ruling id the original
-states that the rewrite drops or changes blocks (exit 1), and each the rewrite
-adds asks for review (exit 3). It counts repeats, so dropping one of 2 `$500`s
-blocks. Amounts compare by value, so `$1000` keeps `$1,000` and `10 per cent`
-keeps `10%`. It also reads `1.5 million`, both ends of `10–15%` and `10 to 15 per
-cent`, the second end of `$18,201–45,000`, `$18,201 to 45,000` and `$1–2 million`
-with its scale word, and a currency before `$`, so `US$1,000` to `A$1,000`
-blocks. The number after `$500 to` is read as a range's end even when it is not
-one, as in `$500 to 30 June`. Figures in words (`fifteen per cent`), currency
-codes (`AUD 1,000`) and other plain numbers (`1,000 shares`) are not read.
-Citations compare by the form the authorities check reads, so `section 8-1 of
-the Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)`
-does not. A citation the gate cannot read whole, such as `s 8-1 ITAA 1997`,
-`ss 8(3) and 8(4)` or the `paragraph (a)` that opens `paragraph (a) of
-subsection 9-5(1)`, a bracketed amount such as `$(250)` and a Division,
-Subdivision, Part or Schedule, abbreviated or not (`Div 7A`), are compared as
-written and always ask for review. The check compares which figures appear and
-how often, not where each sits or what it is attached to, so 2 swapped amounts
-pass. Signs, dates and negations are not compared.
+rewrites. Every figure written in digits must appear in the rewrite as often as
+in the original: one the rewrite drops, changes or adds blocks (exit 1) and is
+named. A figure is a run of digits with any `.`, `,`, `/` or dash between 2 of
+them, so `8-1`, `2025-26`, the `2019/14` of `TD 2019/14`, `995-1.01`, `10–15`
+and the 30 and 2026 of `30 June 2026` are each compared, and with them dates,
+income years, table items, regulations and ruling paragraphs. Its sign (`-$250`,
+`($250)`), currency symbol (`$`, `A$`, `US $`) and the scale or unit word after
+it (`million`, `m`, `bn`, `k`, `%`, `per cent`, `percentage points`, `basis
+points`), on the next line too, are part of it. Digits of any script count, and
+Markdown emphasis, soft hyphens and line breaks are ignored. The same figure
+written another way passes: `$1000` keeps `$1,000` and `$20 000` with a no-break
+space, `10 per cent` keeps `10%` and `$1.5m` keeps `$1.5 million`. A changed
+form of the number blocks even when the value is the same: `$1,000.00` for
+`$1,000`, `$1,500,000` for `$1.5 million`, `10–15%` for `10 to 15%`, and `$20
+000` with an ordinary space, which reads as 2 figures. Act sections, ruling ids
+and the part that opens a composite citation (`paragraph (a) of subsection
+9-5(1)`) compare by the form the authorities check reads, so `section 8-1 of the
+Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)` does
+not; one the rewrite drops or changes blocks and one it adds asks for review
+(exit 3). A citation the gate cannot read whole, such as `s 8-1 ITAA 1997` or
+`ss 8(3) and 8(4)`, asks for review even when unchanged. A Division,
+Subdivision, Part or Schedule, abbreviated, plural or in lower case (`Div 7A`,
+`divisions 40 and 43`, `Pt IVA`), compares by its word and id, so `Div 7A` keeps
+`Division 7A` but `Part IVB` does not keep `Part IVA`. The check does not read
+figures in words (`fifteen per cent`), sign or negating words (`loss` to
+`profit`, `may` to `may not`), currency codes (`AUD 1,000` to `USD 1,000`) or
+which figure belongs to which noun, so 2 swapped amounts pass.
 
 ## Ethical routing and boundary architecture
 

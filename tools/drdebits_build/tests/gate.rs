@@ -4012,207 +4012,138 @@ fn preserved(original: &str, rewrite: &str) -> gate::Report {
 
 const ORIGINAL: &str = "Deduct $1,100 (10% of it is GST) under s 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10; a $1.2 million cap.";
 
+const PRESERVE_NOTE: &str = "preserve check: it compares every figure written in digits, with its sign, currency symbol and scale word, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not figures in words, sign words, currency codes or which figure belongs to which noun";
+
 #[test]
-fn a_rewrite_that_keeps_every_amount_and_citation_passes() {
-    let rewrite = "Under section 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10 you may deduct $1100, of which 10% is GST, within a $1.2 million cap.";
+fn a_rewrite_that_keeps_every_figure_and_citation_passes() {
+    let rewrite = "Under section 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10 you may deduct $1100, of which 10% is GST, within a $1.2m cap.";
     let report = preserved(ORIGINAL, rewrite);
     assert_eq!((report.blocks.len(), report.reviews.len()), (0, 0));
     assert_eq!(report.verdict(), ("PASS", EXIT_PASS));
+    assert_eq!(report.notes, [PRESERVE_NOTE]);
+}
+
+#[test]
+fn a_rewrite_that_drops_changes_or_adds_a_figure_or_citation_blocks() {
+    // $1,000 changes $1,100, s 8-1(1) narrows s 8-1 and adds the figure 1,
+    // TR 2006/10 is gone; `$1.2m` is the `$1.2 million` written.
+    let rewrite = "Deduct $1,000 (10% of it is GST) under s 8-1(1) of the Income Tax Assessment Act 1997, capped at $1.2m.";
+    let report = preserved(ORIGINAL, rewrite);
     assert_eq!(
-        report.notes,
+        report.blocks,
         [
-            "preserve check: it compares how often each dollar amount, percentage, Act section and ruling id the gate reads appears, not where it sits or what it is attached to, nor signs, dates, negations, figures in words, plain numbers or other identifiers"
+            "preserve check: the rewrite drops or changes $1,100, 2006/10, s 8-1 of the Income Tax Assessment Act 1997, TR 2006/10 from the original",
+            "preserve check: the rewrite adds $1,000, 1 that the original does not have"
         ]
     );
+    assert_eq!(
+        report.reviews,
+        [
+            "preserve check: s 8-1(1) of the Income Tax Assessment Act 1997 not in the original; a person must check each"
+        ]
+    );
+    assert_eq!(report.error_classes, [gate::ErrorClass::FactMismatch]);
 }
 
 #[test]
 fn a_citation_the_gate_cannot_read_whole_asks_for_review_even_when_unchanged() {
-    // The scanner takes only `ss 8(3)` and `s 8-1`, so the changed 8(5) and
-    // 1936 are in neither fragment: each must go to a person.
-    for (original, rewrite, unread) in [
+    // The scanner takes only `ss 8(3)` and `s 8-1`: each goes to a person.
+    for (original, unread) in [
         (
             "See ss 8(3) and 8(4) of the Medicare Levy Act 1986.",
-            "See ss 8(3) and 8(5) of the Medicare Levy Act 1986.",
             "ss 8(3)",
         ),
-        ("See s 8-1 ITAA 1997.", "See s 8-1 ITAA 1936.", "s 8-1"),
+        ("See s 8-1 ITAA 1997.", "s 8-1"),
+        ("See s 8-1 of the ITAA.", "s 8-1"),
         (
-            "See s 8-1 of the ITAA.",
-            "See s 8-1 of the ITAA 1936.",
-            "s 8-1",
-        ),
-        // The part that opens a composite citation is held as written.
-        (
-            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
             "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
             "paragraph (a)",
         ),
-        (
-            "Under Div 7A, Subdiv 328-D, Pt IVA and Sch 1.",
-            "Under Division 7A, Subdivision 328-D, Part IVA and Schedule 1.",
-            "Division 7A, Subdivision 328-D, Part IVA, Schedule 1",
-        ),
     ] {
-        let report = preserved(original, rewrite);
-        assert_eq!(report.blocks, Vec::<String>::new(), "{rewrite}");
+        let report = preserved(original, original);
+        assert_eq!(report.blocks, Vec::<String>::new(), "{original}");
         assert_eq!(
             report.reviews,
             [format!(
                 "preserve check: could not read {unread} whole; a person must compare each with the original"
             )],
-            "{rewrite}"
+            "{original}"
         );
-        assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
+        assert_eq!(report.error_classes, [gate::ErrorClass::RouteError]);
     }
-    // Written differently and unread, `s 8-1` and `section 8-1` without the
-    // Act compare as written: the change blocks.
-    let report = preserved("See s 8-1.", "See section 8-1.");
-    assert_eq!(
-        report.blocks,
-        ["preserve check: the rewrite drops or changes s 8-1 from the original"]
-    );
 }
 
 #[test]
-fn the_preserve_check_reads_words_ranges_and_scales_and_counts_repeats() {
-    let blocks = |original: &str, rewrite: &str| preserved(original, rewrite).blocks;
+fn the_preserve_check_names_a_changed_division_part_or_currency() {
     for (original, rewrite, dropped) in [
         (
-            "The rate is 10 per cent.",
-            "The rate is 15 per cent.",
-            "10 per cent",
+            "Under divisions 40 and 43.",
+            "Under Divisions 40 and 42.",
+            "43, Division 43",
         ),
-        (
-            "The rate is 10 percent.",
-            "The rate is 10.5%.",
-            "10 percent",
-        ),
-        (
-            "The cap is 1.5 million.",
-            "The cap is 2.5 million.",
-            "1.5 million",
-        ),
-        ("From $18,201–45,000.", "From $18,201–54,000.", "45,000"),
-        ("From $18,201-45,000.", "From $18,201.", "45,000"),
-        ("A pays $500 and B pays $500.", "A pays $500.", "$500"),
-        ("A loss of $(250).", "A loss of $(999).", "$(250)"),
-        ("Under Division 7A.", "Under Division 7.", "Division 7A"),
-        ("Under Part IVA.", "Under Part IV.", "Part IVA"),
-        // A part that opens a composite citation, changed or dropped.
-        (
-            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
-            "See paragraph (b) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
-            "paragraph (a)",
-        ),
-        (
-            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
-            "See subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
-            "paragraph (a)",
-        ),
-        (
-            "See subsection (2) of section 8-1 of the Income Tax Assessment Act 1997.",
-            "See subsection (1) of section 8-1 of the Income Tax Assessment Act 1997.",
-            "subsection (2)",
-        ),
-        // A range's end keeps its scale word.
-        (
-            "The cap is $1–2 million.",
-            "The cap is $1–2 billion.",
-            "2 million",
-        ),
-        (
-            "The cap is $1-2 million.",
-            "The cap is $1-2 thousand.",
-            "2 million",
-        ),
-        (
-            "From $18,201 to 45,000.",
-            "From $18,201 to 54,000.",
-            "45,000",
-        ),
-        ("The fee is $5k-10k.", "The fee is $5k-20k.", "10k"),
-        (
-            "The cap is $1 million to 2 million.",
-            "The cap is $1 million to 3 million.",
-            "2 million",
-        ),
-        // Both ends of a percentage range.
-        ("The rate is 10–15%.", "The rate is 12–15%.", "10%"),
-        (
-            "The rate is 10 to 15 per cent.",
-            "The rate is 12 to 15 per cent.",
-            "10%",
-        ),
-        (
-            "The rate is 10 to 15 per cent.",
-            "The rate is 10 to 20 per cent.",
-            "15%",
-        ),
-        // Abbreviations, wrapped figures, scale words and currencies.
-        ("Under Div 7A.", "Under Div 7.", "Division 7A"),
-        (
-            "Under Subdiv 328-D.",
-            "Under Subdiv 328-E.",
-            "Subdivision 328-D",
-        ),
-        ("Under Pt IVA.", "Under Pt IV.", "Part IVA"),
-        ("Under Sch 1.", "Under Sch 2.", "Schedule 1"),
-        ("Under Part 3-1.", "Under Part 3-3.", "Part 3-1"),
-        (
-            "The rate is 10 per\ncent.",
-            "The rate is 15 per\ncent.",
-            "10 per cent",
-        ),
-        ("The cap is $1.5b.", "The cap is $1.5 trillion.", "$1.5b"),
-        ("Pay US$1,000.", "Pay A$1,000.", "US$"),
-        // Stated: the number after `$500 to` is read as a range's end.
-        ("Pay $500 to 30 June.", "Pay $500 by 30 June.", "30"),
+        ("Under Div 7A.", "Under Div 7C.", "Division 7A"),
+        ("Under Pt IVA.", "Under Part IV.", "Part IVA"),
+        ("Pay US $1,000.", "Pay NZ $1,000.", "US $1,000"),
+        ("A loss of -$250.", "A loss of $250.", "-$250"),
+        ("The cap is $3 mil.", "The cap is $3 bil.", "$3 mil"),
     ] {
-        assert_eq!(
-            blocks(original, rewrite),
-            [format!(
-                "preserve check: the rewrite drops or changes {dropped} from the original"
-            )],
-            "{rewrite}"
-        );
+        let block =
+            format!("preserve check: the rewrite drops or changes {dropped} from the original");
+        assert_eq!(preserved(original, rewrite).blocks[0], block, "{rewrite}");
     }
-    // Read by value, so these keep the original.
-    for (original, rewrite) in [
-        ("The rate is 10%.", "The rate is 10 per cent."),
-        ("From $18,201–45,000.", "From $18,201 to $45,000."),
-        ("The cap is $1.5 million.", "The cap is $1.5 million."),
-    ] {
-        let report = preserved(original, rewrite);
-        assert_eq!(report.verdict(), ("PASS", EXIT_PASS), "{rewrite}");
-    }
-    // A bracketed amount or a Division is always listed for review.
-    let report = preserved("Under Division 7A, $(250).", "Under Division 7A, $(250).");
-    assert_eq!(
-        report.reviews,
-        [
-            "preserve check: could not read Division 7A, $(250) whole; a person must compare each with the original"
-        ]
-    );
-    assert_eq!(report.blocks, Vec::<String>::new());
 }
 
 #[test]
-fn the_preserve_check_does_not_compare_position_or_sign() {
-    // Stated limits: swapped figures and a changed sign keep every figure.
+fn the_preserve_check_keeps_a_figure_written_another_way() {
+    // One number, sign, currency and unit each, so these pass.
     for (original, rewrite) in [
+        ("The rate is 10–15 per cent.", "The rate is 10-15%."),
+        ("Pay $1,000.", "Pay $1000."),
+        ("Pay $20\u{a0}000.", "Pay $20,000."),
+        ("Pay $1\u{202f}000\u{202f}000.", "Pay $1,000,000."),
+        ("The cap is $1.5m.", "The cap is $1.5 million."),
+        ("The cap is $1.5 million.", "The cap is $1.5\nmillion."),
+        ("The cap is $1.5 bn.", "The cap is $1.5 Billion."),
+        ("The rate is **10%**.", "The rate is _10 per cent_."),
+        ("Pay $\u{ff11},\u{ff10}\u{ff10}\u{ff10}.", "Pay $1,000."),
+        ("In \u{966}\u{968}\u{966}\u{96c}.", "In 0206."),
+        ("The rate is \u{2212}5%.", "The rate is -5%."),
+        ("A refund of ($250).", "A refund of $(250)."),
+        ("Pay $1,0\u{ad}00.", "Pay $1,000."),
         (
-            "Income is $1,000. The deduction is $200.",
-            "Income is $200. The deduction is $1,000.",
+            "Under Div 7A, Subdiv 328-D and Pt IVA.",
+            "Under Division 7A, Sub-division 328-D and part IVA.",
         ),
-        ("A loss of ($250).", "A gain of $250."),
-        ("A loss of -$250.", "A gain of $250."),
-        // Figures in words and currency codes are not read.
+        ("COVID-19 relief.", "COVID 19 relief."),
+        ("In 2026 100 staff left.", "In 2026, 100 staff left."),
+    ] {
+        let report = preserved(original, rewrite);
+        assert_eq!(
+            report.verdict(),
+            ("PASS", EXIT_PASS),
+            "{rewrite}: {:?}",
+            report.blocks
+        );
+    }
+}
+
+#[test]
+fn the_preserve_check_does_not_read_words_or_position() {
+    // Stated limits: figures in words, sign words, currency codes, negation
+    // and which figure belongs to which noun.
+    for (original, rewrite) in [
         (
             "The rate is fifteen per cent.",
             "The rate is twenty per cent.",
         ),
-        ("Pay AUD 1,000.", "Pay AUD 2,000."),
+        ("A loss of $250.", "A profit of $250."),
+        ("Pay AUD 1,000.", "Pay USD 1,000."),
+        ("You may deduct $500.", "You may not deduct $500."),
+        (
+            "Income is $1,000. The deduction is $200.",
+            "Income is $200. The deduction is $1,000.",
+        ),
+        ("The share is one-third.", "The share is one-quarter."),
     ] {
         assert_eq!(
             preserved(original, rewrite).verdict(),
@@ -4220,36 +4151,617 @@ fn the_preserve_check_does_not_compare_position_or_sign() {
             "{rewrite}"
         );
     }
+    // Stated: these keep the value but not the figure, so they block.
+    for (original, rewrite) in [
+        ("Pay $1,000.", "Pay $1,000.00."),
+        ("Pay $20,000.", "Pay $20 000."),
+        ("The cap is $1.5 million.", "The cap is $1,500,000."),
+        ("The rate is 10 to 15%.", "The rate is 10–15%."),
+    ] {
+        assert_eq!(
+            preserved(original, rewrite).verdict(),
+            ("BLOCK", EXIT_BLOCK),
+            "{rewrite}"
+        );
+    }
+}
+
+/// A small seeded generator, so the property test is the same on every run.
+struct Seeded(u64);
+
+impl Seeded {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+
+    /// A figure in one of the forms a tax text writes, with `~` where
+    /// whitespace may go.
+    fn figure(&mut self) -> String {
+        let digits = |s: &mut Seeded, n: usize| -> String {
+            (0..n)
+                .map(|_| char::from(b'0' + u8::try_from(s.below(10)).unwrap()))
+                .collect()
+        };
+        let lead = (self.below(9) + 1).to_string();
+        let number = match self.below(6) {
+            0 => {
+                let n = self.below(3);
+                format!("{lead}{}", digits(self, n))
+            }
+            1 => format!("{lead},{}", digits(self, 3)),
+            2 => format!("{lead}{}.{}", digits(self, 1), digits(self, 2)),
+            3 => format!("{lead}-{}", digits(self, 2)),
+            4 => format!("20{}/{}", digits(self, 2), digits(self, 2)),
+            _ => format!("{lead}{}–{}", digits(self, 1), digits(self, 2)),
+        };
+        let currency = self.pick(&["", "", "$", "A$"]);
+        let unit = self.pick(&["", "", "%", "~per~cent", "~million", "~basis~points"]);
+        format!("{currency}{number}{unit}")
+    }
+}
+
+const FILLER: [&str; 10] = [
+    "the", "rate", "cap", "applies", "under", "for", "income", "year", "and", "is",
+];
+
+fn text_of(pieces: &[String], seeded: &mut Seeded) -> String {
+    let mut text = String::new();
+    for piece in pieces {
+        if !text.is_empty() {
+            text.push_str(seeded.pick(&[" ", "\n", "  ", " \n  ", "\n\n"]));
+        }
+        for part in piece.split('~').enumerate() {
+            if part.0 > 0 {
+                text.push_str(seeded.pick(&[" ", "\n", "\t"]));
+            }
+            text.push_str(part.1);
+        }
+    }
+    text
 }
 
 #[test]
-fn a_preserve_finding_records_its_error_class() {
-    let mut changed = gate::Report::default();
-    gate::check_preserved("Pay $20.", "Pay $10.", &mut changed);
-    let mut unread = gate::Report::default();
-    gate::check_preserved("See s 8-1.", "See s 8-1.", &mut unread);
-    assert_eq!(changed.error_classes, [gate::ErrorClass::FactMismatch]);
-    assert_eq!(unread.error_classes, [gate::ErrorClass::RouteError]);
+fn any_changed_dropped_or_added_figure_blocks_and_rewrapping_passes() {
+    let mut seeded = Seeded(0x5eed_340d);
+    for case in 0..400 {
+        let mut pieces: Vec<String> = Vec::new();
+        for _ in 0..(3 + seeded.below(6)) {
+            pieces.push(seeded.figure());
+            for _ in 0..(1 + seeded.below(3)) {
+                pieces.push(seeded.pick(&FILLER).to_string());
+            }
+        }
+        let original = text_of(&pieces, &mut seeded);
+        let rewrapped = text_of(&pieces, &mut seeded);
+        let report = preserved(&original, &rewrapped);
+        assert_eq!(
+            report.verdict(),
+            ("PASS", EXIT_PASS),
+            "{case}: {original:?} -> {rewrapped:?}"
+        );
+        let figures: Vec<usize> = (0..pieces.len())
+            .filter(|&i| pieces[i].contains(|c: char| c.is_ascii_digit()))
+            .collect();
+        let at = figures[seeded.below(figures.len())];
+        let mut changed = pieces.clone();
+        let positions: Vec<usize> = changed[at]
+            .char_indices()
+            .filter(|(_, c)| c.is_ascii_digit())
+            .map(|(i, _)| i)
+            .collect();
+        let position = positions[seeded.below(positions.len())];
+        let old = changed[at].as_bytes()[position];
+        let new =
+            b'0' + u8::try_from((usize::from(old - b'0') + 1 + seeded.below(9)) % 10).unwrap();
+        changed[at].replace_range(position..=position, &char::from(new).to_string());
+        let mut dropped = pieces.clone();
+        dropped.remove(at);
+        let mut added = pieces.clone();
+        added.insert(seeded.below(pieces.len() + 1), seeded.figure());
+        for (what, rewrite) in [("changed", changed), ("dropped", dropped), ("added", added)] {
+            let rewrite = text_of(&rewrite, &mut seeded);
+            let report = preserved(&original, &rewrite);
+            assert_eq!(
+                report.verdict(),
+                ("BLOCK", EXIT_BLOCK),
+                "{case} {what}: {original:?} -> {rewrite:?}"
+            );
+        }
+    }
 }
 
+/// Each original and rewrite from the reviews of the preserve check and its
+/// own attacks, with the exit code the built command gives.
+const PRESERVE_CASES: &[(&str, &str, i32)] = &[
+    // Round 1.
+    ("Pay $1,000 now.", "Pay $1000.00 now.", 1),
+    ("Pay $1,000 now.", "Pay $10,000 now.", 1),
+    ("Pay $1,000 now.", "Pay $1,000.50 now.", 1),
+    ("The rate is 10%.", "The rate is 10 per cent.", 0),
+    ("The rate is 10 per cent.", "The rate is 15 per cent.", 1),
+    ("See s 8-1.", "See section 8-1.", 1),
+    (
+        "See s 8-1 of the Income Tax Assessment Act 1997.",
+        "See section 8-1 of the Income Tax Assessment Act 1997.",
+        0,
+    ),
+    ("See s 8-1(1)(a).", "See s 8-1(1)(b).", 1),
+    (
+        "See s 8-1(1)(a) of the Income Tax Assessment Act 1997.",
+        "See s 8-1(1)(b) of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    ("See TR 2021/1.", "See TR 2021/1 para 5.", 1),
+    ("See TR 2021/1.", "See TR 2021/10.", 1),
+    ("See TR 2021/1.", "See TD 2021/1.", 1),
+    (
+        "Income is $1,000. The deduction is $200.",
+        "Income is $200. The deduction is $1,000.",
+        0,
+    ),
+    ("A pays $500 and B pays $500.", "A pays $500.", 1),
+    ("The cap is $1.5 million.", "The cap is $1,500,000.", 1),
+    ("The cap is $1.5 million.", "The cap is $1.5 billion.", 1),
+    ("The cap is 1.5 million.", "The cap is 2.5 million.", 1),
+    ("From $18,201 to $45,000.", "From $18,201 to $45,001.", 1),
+    ("From $18,201–45,000.", "From $18,201–54,000.", 1),
+    ("A loss of ($250).", "A loss of $250.", 1),
+    ("A loss of -$250.", "A gain of $250.", 1),
+    ("A loss of $(250).", "A loss of $(999).", 1),
+    ("See s 8-1 ITAA 1997.", "See s 8-1 ITAA 1936.", 1),
+    (
+        "See s 8-1 of the ITAA 1997.",
+        "See s 8-1 of the ITAA 1936.",
+        1,
+    ),
+    (
+        "See section 109D of the Income Tax Assessment Act 1936.",
+        "See section 109D of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    ("Division 7A applies.", "Division 7 applies.", 1),
+    ("She holds 1,000 shares.", "She holds 2,000 shares.", 1),
+    ("Due 30 June 2025.", "Due 30 June 2026.", 1),
+    ("The rate is 45%.", "The rate is 45 %.", 0),
+    ("Pay $20,000.", "Pay $20 000.", 1),
+    ("You may deduct $500.", "You may not deduct $500.", 0),
+    (
+        "See ss 8(3) and 8(4) of the Medicare Levy Act 1986.",
+        "See ss 8(3) and 8(5) of the Medicare Levy Act 1986.",
+        1,
+    ),
+    ("", "Pay $5.", 1),
+    ("Nothing here.", "Nothing here either.", 0),
+    // Round 2.
+    (
+        "See s 8-1 of the Income Tax Assessment Act 1997.",
+        "See s 8-1(1) of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "See ss 8-1 to 8-10 of the Income Tax Assessment Act 1997.",
+        "See ss 8-1 to 8-12 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "See subsections (2) and (3).",
+        "See subsections (2) and (4).",
+        1,
+    ),
+    (
+        "See sections 8-1 and 8-5 of the Income Tax Assessment Act 1997.",
+        "See sections 8-1 and 8-10 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "See s 8-1 of the Income Tax Assessment Act 1997 and s 6-5 of the Income Tax Assessment Act 1936.",
+        "See s 8-1 of the Income Tax Assessment Act 1936 and s 6-5 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "Under the Income Tax Assessment Act 1997, s 8-1 applies.",
+        "Under the Income Tax Assessment Act 1936, s 8-1 applies.",
+        1,
+    ),
+    (
+        "See s 8\u{2011}1 of the Income Tax Assessment Act 1997.",
+        "See s 8\u{2011}5 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    ("See TR 2021/1.", "See TR 2012/1.", 1),
+    ("See PCG 2021/4.", "See PCG 2021/5.", 1),
+    ("See TD 2019/14.", "See TD 2019/41.", 1),
+    ("See LCR 2019/5.", "See LCR 2018/5.", 1),
+    ("See PCG 2021/D4.", "See PCG 2021/4.", 1),
+    ("See TR2021/1.", "See TR2021/2.", 1),
+    ("See TA 2020/1.", "See TA 2020/5.", 1),
+    ("See IT 2650.", "See IT 2167.", 1),
+    ("See SMSFR 2009/1.", "See SMSFR 2010/1.", 1),
+    ("See PS LA 2011/14.", "See PS LA 2011/41.", 1),
+    (
+        "The rate is 10 per cent.",
+        "The rate is 10 percentage points.",
+        1,
+    ),
+    (
+        "A rise of 10 percentage points.",
+        "A rise of 15 percentage points.",
+        1,
+    ),
+    ("The cap is 1.5 million.", "The cap is 1.5 billion.", 1),
+    ("The cap is $1.5b.", "The cap is $1.5 trillion.", 1),
+    ("The cap is $1–2 million.", "The cap is $1–2 billion.", 1),
+    ("The cap is $1-2 million.", "The cap is $1-2 thousand.", 1),
+    (
+        "The cap is $1 to 2 million.",
+        "The cap is $1 to 2 billion.",
+        1,
+    ),
+    ("Pay AUD 1,000.", "Pay AUD 2,000.", 1),
+    ("Pay A$1,000.", "Pay A$2,000.", 1),
+    ("Pay US$1,000.", "Pay A$1,000.", 1),
+    (
+        "The rate is fifteen per cent.",
+        "The rate is twenty per cent.",
+        0,
+    ),
+    ("The rate is 10–15%.", "The rate is 12–15%.", 1),
+    (
+        "The rate is 10 to 15 per cent.",
+        "The rate is 12 to 15 per cent.",
+        1,
+    ),
+    (
+        "Claim 88 cents per kilometre.",
+        "Claim 85 cents per kilometre.",
+        1,
+    ),
+    (
+        "A pays $500 and B pays $500.",
+        "A pays $500 and B pays 500.00 dollars.",
+        1,
+    ),
+    ("A loss of $250.", "A gain of $250.", 0),
+    ("A loss of ($250).", "A gain of $250.", 1),
+    (
+        "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        "See paragraph (b) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        1,
+    ),
+    (
+        "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        "See subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        1,
+    ),
+    (
+        "See subsection (2) of section 8-1 of the Income Tax Assessment Act 1997.",
+        "See subsection (1) of section 8-1 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "See s 8-1(1), (2) and (3) of the Income Tax Assessment Act 1997.",
+        "See s 8-1(1), (2) and (4) of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    ("See Div 7A.", "See Div 7.", 1),
+    ("See Subdivision 328-D.", "See Subdivision 328-E.", 1),
+    ("See Part IVA.", "See Part IV.", 1),
+    (
+        "See paragraphs 45-50 of TR 2006/10.",
+        "See paragraphs 45-60 of TR 2006/10.",
+        1,
+    ),
+    ("See TR\n2019/7.", "See TR\n2019/8.", 1),
+    ("The rate is 10 per\ncent.", "The rate is 15 per\ncent.", 1),
+    ("Pay $1,000 - 30 days.", "Pay $1,000 in 30 days.", 0),
+    ("The rate is 10 percent.", "The rate is 15 percent.", 1),
+    ("Pay $5-10 per cent more.", "Pay $5-20 per cent more.", 1),
+    (
+        "See s 8-1 of the Income Tax Assessment Act 1997. See s 8-1 of the Income Tax Assessment Act 1997.",
+        "See s 8-1 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    ("See GST Act s 9-70.", "See GST Act s 9-70.", 3),
+    // Round 3.
+    (
+        "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        3,
+    ),
+    ("See Div 7A.", "See Div 7.", 1),
+    ("The rate is 10 per\ncent.", "The rate is 15 per\ncent.", 1),
+    (
+        "See subparagraph (i) of paragraph (a) of subsection (2) of section 8-1 of the Income Tax Assessment Act 1997.",
+        "See subparagraph (i) of paragraph (a) of subsection (3) of section 8-1 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "See item 3 in the table in subsection 40-880(2) of the Income Tax Assessment Act 1997.",
+        "See item 4 in the table in subsection 40-880(2) of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "See regulation 995-1.01 of the Income Tax Assessment Regulations 1997.",
+        "See regulation 995-1.03 of the Income Tax Assessment Regulations 1997.",
+        1,
+    ),
+    (
+        "See TR 98/17 at paragraph 21.",
+        "See TR 98/17 at paragraph 12.",
+        1,
+    ),
+    (
+        "Section 8-1 applies under the Income Tax Assessment Act 1997.",
+        "Section 8-1 applies under the Income Tax Assessment Act 1936.",
+        1,
+    ),
+    (
+        "Section 8-1 of the Income Tax Assessment Act 1997 applies; compare the Income Tax Assessment Act 1936.",
+        "Section 8-1 of the Income Tax Assessment Act 1936 applies; compare the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    (
+        "Divisions 40 and 43 apply.",
+        "Divisions 40 and 42 apply.",
+        1,
+    ),
+    ("See division 7A.", "See division 7.", 1),
+    (
+        "See TD 2019/14 and 2019/15.",
+        "See TD 2019/14 and 2019/16.",
+        1,
+    ),
+    ("The band is $900k–1.2m.", "The band is $900k–1.2b.", 1),
+    (
+        "The tiers are $10,000–20,000–30,000.",
+        "The tiers are $10,000–20,000–35,000.",
+        1,
+    ),
+    ("The adjustment is $-500.", "The adjustment is $-900.", 1),
+    (
+        "The offset is between $10,000 and 20,000.",
+        "The offset is between $10,000 and 25,000.",
+        1,
+    ),
+    ("The cap is up to $10,000.", "The cap is up to $12,000.", 1),
+    (
+        "The rates are 19 and 32.5 per cent.",
+        "The rates are 16 and 32.5 per cent.",
+        1,
+    ),
+    (
+        "The rates are 10, 15 and 20%.",
+        "The rates are 10, 12 and 20%.",
+        1,
+    ),
+    (
+        "The rate is between 10 and 15 per cent.",
+        "The rate is between 12 and 15 per cent.",
+        1,
+    ),
+    (
+        "A margin of 50 basis points applies.",
+        "A margin of 75 basis points applies.",
+        1,
+    ),
+    (
+        "About 1 in 4 claims is reviewed.",
+        "About 1 in 5 claims is reviewed.",
+        1,
+    ),
+    ("Lodge by 30 June 2026.", "Lodge by 30 June 2027.", 1),
+    (
+        "This applies for the 2025-26 income year.",
+        "This applies for the 2026-27 income year.",
+        1,
+    ),
+    ("The threshold is $250k.", "The threshold is $520k.", 1),
+    (
+        "The threshold is $18,200\u{b9}.",
+        "The threshold is $18,300\u{b9}.",
+        1,
+    ),
+    (
+        "| Threshold | $18,200 | 19% |",
+        "| Threshold | $18,200 | 16% |",
+        1,
+    ),
+    (
+        "See [a $1,000 fee](https://example.com/fees/2026).",
+        "See [a $1,500 fee](https://example.com/fees/2026).",
+        1,
+    ),
+    ("The rate is _10%_.", "The rate is _15%_.", 1),
+    (
+        "The rate is _10 per cent_.",
+        "The rate is _15 per cent_.",
+        1,
+    ),
+    ("The cap is $20 000.", "The cap is $25 000.", 1),
+    ("The rate is 10 %.", "The rate is 15 %.", 1),
+    (
+        "The fee is $\u{ff11},\u{ff10}\u{ff10}\u{ff10}.",
+        "The fee is $\u{ff11},\u{ff15}\u{ff10}\u{ff10}.",
+        1,
+    ),
+    ("The cap is $1.5\nmillion.", "The cap is $1.5\nbillion.", 1),
+    ("The cap is $1–2\nmillion.", "The cap is $1–2\nbillion.", 1),
+    ("The cap is 1.5\nmillion.", "The cap is 1.5\nbillion.", 1),
+    ("The cap is $1.5 million.", "The cap is $1.5\nmillion.", 0),
+    ("The fee is $1,0\u{ad}00.", "The fee is $1,0\u{ad}50.", 1),
+    (
+        "A pays $500, B pays $300 and C pays $500.",
+        "A pays $300, B pays $500 and C pays $500.",
+        0,
+    ),
+    ("The share is one-third.", "The share is one-quarter.", 0),
+    ("The share is 1/3.", "The share is 1/4.", 1),
+    ("The cap is $3 mil.", "The cap is $3 bil.", 1),
+    ("Pay US $1,000.", "Pay NZ $1,000.", 1),
+    ("Pay $500 to 30 June.", "Pay $500 by 30 June.", 0),
+    ("Pay $500 to 30 June.", "Pay $500 to 30 June.", 0),
+    ("The cap is $1.5m.", "The cap is $1.5 million.", 0),
+    (
+        "A fee of $500 — 15 per cent of the total.",
+        "A fee of $500, 15 per cent of the total.",
+        0,
+    ),
+    ("The fee is $**1,000**.", "The fee is $**1,500**.", 1),
+    (
+        "See paragraphs (a) and (b) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        "See paragraphs (a) and (c) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        3,
+    ),
+    (
+        "A $12 fee applies. Paid $300 to members.",
+        "Paid $300 to 12 members.",
+        1,
+    ),
+    (
+        "The rates are 30% and 25%.",
+        "The rates are 30% and 27.5%.",
+        1,
+    ),
+    // Earlier attacks on the check.
+    (
+        "See subparagraph (i) of paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        "See subparagraph (ii) of paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+        1,
+    ),
+    (
+        "See paragraph (c) of section 8-1 of the Income Tax Assessment Act 1997.",
+        "See paragraph (d) of section 8-1 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    ("The fee is $1 to 2.", "The fee is $1 to 3.", 1),
+    ("The fee is $5k-10k.", "The fee is $5k-20k.", 1),
+    (
+        "The cap is $1 — 2 billion.",
+        "The cap is $1 — 2 trillion.",
+        1,
+    ),
+    ("The rate is 10–15 per cent.", "The rate is 10–15%.", 0),
+    (
+        "The rate is 2.5–3.5 per cent.",
+        "The rate is 2.5–4.5 per cent.",
+        1,
+    ),
+    ("Under Div 7A.", "Under Division 7A.", 0),
+    ("Under Subdiv. 328-D.", "Under Subdiv. 328-C.", 1),
+    ("Under Pt 3-1.", "Under Pt 3-3.", 1),
+    ("Under Pt IVA.", "Under Part IVA.", 0),
+    ("Under Sch 1.", "Under Sch 2.", 1),
+    (
+        "See ss 8-1 and 8-5 of the Income Tax Assessment Act 1997.",
+        "See ss 8-1 and 8-10 of the Income Tax Assessment Act 1997.",
+        1,
+    ),
+    ("See s 109D(1).", "See s 109E(1).", 1),
+    ("The cap is $1 to 2 thousand.", "The cap is $1 to 2,000.", 1),
+    ("The fee is $5k to 10k.", "The fee is $5k to 15k.", 1),
+    // This change's own attacks.
+    ("Tax is 19c per dollar.", "Tax is 21c per dollar.", 1),
+    ("The rate is 0.5%.", "The rate is .5%.", 1),
+    ("Pay $1,000,000.", "Pay $1 million.", 1),
+    ("Pay $1,000,000.", "Pay $1000000.", 0),
+    ("The 2024–25 year.", "The 2024-25 year.", 0),
+    ("The 2024–25 year.", "The 2024–2025 year.", 1),
+    ("Interest is 7.5% a year.", "Interest is 7.50% a year.", 1),
+    ("The cap is $27,500.", "The cap is $27,500.00.", 1),
+    ("Lodge by 31 October.", "Lodge by 31 Oct.", 0),
+    ("Lodge by 31 October.", "Lodge by 30 October.", 1),
+    ("The change is \u{2212}5%.", "The change is 5%.", 1),
+    ("The change is \u{2212}5%.", "The change is -5%.", 0),
+    ("A refund of ($250).", "A refund of $(250).", 0),
+    ("Pay $250.", "Pay \u{20ac}250.", 1),
+    ("Pay \u{a3}250.", "Pay $250.", 1),
+    ("Pay \u{ff04}\u{ff12}\u{ff15}\u{ff10}.", "Pay $250.", 0),
+    ("Pay $\u{968}\u{96b}\u{966}.", "Pay $250.", 0),
+    ("Pay $250.", "Pay $2\u{200b}50.", 0),
+    ("Pay $250.", "Pay $25 0.", 1),
+    (
+        "Item 12 of the table applies.",
+        "Item 21 of the table applies.",
+        1,
+    ),
+    ("Wait 12 months.", "Wait twelve months.", 1),
+    ("Wait twelve months.", "Wait 12 months.", 1),
+    (
+        "Rates: 19%, 30%, 37% and 45%.",
+        "Rates: 19%, 30%, 45% and 37%.",
+        0,
+    ),
+    (
+        "Rates: 19%, 30%, 37% and 45%.",
+        "Rates: 19%, 30%, 37%, 45% and 45%.",
+        1,
+    ),
+    ("The cap is $1.5 bn.", "The cap is $1.5 billion.", 0),
+    ("The cap is $1.5 bn.", "The cap is $1.5 mn.", 1),
+    ("The cap is $1.5K.", "The cap is $1,500.", 1),
+    (
+        "Under Schedule 1 to the Taxation Administration Act 1953.",
+        "Under Schedule 2 to the Taxation Administration Act 1953.",
+        1,
+    ),
+    ("Under Part IVA.", "Under Part IVB.", 1),
+    ("Under Part IVA.", "Under part IVA.", 0),
+    (
+        "Under Divisions 7A and 7B.",
+        "Under Divisions 7A and 7C.",
+        1,
+    ),
+    ("See Subdivision 328-D.", "See Sub-division 328-D.", 0),
+    ("See TR 2021/D4.", "See TR 2021/D5.", 1),
+    ("Rule 4.10 applies.", "Rule 4.1 applies.", 1),
+    ("COVID-19 relief applies.", "COVID 19 relief applies.", 0),
+    ("A 50/50 split.", "A 60/40 split.", 1),
+    ("A 50/50 split.", "An equal split.", 1),
+    ("Pay $1\u{a0}000\u{a0}000.", "Pay $1,000,000.", 0),
+    ("In 2026 100 staff left.", "In 2026, 100 staff left.", 0),
+    ("The cap is 5m.", "The cap is 5 metres.", 1),
+];
+
 #[test]
-fn a_rewrite_that_drops_or_changes_an_amount_or_citation_blocks() {
-    // $1,000 changes $1,100, s 8-1(1) narrows s 8-1, TR 2006/10 is gone and
-    // `$1.2m`, which the gate cannot read, is not the `$1.2 million` written.
-    let rewrite = "Deduct $1,000 (10% of it is GST) under s 8-1(1) of the Income Tax Assessment Act 1997, capped at $1.2m.";
-    let report = preserved(ORIGINAL, rewrite);
-    assert_eq!(
-        report.blocks,
-        [
-            "preserve check: the rewrite drops or changes $1,100, $1.2 million, s 8-1 of the Income Tax Assessment Act 1997, TR 2006/10 from the original"
-        ]
+fn every_reviewed_rewrite_gives_its_exit_through_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo_root();
+    let root = root.to_str().unwrap();
+    // The draft's own citation is one the gate reads, so a kept line passes.
+    let draft = DRAFT.replace(
+        "GST Act s 9-70.",
+        "Section 9-70 of the A New Tax System (Goods and Services Tax) Act 1999.",
     );
-    assert_eq!(
-        report.reviews,
-        [
-            "preserve check: $1,000, $1.2m, s 8-1(1) of the Income Tax Assessment Act 1997 not in the original; a person must check each"
-        ]
-    );
+    let mut wrong = Vec::new();
+    for &(original, rewrite, code) in PRESERVE_CASES {
+        for (name, line) in [("original.md", original), ("rewrite.md", rewrite)] {
+            let text = draft.replace("- None identified.", &format!("- {line}"));
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let args = [
+            "--root",
+            root,
+            "gate",
+            "rewrite.md",
+            "--preserve-from",
+            "original.md",
+        ];
+        let out = run_in(dir.path(), &args, false);
+        if out.code != code {
+            wrong.push(format!(
+                "{original:?} -> {rewrite:?}: exit {} not {code}\n{}",
+                out.code, out.stdout
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -4258,7 +4770,10 @@ fn the_preserve_option_blocks_through_the_command_and_stops_on_a_bad_file() {
     let root = repo_root();
     let root = root.to_str().unwrap();
     std::fs::write(dir.path().join("draft.md"), DRAFT).unwrap();
-    let longer = DRAFT.replace("- None identified.", "- A $550 penalty may apply.");
+    let longer = DRAFT.replace(
+        "- None identified.",
+        "- Under Part IVA, a $550 penalty may apply.",
+    );
     std::fs::write(dir.path().join("original.md"), longer).unwrap();
     let run_from = |rewrite: &str, original: &str| {
         let args = ["--root", root, "gate", rewrite, "--preserve-from", original];
@@ -4276,20 +4791,19 @@ fn the_preserve_option_blocks_through_the_command_and_stops_on_a_bad_file() {
         kept.stdout
     );
     let added = run_from("original.md", "draft.md");
-    assert_eq!(added.code, i32::from(EXIT_REVIEW), "{}", added.stdout);
-    assert!(
-        added
-            .stdout
-            .contains("review: preserve check: $550 not in the original"),
-        "{}",
-        added.stdout
-    );
+    assert_eq!(added.code, i32::from(EXIT_BLOCK), "{}", added.stdout);
+    for line in [
+        "block: preserve check: the rewrite adds $550 that the original does not have",
+        "review: preserve check: Part IVA not in the original; a person must check each",
+    ] {
+        assert!(added.stdout.contains(line), "{}", added.stdout);
+    }
     let dropped = run("original.md");
     assert_eq!(dropped.code, i32::from(EXIT_BLOCK), "{}", dropped.stdout);
     assert!(
-        dropped
-            .stdout
-            .contains("block: preserve check: the rewrite drops or changes $550 from the original"),
+        dropped.stdout.contains(
+            "block: preserve check: the rewrite drops or changes $550, Part IVA from the original"
+        ),
         "{}",
         dropped.stdout
     );
@@ -4300,54 +4814,4 @@ fn the_preserve_option_blocks_through_the_command_and_stops_on_a_bad_file() {
         "{}",
         missing.stderr
     );
-}
-
-#[test]
-fn the_command_blocks_a_changed_opening_part_range_end_or_abbreviation() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = repo_root();
-    let root = root.to_str().unwrap();
-    for (original, rewrite, dropped) in [
-        (
-            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
-            "See paragraph (b) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
-            "paragraph (a)",
-        ),
-        (
-            "See subsection (2) of section 8-1 of the Income Tax Assessment Act 1997.",
-            "See subsection (1) of section 8-1 of the Income Tax Assessment Act 1997.",
-            "subsection (2)",
-        ),
-        (
-            "The cap is $1–2 million.",
-            "The cap is $1–2 billion.",
-            "2 million",
-        ),
-        (
-            "The cap is $1-2 million.",
-            "The cap is $1-2 thousand.",
-            "2 million",
-        ),
-        ("The rate is 10–15%.", "The rate is 12–15%.", "10%"),
-        ("See Div 7A.", "See Div 7.", "Division 7A"),
-    ] {
-        for (name, line) in [("original.md", original), ("rewrite.md", rewrite)] {
-            let text = DRAFT.replace("- None identified.", &format!("- {line}"));
-            std::fs::write(dir.path().join(name), text).unwrap();
-        }
-        let args = [
-            "--root",
-            root,
-            "gate",
-            "rewrite.md",
-            "--preserve-from",
-            "original.md",
-        ];
-        let out = run_in(dir.path(), &args, false);
-        assert_eq!(out.code, i32::from(EXIT_BLOCK), "{rewrite}: {}", out.stdout);
-        let block = format!(
-            "block: preserve check: the rewrite drops or changes {dropped} from the original"
-        );
-        assert!(out.stdout.contains(&block), "{rewrite}: {}", out.stdout);
-    }
 }

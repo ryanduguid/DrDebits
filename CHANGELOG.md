@@ -10,11 +10,11 @@ release.
 
 ### Added
 
-- `gate --preserve-from ORIGINAL` blocks a rewrite that drops or changes a
-  dollar amount, percentage, Act section or ruling id the original states, read
-  with the gate's own amount and citation rules, counting repeats, and asks for
-  review of each one the rewrite adds and of each citation, bracketed amount,
-  Division, Part or Schedule it cannot read whole.
+- `gate --preserve-from ORIGINAL` blocks a rewrite that drops, changes or adds
+  a figure written in digits, with its sign, currency symbol and scale word,
+  counting repeats, or drops or changes an Act section, ruling id, Division,
+  Part or Schedule the original names. It asks for review of each citation the
+  rewrite adds and of each one it cannot read whole.
 - A behaviour case may give a frozen conversation in `turns` instead of a
   `prompt`: at least 3 turns, each exactly a `role` and a non-blank `content`,
   alternating from `user` to `assistant` and ending with the `user` turn the
@@ -67,7 +67,8 @@ release.
   in `1'000 + 1 = 1'002`. Correct lines written these ways block too, such as
   `5 times 3 = 15`.
 - `gate --facts` asks for review of `$1.5b`, `$5tn` and `$1.2 trillion` as amounts
-  it cannot read, where it read `$1.5`, `$5` and `$1.2`.
+  it cannot read, where it read `$1.5`, `$5` and `$1.2`; `--client-context` skips
+  them, where it compared `$1.5` with the other client's amounts.
 
 ## [v0.8.0] - 2026-11-24
 
