@@ -58,13 +58,15 @@ The scorer marks 2 things separately, because a right figure can rest on the wro
 
 Give one answers file per repeat to score several runs of one condition: `bench score run-1.json run-2.json run-3.json`. It prints each repeat's totals under its file, then how many questions were correct on every repeat, on value alone and on value with the right authority. A question right in 2 of 3 repeats does not count. With `--json`, each repeat's totals and marks sit under `repeats` and the counts under `every_repeat`. It refuses a file named twice and says which file it cannot score.
 
+Add `--pass-k K` to report pass^K beside the single-trial score: the share of questions that met every criterion, the right value on the right authority, in all K trials. Each answers file is one trial of each question it answers; a file that leaves a question out is no trial of it, and `bench score` refuses when any question has fewer than K trials, naming it. With more than K trials of a question, the question counts the chance that K of its trials drawn without replacement all pass, C(c, K) / C(n, K) for c passes in n trials, so with exactly K trials each the figure is the share passed every time. With `--json` it sits under `pass_k` with `k`, `share`, `questions`, `fewest_trials` and `most_trials`.
+
 ## Estimate token and API spend before a run
 
 ```bash
 cargo run --manifest-path tools/drdebits_build/Cargo.toml --locked --release -- bench estimate --reps 3 --pricing pricing.json --root .
 ```
 
-`bench estimate` calculates offline input and output token counts (4-character-per-token approximation) across a topic, optional `--era` or `--cases` subset, `--reps`, `--output-tokens` and optional `--with-guide` (`drdebits.md`). Pass `--pricing FILE` (`{"models": [{"name": "...", "input_per_million": "3.00", "output_per_million": "15.00"}]}`) and optional `--models` to preview USD spend in exact decimal arithmetic before calling an API. Actual spend varies by tokeniser, prompt caching and reasoning or thinking tokens. Add `--json` for machine-readable output.
+`bench estimate` calculates offline input and output token counts (4-character-per-token approximation) across a topic, optional `--era` or `--cases` subset, `--reps`, `--output-tokens` and optional `--with-guide` (`drdebits.md`). Pass `--pricing FILE` (`{"as_of": "2026-11-29", "models": [{"name": "...", "input_per_million": "3.00", "output_per_million": "15.00"}]}`, where `as_of`, the date you read the prices, is optional here) and optional `--models` to preview USD spend in exact decimal arithmetic before calling an API. Actual spend varies by tokeniser, prompt caching and reasoning or thinking tokens. Add `--json` for machine-readable output.
 
 ## Report runs on accuracy, stability and recorded cost
 
@@ -89,6 +91,14 @@ cargo run --manifest-path tools/drdebits_build/Cargo.toml --locked --release -- 
 ```
 
 `bench compare` scores every answers file and pairs the 2 conditions question by question. For each measure (value correct, value wrong, unanswered, authority right, and correct value and authority) it prints each condition's total and mean per file, the number of questions on which each condition has the measure in more of its repeats, the ties, and an exact two-sided sign test on the untied questions. Each question is one pair, whatever the number of repeats, so repeats of one question are not counted as independent. It refuses a condition with no file, conditions with different numbers of files, a file named twice and any file the scorer refuses, and says which file: its path, or for a file the scorer refuses, its condition and place in the list. A sign test says how often a split at least that uneven would arise by chance if, on each untied question, either condition were equally likely to come out ahead, independently of the other questions; it is not a measure of size, and 31 questions can detect only a large difference. With fewer than 6 untied questions no split can give p below 0.05, and the output says so. A p that would show as 0.0000 is printed as `p < 0.0001`. With more than one repeat a condition, 2 more rows count the questions correct on every repeat, on value and on value with authority, and pair them question by question: a question counts for a side only when every one of its repeats has the measure. The measures overlap (value correct, value wrong and unanswered add up to the repeats, and each every-repeat row is part of a per-answer one), so they are not independent tests, and one low p amongst them is weaker evidence than it looks. Run on the 2 files in [baselines/](baselines/), it gives the totals in the table below. Add `--topic payg-medicare` to compare runs of the [PAYG withholding and Medicare levy benchmark](../payg-medicare/README.md).
+
+Add `--usage` to print each answer's cost and latency, then each condition's totals. An answer may record its own `input_tokens`, `output_tokens` and `latency_ms`, each a whole number; old files without them still score:
+
+```json
+{"run": {"model": "model-a"}, "answers": {"D7A-001": {"value": "8.77", "authorities": ["s 109N(2) of the Income Tax Assessment Act 1936"], "input_tokens": 1200, "output_tokens": 310, "latency_ms": 2140}}}
+```
+
+The price comes only from a pricing file you give with `--pricing FILE`, in the form `bench estimate` reads, which here must carry `as_of`, the date you read the prices; the output states that date. Nothing in this repository holds a price. A file's `run.model` picks its row. An answer's cost needs both token counts and a price for its file's model; its latency needs `latency_ms`. A figure that is missing reads `not recorded`, never 0, and a condition's total reads `not recorded` with the number of answers that lack the figure unless every answer has it. Prices and costs are in USD, worked and shown in full in exact decimal arithmetic.
 
 ## What 2 naive date methods score
 

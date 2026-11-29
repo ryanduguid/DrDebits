@@ -35,6 +35,7 @@ use crate::pyjson::{self, Json};
 use crate::templates::BENCHMARK_CANARY;
 
 mod runs;
+mod usage;
 pub use runs::{
     Condition, NO_FAMILY, RunRecord, RunsReport, Saturation, Slice, Unstable, criteria, families,
     read_run, share, strict, summarise,
@@ -984,12 +985,12 @@ pub fn score(keys: &[Key], answers: &Json) -> Result<Vec<Scored>, String> {
         let Json::Object(fields) = answer else {
             return Err(fail(format!("{} must be an object", key.id)));
         };
-        if let Some((field, _)) = fields
-            .iter()
-            .find(|(f, _)| f != "value" && f != "authorities")
-        {
+        if let Some((field, _)) = fields.iter().find(|(f, _)| {
+            f != "value" && f != "authorities" && !usage::ANSWER_USAGE.contains(&f.as_str())
+        }) {
             return Err(fail(format!("{}: unknown field {field}", key.id)));
         }
+        usage::answer_usage(answer, &fail(key.id.clone()))?;
         let value = text(answer, "value", &fail(key.id.clone()))?;
         let written = match answer.get("authorities") {
             None => Vec::new(),
@@ -1225,17 +1226,70 @@ pub struct Paired {
 /// 5 allow 2 / 2^5 = 0.0625 at best, 6 allow 2 / 2^6 = 0.03125.
 const UNTIED_FOR_P_BELOW_0_05: usize = 6;
 
+/// The number of ways to choose `k` of `n`, and 0 when `k` exceeds `n`.
+fn choose(n: usize, k: usize) -> BigInt {
+    if k > n {
+        return BigInt::from(0);
+    }
+    (0..k).fold(BigInt::from(1), |c, i| {
+        c * BigInt::from(n - i) / BigInt::from(i + 1)
+    })
+}
+
+/// pass^k over every question: the share that meet every criterion in all
+/// `k` of `k` trials. A trial is an answers file that answers the question.
+/// With more than `k` trials, a question counts C(c, k) / C(n, k) for `c`
+/// passes in `n` trials: the chance that `k` of them drawn without
+/// replacement all pass.
+#[derive(Debug, PartialEq)]
+pub struct PassK {
+    pub k: usize,
+    pub share: String,
+    pub questions: usize,
+    pub fewest_trials: usize,
+    pub most_trials: usize,
+}
+
+/// pass^k from each file and its scored answers, refusing a question with
+/// fewer than `k` trials.
+pub fn pass_k(keys: &[Key], files: &[(Json, Vec<Scored>)], k: usize) -> Result<PassK, String> {
+    let mut sum = ratio(0, 1);
+    let (mut fewest, mut most) = (usize::MAX, 0);
+    for (q, key) in keys.iter().enumerate() {
+        let trials: Vec<&Scored> = files
+            .iter()
+            .filter(|(f, _)| f.get("answers").and_then(|a| a.get(&key.id)).is_some())
+            .map(|(_, scored)| &scored[q])
+            .collect();
+        let n = trials.len();
+        if n < k {
+            return Err(format!(
+                "pass^{k} needs {k} trials of each question and {} has {n}: a trial is an answers file that answers it",
+                key.id
+            ));
+        }
+        let passed = trials.iter().filter(|s| strict(s)).count();
+        sum = sum.add(&Q::new(choose(passed, k), choose(n, k)), 1);
+        (fewest, most) = (fewest.min(n), most.max(n));
+    }
+    Ok(PassK {
+        k,
+        share: gate::decimal(
+            &sum.mul(&Q::new(BigInt::from(1), BigInt::from(keys.len()))),
+            4,
+        ),
+        questions: keys.len(),
+        fewest_trials: fewest,
+        most_trials: most,
+    })
+}
+
 /// The exact two-sided sign test for `a` pairs one way and `b` the other,
 /// ties left out: twice the chance that `a + b` fair coin tosses split at
 /// least as unevenly, and never more than 1. With no untied pair it is 1.
 pub fn sign_test(a: usize, b: usize) -> String {
     let n = a + b;
-    let choose = |k: usize| {
-        (0..k).fold(BigInt::from(1), |c, i| {
-            c * BigInt::from(n - i) / BigInt::from(i + 1)
-        })
-    };
-    let twice_tail: BigInt = (0..=a.min(b)).map(choose).sum::<BigInt>() * 2;
+    let twice_tail: BigInt = (0..=a.min(b)).map(|k| choose(n, k)).sum::<BigInt>() * 2;
     let outcomes = BigInt::from(1) << n;
     let p = Q::new(twice_tail.clone().min(outcomes.clone()), outcomes);
     match gate::decimal(&p, 4).as_str() {
@@ -1315,19 +1369,37 @@ pub struct ModelPrice {
     output_per_million: Q,
 }
 
-/// Read a pricing JSON file: `{"models": [{"name": "...", "input_per_million": "3.00", "output_per_million": "15.00"}]}`.
-pub fn load_pricing(body: &str) -> Result<Vec<ModelPrice>, String> {
+/// A pricing file: each model's rates, and the date they were read when the
+/// file gives one.
+#[derive(Debug)]
+pub struct Pricing {
+    pub as_of: Option<Date>,
+    pub models: Vec<ModelPrice>,
+}
+
+/// Read a pricing JSON file: `{"as_of": "2026-11-29", "models": [{"name": "...", "input_per_million": "3.00", "output_per_million": "15.00"}]}`.
+pub fn load_pricing(body: &str) -> Result<Pricing, String> {
     let fail = |m: String| format!("pricing file: {m}");
     let payload = pyjson::loads(body).map_err(|e| fail(format!("not valid JSON ({e})")))?;
     let Json::Object(top) = &payload else {
         return Err(fail("top level must be an object".into()));
     };
-    if let Some((key, _)) = top.iter().find(|(k, _)| k != "models") {
-        return Err(fail(format!("unknown key {key}; the only key is 'models'")));
+    if let Some((key, _)) = top.iter().find(|(k, _)| k != "models" && k != "as_of") {
+        return Err(fail(format!(
+            "unknown key {key}; the keys are 'as_of' and 'models'"
+        )));
     }
+    let as_of = match payload.get("as_of") {
+        None => None,
+        Some(_) => Some(date(
+            text(&payload, "as_of", "pricing file")?,
+            "pricing file: as_of",
+        )?),
+    };
     let rows = items(&payload, "models", "pricing file")?;
     let mut seen = HashSet::new();
-    rows.iter()
+    let models = rows
+        .iter()
         .map(|row| {
             let Json::Object(fields) = row else {
                 return Err(fail("each model must be an object".into()));
@@ -1358,7 +1430,8 @@ pub fn load_pricing(body: &str) -> Result<Vec<ModelPrice>, String> {
                 name,
             })
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Pricing { as_of, models })
 }
 
 /// Estimated USD spend for one configured model.
@@ -1393,7 +1466,7 @@ pub struct EstimateOptions<'a> {
     pub reps: u32,
     pub output_tokens: u32,
     pub with_guide: bool,
-    pub pricing: Option<&'a [ModelPrice]>,
+    pub pricing: Option<&'a Pricing>,
     pub models: &'a [String],
 }
 
@@ -1496,7 +1569,7 @@ pub fn estimate(root: &PyPath, opts: &EstimateOptions<'_>) -> Result<EstimateRep
     let input_tokens = per_rep_input * reps;
     let output_tokens = cases as u64 * u64::from(opts.output_tokens) * reps;
     let (models, total_usd) = match opts.pricing {
-        Some(table) => price_models(table, opts.models, input_tokens, output_tokens)?,
+        Some(table) => price_models(&table.models, opts.models, input_tokens, output_tokens)?,
         None => (Vec::new(), None),
     };
     Ok(EstimateReport {
@@ -1567,6 +1640,10 @@ enum Command {
         /// Print each question's marks and the totals as JSON.
         #[arg(long)]
         json: bool,
+        /// Report pass^K: the share of questions meeting every criterion in
+        /// all K trials, where each answers file is one trial.
+        #[arg(long, value_name = "K", value_parser = clap::value_parser!(u32).range(1..))]
+        pass_k: Option<u32>,
     },
     /// Compare 2 conditions question by question across equal repeats, with
     /// an exact two-sided sign test on each measure.
@@ -1577,6 +1654,14 @@ enum Command {
         /// Condition b's answers files, one per repeat, as many as a's.
         #[arg(long = "b", num_args = 1.., required = true)]
         b: Vec<String>,
+        /// Print each answer's cost and latency and each condition's totals,
+        /// from the token counts and `latency_ms` each answer records.
+        #[arg(long)]
+        usage: bool,
+        /// A dated JSON pricing file, as `estimate --pricing` reads with an
+        /// `as_of` date, that prices each file's `run.model`.
+        #[arg(long, requires = "usage")]
+        pricing: Option<String>,
     },
     /// Estimate offline token counts and optional USD cost before running a model.
     Estimate(EstimateArgs),
@@ -1810,20 +1895,24 @@ fn run_score(
     paths: &[String],
     authorities: Option<&str>,
     json: bool,
+    k: Option<u32>,
 ) -> Result<u8, String> {
     let keys = load_keys(root, topic)?;
     once_each(paths.iter())?;
     let corpus = gate::load_list(authorities, "authorities", gate::load_authorities)?;
-    let runs = paths
+    let files = paths
         .iter()
         .map(|p| {
-            let scored = read_answers(p, topic).and_then(|a| score(&keys, &a));
+            let scored =
+                read_answers(p, topic).and_then(|a| score(&keys, &a).map(|scored| (a, scored)));
             match paths {
                 [_] => scored,
                 _ => scored.map_err(|e| format!("{e} ({p})")),
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let passed = k.map(|k| pass_k(&keys, &files, k as usize)).transpose()?;
+    let runs: Vec<Vec<Scored>> = files.into_iter().map(|(_, scored)| scored).collect();
     let tallies: Vec<_> = runs.iter().map(|s| tally(s)).collect();
     let rates: Vec<Option<CitationRate>> = runs
         .iter()
@@ -1836,7 +1925,7 @@ fn run_score(
     let held = every_repeat(&runs);
     let int = |n: usize| Json::Int(BigInt::from(n));
     if json {
-        let payload = if let [scored] = &runs[..] {
+        let mut payload = if let [scored] = &runs[..] {
             score_json(&keys, &tallies[0], scored, rates[0].as_ref())
         } else {
             let repeats =
@@ -1857,6 +1946,18 @@ fn run_score(
                 ("every_repeat".into(), Json::Object(every)),
             ]
         };
+        if let Some(p) = &passed {
+            payload.push((
+                "pass_k".into(),
+                Json::Object(vec![
+                    ("k".into(), int(p.k)),
+                    ("share".into(), Json::str_obj(&p.share)),
+                    ("questions".into(), int(p.questions)),
+                    ("fewest_trials".into(), int(p.fewest_trials)),
+                    ("most_trials".into(), int(p.most_trials)),
+                ]),
+            ));
+        }
         outln!("{}", pyjson::dumps(&Json::Object(payload), false));
         return Ok(EXIT_OK);
     }
@@ -1913,6 +2014,22 @@ fn run_score(
             outln!("{measure}: {count}");
         }
     }
+    if let Some(p) = &passed {
+        let trials = match (p.fewest_trials, p.most_trials) {
+            (n, m) if n == m => format!("{n} trials of each question"),
+            (n, m) => format!(
+                "{n} to {m} trials of each question; each question counts every set of {} of its trials",
+                p.k
+            ),
+        };
+        outln!(
+            "pass^{}: {} of {} questions met every criterion in all {} trials ({trials})",
+            p.k,
+            p.share,
+            p.questions,
+            p.k
+        );
+    }
     Ok(EXIT_OK)
 }
 
@@ -1966,7 +2083,7 @@ fn run_estimate(root: &PyPath, topic: &str, args: &EstimateArgs) -> Result<u8, S
             reps: args.reps,
             output_tokens: args.output_tokens,
             with_guide: args.with_guide,
-            pricing: loaded_pricing.as_deref(),
+            pricing: loaded_pricing.as_ref(),
             models: &args.models,
         },
     )?;
@@ -2012,16 +2129,37 @@ fn run_estimate(root: &PyPath, topic: &str, args: &EstimateArgs) -> Result<u8, S
     Ok(EXIT_OK)
 }
 
-fn run_compare(root: &PyPath, topic: &str, a: &[String], b: &[String]) -> Result<u8, String> {
+fn run_compare(
+    root: &PyPath,
+    topic: &str,
+    a: &[String],
+    b: &[String],
+    usage: bool,
+    pricing: Option<&str>,
+) -> Result<u8, String> {
     let keys = load_keys(root, topic)?;
     once_each(a.iter().chain(b))?;
+    let pricing = gate::load_list(pricing, "pricing", load_pricing)?;
+    let dated = match &pricing {
+        Some(Pricing { as_of: None, .. }) => {
+            return Err(
+                "pricing file: as_of is needed for bench compare: the date the prices were read"
+                    .into(),
+            );
+        }
+        Some(Pricing {
+            as_of: Some(day), ..
+        }) => format!("prices as of {} from the pricing file", day.isoformat()),
+        None => "no pricing file".into(),
+    };
     let read = |side: &str, paths: &[String]| {
         paths
             .iter()
             .map(|p| read_answers(p, topic).map_err(|e| format!("{e} (condition {side}, {p})")))
             .collect::<Result<Vec<_>, _>>()
     };
-    let paired = compare(&keys, &read("a", a)?, &read("b", b)?)?;
+    let (a_files, b_files) = (read("a", a)?, read("b", b)?);
+    let paired = compare(&keys, &a_files, &b_files)?;
     let repeats = a.len();
     let mean = |total: usize| gate::decimal(&Q::new(BigInt::from(total), BigInt::from(repeats)), 2);
     outln!(
@@ -2059,6 +2197,13 @@ fn run_compare(root: &PyPath, topic: &str, a: &[String], b: &[String]) -> Result
             m.p
         );
     }
+    if usage {
+        outln!("usage: {dated}; a figure an answers file does not record reads not recorded");
+        for (side, paths, files) in [("a", a, &a_files), ("b", b, &b_files)] {
+            let files: Vec<_> = paths.iter().zip(files.iter()).collect();
+            usage::usage_lines(&keys, side, &files, pricing.as_ref())?;
+        }
+    }
     Ok(EXIT_OK)
 }
 
@@ -2071,8 +2216,21 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
                 answers,
                 authorities,
                 json,
-            } => run_score(&root, &args.topic, &answers, authorities.as_deref(), json),
-            Command::Compare { a, b } => run_compare(&root, &args.topic, &a, &b),
+                pass_k,
+            } => run_score(
+                &root,
+                &args.topic,
+                &answers,
+                authorities.as_deref(),
+                json,
+                pass_k,
+            ),
+            Command::Compare {
+                a,
+                b,
+                usage,
+                pricing,
+            } => run_compare(&root, &args.topic, &a, &b, usage, pricing.as_deref()),
             Command::Estimate(est) => run_estimate(&root, &args.topic, &est),
             Command::Runs { answers, json } => runs::run_runs(&root, &args.topic, &answers, json),
         });

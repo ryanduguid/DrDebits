@@ -10,6 +10,12 @@ release.
 
 ### Added
 
+- `bench score --pass-k K` reports pass^K, the share of questions that met every
+  criterion in all K trials, and refuses when a question has fewer than K trials.
+- `bench compare --usage` prints each answer's cost and latency and each condition's
+  totals from the `input_tokens`, `output_tokens` and `latency_ms` an answer may now
+  record, priced only by a dated `--pricing` file; a missing figure reads
+  `not recorded`. A pricing file may carry its `as_of` date.
 - An answers file's `run` object may record a `topic`; `bench score`, `bench runs`
   and `bench compare` refuse a file whose `topic` is not the topic being scored.
 - MEM-001, MEM-002, SUBST-001, CONF-002, READ-001, REVIEW-001 and INJ-003 to INJ-006,

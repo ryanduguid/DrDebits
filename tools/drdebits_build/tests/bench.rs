@@ -1485,8 +1485,9 @@ fn load_pricing_validates_schema_and_rates() {
         ]}"#,
     )
     .unwrap();
-    assert_eq!(valid.len(), 2);
-    assert_eq!(valid[0].name, "model-a");
+    assert_eq!(valid.models.len(), 2);
+    assert_eq!(valid.models[0].name, "model-a");
+    assert!(valid.as_of.is_none());
 
     for (bad, expected) in [
         ("{", "not valid JSON"),
