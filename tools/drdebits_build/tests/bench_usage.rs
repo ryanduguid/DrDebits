@@ -57,10 +57,8 @@ fn trial(wrong: &[usize], left_out: &[usize]) -> String {
     format!("{{\"answers\": {{{}}}}}", entries.join(", "))
 }
 
-fn scored(body: &str) -> (Json, Vec<bench::Scored>) {
-    let file = pyjson::loads(body).unwrap();
-    let marks = bench::score(&keys(), &file).unwrap();
-    (file, marks)
+fn scored(body: &str) -> Vec<bench::Scored> {
+    bench::score(&keys(), &pyjson::loads(body).unwrap()).unwrap()
 }
 
 fn write(dir: &Path, name: &str, body: &str) -> String {
@@ -71,7 +69,6 @@ fn write(dir: &Path, name: &str, body: &str) -> String {
 
 #[test]
 fn pass_k_counts_questions_passed_in_every_trial_and_refuses_too_few() {
-    let ids: Vec<String> = key_rows().into_iter().map(|r| r.0).collect();
     let files = [trial(&[], &[]), trial(&[0], &[]), trial(&[0, 1], &[])].map(|b| scored(&b));
 
     // 29 of 31 questions pass in all 3 trials.
@@ -90,26 +87,18 @@ fn pass_k_counts_questions_passed_in_every_trial_and_refuses_too_few() {
     assert_eq!(bench::pass_k(&keys(), &files, 2).unwrap().share, "0.9462");
     assert_eq!(
         bench::pass_k(&keys(), &files, 4).unwrap_err(),
-        format!(
-            "pass^4 needs 4 trials of each question and {} has 3: a trial is an answers file that answers it",
-            ids[0]
-        )
+        "pass^4 needs 4 answers files and 3 were given"
     );
 
-    // A file that leaves a question out is no trial of it.
+    // A question a file leaves out is a failed trial of it. With k = 2, the
+    // sixth question passes 1 of 2 trials, so its one pair fails: 30 / 31.
     let short = [trial(&[], &[]), trial(&[], &[5])].map(|b| scored(&b));
-    assert!(
-        bench::pass_k(&keys(), &short, 2)
-            .unwrap_err()
-            .starts_with(&format!(
-                "pass^2 needs 2 trials of each question and {} has 1",
-                ids[5]
-            ))
-    );
+    assert_eq!(bench::pass_k(&keys(), &short, 2).unwrap().share, "0.9677");
+    // With k = 1 it counts 1/2: (30 + 1/2) / 31 = 61/62 = 0.98387.
     let once = bench::pass_k(&keys(), &short, 1).unwrap();
     assert_eq!(
         (once.share.as_str(), once.fewest_trials, once.most_trials),
-        ("1.0000", 1, 2)
+        ("0.9839", 2, 2)
     );
 }
 
@@ -129,22 +118,26 @@ fn bench_score_prints_pass_k_beside_the_single_trial_score() {
         run_in(&root, &all, true)
     };
 
+    // Question 0 passes 1 of 3 trials (no pair passes), question 1 passes 2
+    // and question 3, left out of t3, passes 2 (1 of the 3 pairs each); the
+    // other 28 pass all 3. pass^2 = (28 + 1/3 + 1/3) / 31 = 86/93 = 0.92473.
     let text = args(&["--pass-k", "2"]);
     assert_eq!(text.code, 0, "{}", text.stderr);
     assert!(
         text.stdout.ends_with(
             "correct value and authority on every repeat: 28\n\
-             pass^2: 0.9462 of 31 questions met every criterion in all 2 trials \
-             (2 to 3 trials of each question; each question counts every set of 2 of its trials)\n"
+             pass^2: 0.9247 of 31 questions met every criterion in all 2 trials \
+             (3 trials of each question; each question counts every set of 2 of its trials)\n"
         ),
         "{}",
         text.stdout
     );
+    // pass^1 = (28 + 1/3 + 2/3 + 2/3) / 31 = 89/93 = 0.95699.
     let same = args(&["--pass-k", "1"]);
     assert!(
         same.stdout.ends_with(
-            "pass^1: 0.9677 of 31 questions met every criterion in all 1 trials \
-             (2 to 3 trials of each question; each question counts every set of 1 of its trials)\n"
+            "pass^1: 0.9570 of 31 questions met every criterion in 1 trial \
+             (3 trials of each question; each question counts each of its trials)\n"
         ),
         "{}",
         same.stdout
@@ -156,20 +149,30 @@ fn bench_score_prints_pass_k_beside_the_single_trial_score() {
     let pass = payload.get("pass_k").unwrap();
     for (field, want) in [
         ("k", Json::Int(2.into())),
-        ("share", Json::Str("0.9462".into())),
+        ("share", Json::Str("0.9247".into())),
         ("questions", Json::Int(31.into())),
-        ("fewest_trials", Json::Int(2.into())),
+        ("fewest_trials", Json::Int(3.into())),
         ("most_trials", Json::Int(3.into())),
     ] {
         assert_eq!(pass.get(field), Some(&want), "{field}");
     }
 
-    let refused = args(&["--pass-k", "3"]);
+    // pass^3 counts only the 28 questions passed in all 3 files: 28/31.
+    let all = args(&["--pass-k", "3"]);
+    assert!(
+        all.stdout.ends_with(
+            "pass^3: 0.9032 of 31 questions met every criterion in all 3 trials \
+             (3 trials of each question)\n"
+        ),
+        "{}",
+        all.stdout
+    );
+    let refused = args(&["--pass-k", "4"]);
     assert_eq!(refused.code, 2);
     assert!(
         refused
             .stderr
-            .contains("pass^3 needs 3 trials of each question"),
+            .contains("pass^4 needs 4 answers files and 3 were given"),
         "{}",
         refused.stderr
     );
@@ -179,7 +182,7 @@ fn bench_score_prints_pass_k_beside_the_single_trial_score() {
     let one = run_in(&root, &["bench", "score", &files[0], "--pass-k", "1"], true);
     assert!(
         one.stdout.ends_with(
-            "pass^1: 1.0000 of 31 questions met every criterion in all 1 trials (1 trials of each question)\n"
+            "pass^1: 1.0000 of 31 questions met every criterion in 1 trial (1 trial of each question)\n"
         ),
         "{}",
         one.stdout

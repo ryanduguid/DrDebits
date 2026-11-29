@@ -1518,6 +1518,14 @@ fn load_pricing_validates_schema_and_rates() {
             r#"{"models": [{"name": "a", "input_per_million": "1", "output_per_million": "abc"}]}"#,
             "output_per_million abc is not a number",
         ),
+        (
+            r#"{"models": [{"name": "a", "input_per_million": "3%", "output_per_million": "2"}]}"#,
+            "input_per_million 3% is not a number",
+        ),
+        (
+            r#"{"models": [{"name": "a", "input_per_million": "1", "output_per_million": "1."}]}"#,
+            "output_per_million 1. is not a number",
+        ),
     ] {
         let error = bench::load_pricing(bad).unwrap_err();
         assert!(error.contains(expected), "{bad}: {error}");

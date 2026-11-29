@@ -18,8 +18,8 @@
 use num_bigint::BigInt;
 
 use super::{
-    Cited, EXIT_OK, Key, Scored, Value, decimal_field, family_json, load_keys, once_each,
-    rate_lines, rates_json, ratio, read_answers, score, text,
+    Cited, EXIT_OK, Key, Scored, Value, family_json, load_keys, once_each, price, rate_lines,
+    rates_json, ratio, read_answers, score, text,
 };
 use crate::evals::json_int;
 use crate::gate::{self, Q};
@@ -91,21 +91,7 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
             })
             .transpose()
     };
-    let money = |field: &str| {
-        run.get(field)
-            .map(|_| {
-                let written = text(run, field, at)?;
-                if written.trim_end().ends_with('%') {
-                    return Err(format!("{at}: {field} {written} is not a number"));
-                }
-                let q = decimal_field(run, field, at)?;
-                if q.less_than(&ratio(0, 1)) {
-                    return Err(format!("{at}: {field} must not be negative"));
-                }
-                Ok(q)
-            })
-            .transpose()
-    };
+    let money = |field: &str| run.get(field).map(|_| price(run, field, at)).transpose();
     let (input_tokens, output_tokens) = (tokens("input_tokens")?, tokens("output_tokens")?);
     let rates = (money("input_per_million")?, money("output_per_million")?);
     let cost = match (money("cost_usd")?, rates) {
