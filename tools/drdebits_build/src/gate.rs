@@ -2443,38 +2443,94 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
     ));
 }
 
-/// A decimal digit of any script, for `ascii_digit`.
-static DECIMAL: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^\p{Nd}$").expect("pattern"));
-/// What `figure_text` removes: format characters (a soft hyphen, a zero-width
-/// space) and the Markdown marks `*`, `_`, `` ` `` and `~`.
-static INVISIBLE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"[\p{Cf}*_`~]").expect("pattern"));
-/// A dash or minus sign of any form, which `figure_text` writes as `-`.
+/// Each dash and minus sign, which the preserve check reads as `-`.
 static ANY_DASH: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"[\p{Pd}\x{2212}]").expect("pattern"));
-
-/// A figure the preserve check compares, in a text `figure_text` has
-/// normalised. Its number is a maximal run of Unicode number characters
-/// (`\p{N}`) with any `.`, `,`, `/`, `-` or digit-grouping space between 2 of
-/// them, so `8-1`, `2025-26`, `TD 2019/14`, `995-1.01` and `10–15` are one
-/// number each and `10 and 15` 2. A `-` directly before it, or `(` with a
-/// currency, is its sign; a currency symbol before it, with up to 3 capitals
-/// (`US$`), its currency; a scale or unit word after it, across a line break
-/// too, its unit.
-static FIGURE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    let currency = r"(?:\b[A-Z]{2,3} ?|\b[A-Z])?[$€£¥] ?";
-    let unit = r"%|per ?cent\b|percentage points?\b|percent\b|basis points?\b|thousand\b|million\b|billion\b|trillion\b|mil\b|mln?\b|bil\b|bln\b|bn\b|tn\b|[mbk]\b";
-    regex::Regex::new(&format!(
-        r"(?P<sign>[-(])?(?P<currency>{currency})?(?P<open>[-(])?(?P<number>\p{{N}}+(?:[.,/\x{{a0}}-]\p{{N}}+)*)(?: ?(?i:(?P<unit>{unit})))?"
-    ))
-    .expect("pattern")
-});
-
-/// Digits grouped in thousands by `,` or a no-break or thin space
-/// (`1,000,000`, `20 000`), whose separators the preserve check removes.
-static THOUSANDS: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"\b[0-9]{1,3}(?:[,\x{a0}][0-9]{3})+\b").expect("pattern"));
+/// What the preserve check trims from the end of a word: sentence punctuation.
+const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
+/// What it trims from either edge of a word: quotation marks and the Markdown
+/// emphasis and code marks.
+const QUOTE_MARKS: [char; 9] = ['"', '\'', '‘', '’', '“', '”', '*', '_', '`'];
+/// Bracket pairs. A bracket at an edge of a word with no partner in the word
+/// is trimmed, so `(1,200)` keeps both and `($500` loses its `(`.
+const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+/// The characters a figure may hold besides printable ASCII; a figure with
+/// any other asks for review.
+const ALSO_KNOWN: [char; 8] = ['€', '£', '¥', '§', '‘', '’', '“', '”'];
+/// The words that belong to the figure before them when a space or line
+/// break joins them, in lower case with `-` read as a space: scale, per cent
+/// and point, currency, period and month words. Joined by a hyphen, they are
+/// part of the figure's word already.
+const UNIT_WORDS: &[&str] = &[
+    "hundred",
+    "thousand",
+    "k",
+    "million",
+    "m",
+    "mm",
+    "mn",
+    "mil",
+    "mill",
+    "mln",
+    "billion",
+    "b",
+    "bn",
+    "bil",
+    "bill",
+    "bln",
+    "trillion",
+    "tn",
+    "trn",
+    "%",
+    "per cent",
+    "percent",
+    "pct",
+    "percentage point",
+    "percentage points",
+    "pp",
+    "ppt",
+    "ppts",
+    "basis point",
+    "basis points",
+    "bp",
+    "bps",
+    "dollar",
+    "dollars",
+    "cent",
+    "cents",
+    "day",
+    "days",
+    "week",
+    "weeks",
+    "month",
+    "months",
+    "year",
+    "years",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "sept",
+    "oct",
+    "nov",
+    "dec",
+];
 
 /// A Division, Subdivision, Part or Schedule, in full or abbreviated, singular
 /// or plural and in any case (`Div 7A`, `divisions 40 and 43`, `Pt IVA`).
@@ -2490,108 +2546,100 @@ const PART_ID: &str = r"(?:\d+[A-Za-z]*|(?-i:[IVXLC]+[A-Z]*))(?:-(?:[A-Za-z]+|\d
 static ONE_PART_ID: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(PART_ID).expect("pattern"));
 
-/// `c` as an ASCII digit if it is a decimal digit of any script. Unicode
-/// encodes each script's digits as runs of 10 code points from 0 to 9, so the
-/// decimal digits directly below `c` give its value.
-fn ascii_digit(c: char) -> Option<char> {
-    if c.is_ascii_digit() {
-        return Some(c);
+/// A word without what the preserve check trims from its edges (see
+/// `SENTENCE_END`, `QUOTE_MARKS` and `BRACKETS`), and whether its end was
+/// trimmed.
+fn edges(word: &str) -> (&str, bool) {
+    let mut opens = BRACKETS.map(|(open, _)| word.matches(open).count());
+    let mut closes = BRACKETS.map(|(_, close)| word.matches(close).count());
+    let (mut text, mut cut) = (word, false);
+    loop {
+        let last = text.chars().next_back().unwrap_or(' ');
+        let first = text.chars().next().unwrap_or(' ');
+        let closer = BRACKETS
+            .iter()
+            .position(|&(_, close)| close == last)
+            .filter(|&i| closes[i] > opens[i]);
+        let opener = BRACKETS
+            .iter()
+            .position(|&(open, _)| open == first)
+            .filter(|&i| opens[i] > closes[i]);
+        if SENTENCE_END.contains(&last) || QUOTE_MARKS.contains(&last) || closer.is_some() {
+            if let Some(i) = closer {
+                closes[i] -= 1;
+            }
+            text = &text[..text.len() - last.len_utf8()];
+            cut = true;
+        } else if QUOTE_MARKS.contains(&first) || opener.is_some() {
+            if let Some(i) = opener {
+                opens[i] -= 1;
+            }
+            text = &text[first.len_utf8()..];
+        } else {
+            return (text, cut);
+        }
     }
-    let decimal =
-        |u: u32| char::from_u32(u).is_some_and(|d| DECIMAL.is_match(d.encode_utf8(&mut [0; 4])));
-    let code = u32::from(c);
-    if !decimal(code) {
-        return None;
-    }
-    let below = (1..=code).take_while(|&k| decimal(code - k)).count();
-    char::from_digit(u32::try_from(below % 10).expect("a digit"), 10)
 }
 
-/// A text as the preserve check reads its figures: without format characters
-/// or Markdown emphasis, each decimal digit as 0 to 9, each full-width form as
-/// its ASCII character, each dash or minus sign as `-`, a no-break or thin
-/// space between 2 digits as a no-break space and any other run of
-/// whitespace, line breaks included, as one space.
-fn figure_text(text: &str) -> String {
-    let text = INVISIBLE.replace_all(text, "");
-    let text = ANY_DASH.replace_all(&text, "-");
-    let mut out = String::with_capacity(text.len());
-    let mut gap: Option<char> = None;
-    for c in text.chars() {
-        if c.is_whitespace() {
-            gap = Some(if gap.is_none() { c } else { ' ' });
+/// The unit word (see `UNIT_WORDS`) that opens `words`, as written with its
+/// edges trimmed, with how many words it takes and whether its end was
+/// trimmed.
+fn unit_at(words: &[&str]) -> Option<(String, usize, bool)> {
+    [2, 1].into_iter().find_map(|n| {
+        let group = words.get(..n)?;
+        let (last, cut) = edges(group[n - 1]);
+        let written = [&group[..n - 1], &[last]].concat().join(" ");
+        let word = written.to_lowercase().replace('-', " ");
+        UNIT_WORDS
+            .contains(&word.as_str())
+            .then_some((written, n, cut))
+    })
+}
+
+/// Each figure a text writes, in order and as often as it appears: a word,
+/// split at whitespace, that holds a digit of any script, as written once its
+/// edges are trimmed (see `edges`) and each dash or minus sign is `-`, then
+/// each unit word that follows it (see `unit_at`) until a word whose end was
+/// trimmed, so `$5 million` and `31 October` are one figure each.
+fn figures(text: &str) -> Vec<String> {
+    let text = ANY_DASH.replace_all(text, "-");
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let (word, mut cut) = edges(words[at]);
+        at += 1;
+        if !word.contains(char::is_numeric) {
             continue;
         }
-        let c = ascii_digit(c)
-            .or_else(|| {
-                ('\u{ff01}'..='\u{ff5e}')
-                    .contains(&c)
-                    .then(|| char::from_u32(u32::from(c) - 0xfee0))
-                    .flatten()
-            })
-            .unwrap_or(c);
-        if let Some(g) = gap.take().filter(|_| !out.is_empty()) {
-            let grouping = matches!(g, '\u{a0}' | '\u{2007}' | '\u{2009}' | '\u{202f}')
-                && c.is_ascii_digit()
-                && out.ends_with(|p: char| p.is_ascii_digit());
-            out.push(if grouping { '\u{a0}' } else { ' ' });
+        let mut figure = word.to_string();
+        while !cut {
+            let Some((unit, used, unit_cut)) = unit_at(&words[at..]) else {
+                break;
+            };
+            figure.push(' ');
+            figure.push_str(&unit);
+            at += used;
+            cut = unit_cut;
         }
-        out.push(c);
+        found.push(figure);
     }
-    out
+    found
 }
 
-/// Each figure a text writes in digits (see `FIGURE`), as written and as the
-/// key it compares by: its sign, currency, number without thousands
-/// separators and unit in one form each, so `$1,000` is `$1000`, `10 per
-/// cent` is `10 %` and `$1.5m` is `$1.5 million`.
-fn figures(text: &str) -> Vec<(String, String)> {
-    let text = figure_text(text);
-    FIGURE
-        .captures_iter(&text)
-        .map(|c| {
-            let whole = c.get(0).expect("whole match");
-            let currency = c
-                .name("currency")
-                .map_or(String::new(), |m| m.as_str().replace(' ', ""));
-            let signs = |m: &regex::Match| m.as_str() == "-" || !currency.is_empty();
-            // A hyphen after a word (`COVID-19`) is not a sign.
-            let sign = c
-                .name("sign")
-                .filter(|s| signs(s) && !text[..s.start()].ends_with(char::is_alphanumeric));
-            let negative = sign.is_some() || c.name("open").is_some_and(|o| signs(&o));
-            let from = match (sign, c.name("sign")) {
-                (None, Some(s)) => s.end(),
-                _ => whole.start(),
-            };
-            let unit = c
-                .name("unit")
-                .map_or("", |u| match u.as_str().to_lowercase().as_str() {
-                    "k" | "thousand" => " thousand",
-                    "m" | "mn" | "mil" | "mln" | "million" => " million",
-                    "b" | "bn" | "bil" | "bln" | "billion" => " billion",
-                    "tn" | "trillion" => " trillion",
-                    u if u.starts_with("percentage") => " percentage points",
-                    u if u.starts_with("basis") => " basis points",
-                    _ => " %",
-                });
-            let number = THOUSANDS.replace_all(&c["number"], |g: &regex::Captures| {
-                g[0].replace([',', '\u{a0}'], "")
-            });
-            let sign = if negative { "-" } else { "" };
-            (
-                spaced(&text[from..whole.end()]),
-                format!("{sign}{currency}{number}{unit}"),
-            )
-        })
-        .collect()
+/// Whether the preserve check knows every character of a figure: printable
+/// ASCII, a space before a unit word and `ALSO_KNOWN`.
+fn known(figure: &str) -> bool {
+    figure
+        .chars()
+        .all(|c| c.is_ascii_graphic() || c == ' ' || ALSO_KNOWN.contains(&c))
 }
 
 /// Each Division, Subdivision, Part or Schedule a text names, one per id and
 /// in one form (`Div 7A` and `division 7a` are `Division 7A`), with no read
 /// value, so it compares as written.
 fn parts(text: &str) -> Vec<(String, Option<Authority>)> {
-    let text = figure_text(text);
+    let text = spaced(&ANY_DASH.replace_all(text, "-"));
     let mut found = Vec::new();
     for c in PART_LIST.captures_iter(&text) {
         let word = c["word"].to_lowercase();
@@ -2621,64 +2669,73 @@ fn stated_citations(text: &str) -> Vec<(String, Option<Authority>)> {
         .collect()
 }
 
-/// Whether 2 citations are the same: by their read form where both are read,
-/// else as written.
-fn same_citation(a: &(String, Option<Authority>), b: &(String, Option<Authority>)) -> bool {
-    match (&a.1, &b.1) {
-        (Some(x), Some(y)) => x == y,
-        (None, None) => a.0 == b.0,
-        _ => false,
-    }
+/// What a citation compares by: its read form where the gate reads it, else
+/// its text as written.
+fn citation_key((written, read): &(String, Option<Authority>)) -> (bool, &str) {
+    read.as_ref()
+        .map_or((false, written.as_str()), |a| (true, a.0.as_str()))
 }
 
-/// The items of `from` that `to` does not hold, counting each as often as it
-/// appears.
-fn not_stated<'a, T>(from: &'a [T], to: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<&'a T> {
-    let mut used = vec![false; to.len()];
+/// The items of `from` that `to` does not hold, by `key` and counting each as
+/// often as it appears, in one pass over each.
+fn not_stated<'a, T, K: std::hash::Hash + Eq>(
+    from: &'a [T],
+    to: &'a [T],
+    key: impl Fn(&'a T) -> K,
+) -> Vec<&'a T> {
+    let mut left: std::collections::HashMap<K, usize> = std::collections::HashMap::new();
+    for item in to {
+        *left.entry(key(item)).or_default() += 1;
+    }
     from.iter()
-        .filter(
-            |item| match (0..to.len()).find(|&i| !used[i] && same(item, &to[i])) {
-                Some(i) => {
-                    used[i] = true;
-                    false
-                }
-                None => true,
-            },
-        )
+        .filter(|&item| match left.get_mut(&key(item)) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        })
         .collect()
 }
 
-/// Block a rewrite that drops, changes or adds a figure written in digits
-/// (see `FIGURE`), counting repeats, or drops or changes a section of a named
-/// Act, a ruling id or a Division, Subdivision, Part or Schedule the original
-/// names; ask for review of each such citation it adds and of each citation
-/// either text holds that the gate cannot read whole (`s 8-1 ITAA 1997`), as
-/// the scanner may hold only a fragment of it. Citations compare by their
-/// normalised form, so `section 8-1 of the Income Tax Assessment Act 1997`
-/// keeps `s 8-1` of that Act but `s 8-1(1)` does not.
+/// Block a rewrite that drops, changes or adds a figure (see `figures`),
+/// counting repeats, or drops or changes a section of a named Act, a ruling
+/// id or a Division, Subdivision, Part or Schedule the original names; ask
+/// for review of each such citation it adds, of each citation either text
+/// holds that the gate cannot read whole (`s 8-1 ITAA 1997`), as the scanner
+/// may hold only a fragment of it, and of each figure with a character it
+/// does not know (see `known`). Citations compare by their normalised form,
+/// so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s 8-1` of
+/// that Act but `s 8-1(1)` does not.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     let (was, now) = (figures(original), figures(response));
     let (mut cited, mut recited) = (stated_citations(original), stated_citations(response));
-    let mut unread: Vec<String> = Vec::new();
-    for (written, _) in cited.iter().chain(&recited).filter(|(_, a)| a.is_none()) {
-        if !unread.contains(written) {
-            unread.push(written.clone());
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
+    let unread: Vec<String> = cited
+        .iter()
+        .chain(&recited)
+        .filter(|(_, a)| a.is_none())
+        .map(|(w, _)| w)
+        .chain(was.iter().chain(&now).filter(|f| !known(f)))
+        .filter(|w| seen.insert(w.as_str()))
+        .cloned()
+        .collect();
     cited.extend(parts(original));
     recited.extend(parts(response));
-    let same_figure = |a: &(String, String), b: &(String, String)| a.1 == b.1;
-    let written = |items: Vec<&(String, _)>| -> Vec<String> {
-        items.into_iter().map(|(w, _)| w.clone()).collect()
-    };
-    let mut dropped = written(not_stated(&was, &now, same_figure));
+    let mut dropped: Vec<String> = not_stated(&was, &now, String::as_str)
+        .into_iter()
+        .cloned()
+        .collect();
     dropped.extend(
-        not_stated(&cited, &recited, same_citation)
+        not_stated(&cited, &recited, citation_key)
             .into_iter()
             .map(|(w, _)| w.clone()),
     );
-    let added = written(not_stated(&now, &was, same_figure));
-    let named: Vec<String> = not_stated(&recited, &cited, same_citation)
+    let added: Vec<String> = not_stated(&now, &was, String::as_str)
+        .into_iter()
+        .cloned()
+        .collect();
+    let named: Vec<String> = not_stated(&recited, &cited, citation_key)
         .into_iter()
         .map(|(w, _)| w.clone())
         .collect();
@@ -2711,7 +2768,7 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
         report.record_error(ErrorClass::RouteError);
     }
     report.notes.push(
-        "preserve check: it compares every figure written in digits, with its sign, currency symbol and scale word, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not figures in words, sign words, currency codes or which figure belongs to which noun"
+        "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun"
             .into(),
     );
 }
@@ -2782,9 +2839,15 @@ pub struct Args {
     /// changes, and calculations applying another share ask for review.
     #[arg(long = "client-context")]
     client_context: Option<String>,
-    /// The UTF-8 text the response rewrites; a dollar amount, percentage,
-    /// Act section or ruling id it states that the response drops or changes
-    /// blocks, and one the response adds asks for review.
+    /// The UTF-8 text the response rewrites. Each word with a digit, as
+    /// written, with any unit word after it, and each Act section, ruling id,
+    /// Division, Part and Schedule it holds must appear in the response as
+    /// often, and the response may add no word with a digit, or the gate
+    /// blocks (exit 1). A citation the response adds, a citation the gate
+    /// cannot read whole and a figure with a character it does not know ask
+    /// for review (exit 3). A file it cannot read stops the gate (exit 2).
+    /// Otherwise this check passes (exit 0, unless another check finds
+    /// something).
     #[arg(long = "preserve-from")]
     preserve_from: Option<String>,
 }

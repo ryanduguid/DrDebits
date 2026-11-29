@@ -11,10 +11,12 @@ release.
 ### Added
 
 - `gate --preserve-from ORIGINAL` blocks a rewrite that drops, changes or adds
-  a figure written in digits, with its sign, currency symbol and scale word,
-  counting repeats, or drops or changes an Act section, ruling id, Division,
-  Part or Schedule the original names. It asks for review of each citation the
-  rewrite adds and of each one it cannot read whole.
+  a figure, counting repeats: a word holding a digit, compared as written with
+  only its edges trimmed and with any listed unit word after it. It also blocks
+  a rewrite that drops or changes an Act section, ruling id, Division, Part or
+  Schedule the original names. It asks for review of each citation the rewrite
+  adds, each one it cannot read whole and each figure with a character it does
+  not know.
 - A behaviour case may give a frozen conversation in `turns` instead of a
   `prompt`: at least 3 turns, each exactly a `role` and a non-blank `content`,
   alternating from `user` to `assistant` and ending with the `user` turn the

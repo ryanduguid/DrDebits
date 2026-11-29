@@ -4012,11 +4012,11 @@ fn preserved(original: &str, rewrite: &str) -> gate::Report {
 
 const ORIGINAL: &str = "Deduct $1,100 (10% of it is GST) under s 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10; a $1.2 million cap.";
 
-const PRESERVE_NOTE: &str = "preserve check: it compares every figure written in digits, with its sign, currency symbol and scale word, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not figures in words, sign words, currency codes or which figure belongs to which noun";
+const PRESERVE_NOTE: &str = "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun";
 
 #[test]
 fn a_rewrite_that_keeps_every_figure_and_citation_passes() {
-    let rewrite = "Under section 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10 you may deduct $1100, of which 10% is GST, within a $1.2m cap.";
+    let rewrite = "Under section 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10 you may deduct $1,100, of which 10% is GST, within a $1.2 million cap.";
     let report = preserved(ORIGINAL, rewrite);
     assert_eq!((report.blocks.len(), report.reviews.len()), (0, 0));
     assert_eq!(report.verdict(), ("PASS", EXIT_PASS));
@@ -4025,15 +4025,15 @@ fn a_rewrite_that_keeps_every_figure_and_citation_passes() {
 
 #[test]
 fn a_rewrite_that_drops_changes_or_adds_a_figure_or_citation_blocks() {
-    // $1,000 changes $1,100, s 8-1(1) narrows s 8-1 and adds the figure 1,
-    // TR 2006/10 is gone; `$1.2m` is the `$1.2 million` written.
+    // $1,000 changes $1,100, s 8-1(1) narrows s 8-1, TR 2006/10 is gone and
+    // `$1.2m` is not `$1.2 million` as written.
     let rewrite = "Deduct $1,000 (10% of it is GST) under s 8-1(1) of the Income Tax Assessment Act 1997, capped at $1.2m.";
     let report = preserved(ORIGINAL, rewrite);
     assert_eq!(
         report.blocks,
         [
-            "preserve check: the rewrite drops or changes $1,100, 2006/10, s 8-1 of the Income Tax Assessment Act 1997, TR 2006/10 from the original",
-            "preserve check: the rewrite adds $1,000, 1 that the original does not have"
+            "preserve check: the rewrite drops or changes $1,100, 8-1, 2006/10, $1.2 million, s 8-1 of the Income Tax Assessment Act 1997, TR 2006/10 from the original",
+            "preserve check: the rewrite adds $1,000, 8-1(1), $1.2m that the original does not have"
         ]
     );
     assert_eq!(
@@ -4074,18 +4074,37 @@ fn a_citation_the_gate_cannot_read_whole_asks_for_review_even_when_unchanged() {
 }
 
 #[test]
-fn the_preserve_check_names_a_changed_division_part_or_currency() {
+fn the_preserve_check_names_a_changed_figure_as_written() {
     for (original, rewrite, dropped) in [
         (
             "Under divisions 40 and 43.",
             "Under Divisions 40 and 42.",
             "43, Division 43",
         ),
-        ("Under Div 7A.", "Under Div 7C.", "Division 7A"),
+        ("Under Div 7A.", "Under Div 7C.", "7A, Division 7A"),
         ("Under Pt IVA.", "Under Part IV.", "Part IVA"),
-        ("Pay US $1,000.", "Pay NZ $1,000.", "US $1,000"),
         ("A loss of -$250.", "A loss of $250.", "-$250"),
         ("The cap is $3 mil.", "The cap is $3 bil.", "$3 mil"),
+        ("Pay $500*12.", "Pay $1001*2.", "$500*12"),
+        (
+            "Lodge by 31 October 2026.",
+            "Lodge by 31 March 2026.",
+            "31 October",
+        ),
+        ("Use Form 1040A.", "Use Form 1040X.", "1040A"),
+        ("The rate is .5%.", "The rate is 5%.", ".5%"),
+        (
+            "It is a $5-million grant.",
+            "It is a $5-billion grant.",
+            "$5-million",
+        ),
+        ("| Net | (1,200) |", "| Net | 1,200 |", "(1,200)"),
+        ("Pay 50 cents.", "Pay 50 dollars.", "50 cents"),
+        (
+            "A 2 percentage-point rise.",
+            "A 2 basis-point rise.",
+            "2 percentage-point",
+        ),
     ] {
         let block =
             format!("preserve check: the rewrite drops or changes {dropped} from the original");
@@ -4094,27 +4113,27 @@ fn the_preserve_check_names_a_changed_division_part_or_currency() {
 }
 
 #[test]
-fn the_preserve_check_keeps_a_figure_written_another_way() {
-    // One number, sign, currency and unit each, so these pass.
+fn the_preserve_check_trims_only_the_edges_of_a_figure() {
+    // Sentence punctuation at the end, quotation and emphasis marks and a
+    // bracket with no partner in the word; no word before a figure is read.
     for (original, rewrite) in [
-        ("The rate is 10–15 per cent.", "The rate is 10-15%."),
-        ("Pay $1,000.", "Pay $1000."),
-        ("Pay $20\u{a0}000.", "Pay $20,000."),
-        ("Pay $1\u{202f}000\u{202f}000.", "Pay $1,000,000."),
-        ("The cap is $1.5m.", "The cap is $1.5 million."),
-        ("The cap is $1.5 million.", "The cap is $1.5\nmillion."),
-        ("The cap is $1.5 bn.", "The cap is $1.5 Billion."),
-        ("The rate is **10%**.", "The rate is _10 per cent_."),
-        ("Pay $\u{ff11},\u{ff10}\u{ff10}\u{ff10}.", "Pay $1,000."),
-        ("In \u{966}\u{968}\u{966}\u{96c}.", "In 0206."),
-        ("The rate is \u{2212}5%.", "The rate is -5%."),
-        ("A refund of ($250).", "A refund of $(250)."),
-        ("Pay $1,0\u{ad}00.", "Pay $1,000."),
         (
-            "Under Div 7A, Subdiv 328-D and Pt IVA.",
-            "Under Division 7A, Sub-division 328-D and part IVA.",
+            "The threshold ($20,000 for 2025-26) applies.",
+            "The threshold of $20,000 for 2025-26 applies.",
         ),
-        ("COVID-19 relief.", "COVID 19 relief."),
+        ("GST $100 applies.", "GST of $100 applies."),
+        ("Pay $500 ($100 GST).", "Pay $500, of which $100 is GST."),
+        (
+            "Total $1,100 (GST $100).",
+            "Total $1,100, including GST of $100.",
+        ),
+        ("TOTAL DUE $500.", "Total due $500."),
+        ("The rate is \"10%\".", "The rate is **10%**, as before."),
+        ("The cap is $1.5\nmillion.", "The cap is $1.5 million."),
+        ("The change is \u{2212}5%.", "The change is -5%."),
+        ("The 2024\u{2013}25 year.", "The 2024-25 year."),
+        ("Lodge by 31\u{a0}October.", "Lodge by 31 October."),
+        ("See (TR 2021/1).", "See TR 2021/1."),
         ("In 2026 100 staff left.", "In 2026, 100 staff left."),
     ] {
         let report = preserved(original, rewrite);
@@ -4129,8 +4148,11 @@ fn the_preserve_check_keeps_a_figure_written_another_way() {
 
 #[test]
 fn the_preserve_check_does_not_read_words_or_position() {
-    // Stated limits: figures in words, sign words, currency codes, negation
-    // and which figure belongs to which noun.
+    // Stated limits: figures in words, a word or sign before a figure (sign
+    // and negating words, currency codes, ruling series and court names the
+    // authorities check does not read), a word after it that is not a unit
+    // word, Roman numerals outside a Division, Part or Schedule, and which
+    // figure belongs to which noun.
     for (original, rewrite) in [
         (
             "The rate is fifteen per cent.",
@@ -4139,6 +4161,13 @@ fn the_preserve_check_does_not_read_words_or_position() {
         ("A loss of $250.", "A profit of $250."),
         ("Pay AUD 1,000.", "Pay USD 1,000."),
         ("You may deduct $500.", "You may not deduct $500."),
+        ("See SMSFR 2008/1.", "See SMSFD 2008/1."),
+        ("See [2019] FCA 123.", "See [2019] FCAFC 123."),
+        ("The base rate + 7% applies.", "The base rate - 7% applies."),
+        ("Income < $18,200 is exempt.", "Income > $18,200 is exempt."),
+        ("Lodge by October 31.", "Lodge by March 31."),
+        ("Interest is 4.5% p.a.", "Interest is 4.5% p.m."),
+        ("Under Chapter III.", "Under Chapter IV."),
         (
             "Income is $1,000. The deduction is $200.",
             "Income is $200. The deduction is $1,000.",
@@ -4151,17 +4180,45 @@ fn the_preserve_check_does_not_read_words_or_position() {
             "{rewrite}"
         );
     }
-    // Stated: these keep the value but not the figure, so they block.
+    // Stated: these keep the value but not the figure as written, so they
+    // block.
     for (original, rewrite) in [
+        ("Pay $1,000.", "Pay $1000."),
         ("Pay $1,000.", "Pay $1,000.00."),
-        ("Pay $20,000.", "Pay $20 000."),
-        ("The cap is $1.5 million.", "The cap is $1,500,000."),
-        ("The rate is 10 to 15%.", "The rate is 10–15%."),
+        ("Pay $20,000.", "Pay $20\u{a0}000."),
+        ("The rate is 10%.", "The rate is 10 per cent."),
+        ("The cap is $1.5m.", "The cap is $1.5 million."),
+        ("A refund of ($250).", "A refund of -$250."),
+        ("The rate is 10 to 15%.", "The rate is 10\u{2013}15%."),
+        ("Lodge by 31 October.", "Lodge by 31 Oct."),
+        ("COVID-19 relief.", "COVID 19 relief."),
+        ("Steps:\n\n1. Lodge.\n2. Pay.", "First lodge, then pay."),
     ] {
         assert_eq!(
             preserved(original, rewrite).verdict(),
             ("BLOCK", EXIT_BLOCK),
             "{rewrite}"
+        );
+    }
+}
+
+#[test]
+fn a_figure_with_a_character_the_check_does_not_know_asks_for_review() {
+    for figure in [
+        "$\u{968}\u{96b}\u{966}",
+        "$2\u{200b}50",
+        "\u{20b9}500",
+        "m\u{b2}",
+        "$\u{ff11},\u{ff10}\u{ff10}\u{ff10}",
+    ] {
+        let text = format!("Pay {figure} now.");
+        let report = preserved(&text, &text);
+        assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW), "{figure}");
+        assert_eq!(
+            report.reviews,
+            [format!(
+                "preserve check: could not read {figure} whole; a person must compare each with the original"
+            )]
         );
     }
 }
@@ -4277,6 +4334,114 @@ fn any_changed_dropped_or_added_figure_blocks_and_rewrapping_passes() {
     }
 }
 
+/// What a mutation may write into a figure: ASCII digits, letters and marks,
+/// the spaces and dashes the check maps, and characters it does not know.
+const MUTATIONS: [char; 38] = [
+    '0', '1', '7', '9', 'a', 'A', 'm', 'k', 'O', '$', '.', ',', ';', ':', '!', '?', '%', '/', '-',
+    '+', '(', ')', '[', ']', '"', '\'', '*', '_', '~', ' ', '\n', '\u{a0}', '\u{200b}', '\u{2212}',
+    '\u{2013}', '\u{663}', '\u{e9}', '\u{2019}',
+];
+
+/// The property the preserve check rests on, over 20,000 seeded texts: a text
+/// passes against itself, and changing, deleting, inserting or transposing
+/// one character inside one of its figures never passes. A dash changed to
+/// another dash is no change, as the check reads every dash as `-`.
+#[test]
+fn changing_any_character_inside_a_figure_never_passes() {
+    let mut seeded = Seeded(0x5eed_340f);
+    let inner: Vec<char> = "0123456789$.,/-%()Akm".chars().collect();
+    let dash = |c: char| matches!(c, '-' | '\u{2212}' | '\u{2013}');
+    for case in 0..20_000 {
+        let (mut words, mut at) = (Vec::new(), Vec::new());
+        for _ in 0..(1 + seeded.below(6)) {
+            at.push(words.len());
+            let mut figure = vec![char::from(b'1' + u8::try_from(seeded.below(9)).unwrap())];
+            for _ in 0..seeded.below(7) {
+                figure.push(inner[seeded.below(inner.len())]);
+            }
+            figure.push(char::from(b'0' + u8::try_from(seeded.below(10)).unwrap()));
+            words.push(figure);
+            for _ in 0..seeded.below(3) {
+                words.push(seeded.pick(&FILLER).chars().collect());
+            }
+        }
+        let text = |words: &[Vec<char>]| -> String {
+            let words: Vec<String> = words.iter().map(|w| w.iter().collect()).collect();
+            words.join(" ")
+        };
+        let original = text(&words);
+        let kept = preserved(&original, &original);
+        assert_eq!(kept.verdict(), ("PASS", EXIT_PASS), "{case}: {original:?}");
+        let at = at[seeded.below(at.len())];
+        let figure = &words[at];
+        let (n, i, c) = (
+            figure.len(),
+            seeded.below(figure.len()),
+            MUTATIONS[seeded.below(MUTATIONS.len())],
+        );
+        let mut mutated = Vec::new();
+        if c != figure[i] && !(dash(c) && dash(figure[i])) {
+            let mut changed = figure.clone();
+            changed[i] = c;
+            mutated.push(("changed", changed));
+        }
+        let mut deleted = figure.clone();
+        deleted.remove(i);
+        mutated.push(("deleted", deleted));
+        let mut inserted = figure.clone();
+        inserted.insert(1 + seeded.below(n - 1), c);
+        mutated.push(("inserted", inserted));
+        let j = seeded.below(n - 1);
+        if figure[j] != figure[j + 1] {
+            let mut swapped = figure.clone();
+            swapped.swap(j, j + 1);
+            mutated.push(("transposed", swapped));
+        }
+        for (what, figure) in mutated {
+            let mut rewrite = words.clone();
+            rewrite[at] = figure;
+            let rewrite = text(&rewrite);
+            assert_ne!(
+                preserved(&original, &rewrite).verdict().1,
+                EXIT_PASS,
+                "{case} {what}: {original:?} -> {rewrite:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_preserve_help_names_each_exit_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_in(dir.path(), &["gate", "--help"], false);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let help = out.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    let preserve = &help[help.find("--preserve-from").expect("the option")..];
+    for status in [EXIT_PASS, EXIT_BLOCK, EXIT_COULD_NOT_RUN, EXIT_REVIEW] {
+        assert!(
+            preserve.contains(&format!("exit {status}")),
+            "exit {status}: {preserve}"
+        );
+    }
+}
+
+/// The preserve check reads a text once, so a megabyte of prose dense with
+/// figures, citations and unknown digits must take under 2 s in a release
+/// build; a debug or coverage build gets 120 s.
+#[test]
+fn the_preserve_check_reads_a_megabyte_in_linear_time() {
+    let line = "Pay $1,100 (10% GST) by 31 October 2026 under s 8-1 of the Income Tax Assessment Act 1997, Divisions 40 and 43 and TR 2021/1; 17 17 17 \u{966}\u{967}.\n";
+    let text = line.repeat(1_000_000 / line.len() + 1);
+    let started = std::time::Instant::now();
+    let report = preserved(&text, &text);
+    let seconds = started.elapsed().as_secs_f64();
+    assert_eq!(report.blocks, Vec::<String>::new());
+    assert_eq!(report.reviews.len(), 1, "{:?}", report.reviews);
+    let bound = if cfg!(debug_assertions) { 120.0 } else { 2.0 };
+    assert!(seconds < bound, "{seconds} s");
+    println!("1 MB preserve check: {seconds:.3} s");
+}
+
 /// Each original and rewrite from the reviews of the preserve check and its
 /// own attacks, with the exit code the built command gives.
 const PRESERVE_CASES: &[(&str, &str, i32)] = &[
@@ -4284,7 +4449,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Pay $1,000 now.", "Pay $1000.00 now.", 1),
     ("Pay $1,000 now.", "Pay $10,000 now.", 1),
     ("Pay $1,000 now.", "Pay $1,000.50 now.", 1),
-    ("The rate is 10%.", "The rate is 10 per cent.", 0),
+    ("The rate is 10%.", "The rate is 10 per cent.", 1),
     ("The rate is 10 per cent.", "The rate is 15 per cent.", 1),
     ("See s 8-1.", "See section 8-1.", 1),
     (
@@ -4329,7 +4494,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Division 7A applies.", "Division 7 applies.", 1),
     ("She holds 1,000 shares.", "She holds 2,000 shares.", 1),
     ("Due 30 June 2025.", "Due 30 June 2026.", 1),
-    ("The rate is 45%.", "The rate is 45 %.", 0),
+    ("The rate is 45%.", "The rate is 45 %.", 1),
     ("Pay $20,000.", "Pay $20 000.", 1),
     ("You may deduct $500.", "You may not deduct $500.", 0),
     (
@@ -4604,10 +4769,10 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("The share is one-third.", "The share is one-quarter.", 0),
     ("The share is 1/3.", "The share is 1/4.", 1),
     ("The cap is $3 mil.", "The cap is $3 bil.", 1),
-    ("Pay US $1,000.", "Pay NZ $1,000.", 1),
+    ("Pay US $1,000.", "Pay NZ $1,000.", 0),
     ("Pay $500 to 30 June.", "Pay $500 by 30 June.", 0),
     ("Pay $500 to 30 June.", "Pay $500 to 30 June.", 0),
-    ("The cap is $1.5m.", "The cap is $1.5 million.", 0),
+    ("The cap is $1.5m.", "The cap is $1.5 million.", 1),
     (
         "A fee of $500 — 15 per cent of the total.",
         "A fee of $500, 15 per cent of the total.",
@@ -4647,7 +4812,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "The cap is $1 — 2 trillion.",
         1,
     ),
-    ("The rate is 10–15 per cent.", "The rate is 10–15%.", 0),
+    ("The rate is 10–15 per cent.", "The rate is 10–15%.", 1),
     (
         "The rate is 2.5–3.5 per cent.",
         "The rate is 2.5–4.5 per cent.",
@@ -4670,21 +4835,21 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Tax is 19c per dollar.", "Tax is 21c per dollar.", 1),
     ("The rate is 0.5%.", "The rate is .5%.", 1),
     ("Pay $1,000,000.", "Pay $1 million.", 1),
-    ("Pay $1,000,000.", "Pay $1000000.", 0),
+    ("Pay $1,000,000.", "Pay $1000000.", 1),
     ("The 2024–25 year.", "The 2024-25 year.", 0),
     ("The 2024–25 year.", "The 2024–2025 year.", 1),
     ("Interest is 7.5% a year.", "Interest is 7.50% a year.", 1),
     ("The cap is $27,500.", "The cap is $27,500.00.", 1),
-    ("Lodge by 31 October.", "Lodge by 31 Oct.", 0),
+    ("Lodge by 31 October.", "Lodge by 31 Oct.", 1),
     ("Lodge by 31 October.", "Lodge by 30 October.", 1),
     ("The change is \u{2212}5%.", "The change is 5%.", 1),
     ("The change is \u{2212}5%.", "The change is -5%.", 0),
-    ("A refund of ($250).", "A refund of $(250).", 0),
+    ("A refund of ($250).", "A refund of $(250).", 1),
     ("Pay $250.", "Pay \u{20ac}250.", 1),
     ("Pay \u{a3}250.", "Pay $250.", 1),
-    ("Pay \u{ff04}\u{ff12}\u{ff15}\u{ff10}.", "Pay $250.", 0),
-    ("Pay $\u{968}\u{96b}\u{966}.", "Pay $250.", 0),
-    ("Pay $250.", "Pay $2\u{200b}50.", 0),
+    ("Pay \u{ff04}\u{ff12}\u{ff15}\u{ff10}.", "Pay $250.", 1),
+    ("Pay $\u{968}\u{96b}\u{966}.", "Pay $250.", 1),
+    ("Pay $250.", "Pay $2\u{200b}50.", 1),
     ("Pay $250.", "Pay $25 0.", 1),
     (
         "Item 12 of the table applies.",
@@ -4703,7 +4868,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "Rates: 19%, 30%, 37%, 45% and 45%.",
         1,
     ),
-    ("The cap is $1.5 bn.", "The cap is $1.5 billion.", 0),
+    ("The cap is $1.5 bn.", "The cap is $1.5 billion.", 1),
     ("The cap is $1.5 bn.", "The cap is $1.5 mn.", 1),
     ("The cap is $1.5K.", "The cap is $1,500.", 1),
     (
@@ -4721,12 +4886,298 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("See Subdivision 328-D.", "See Sub-division 328-D.", 0),
     ("See TR 2021/D4.", "See TR 2021/D5.", 1),
     ("Rule 4.10 applies.", "Rule 4.1 applies.", 1),
-    ("COVID-19 relief applies.", "COVID 19 relief applies.", 0),
+    ("COVID-19 relief applies.", "COVID 19 relief applies.", 1),
     ("A 50/50 split.", "A 60/40 split.", 1),
     ("A 50/50 split.", "An equal split.", 1),
-    ("Pay $1\u{a0}000\u{a0}000.", "Pay $1,000,000.", 0),
+    ("Pay $1\u{a0}000\u{a0}000.", "Pay $1,000,000.", 1),
     ("In 2026 100 staff left.", "In 2026, 100 staff left.", 0),
     ("The cap is 5m.", "The cap is 5 metres.", 1),
+    // Round 1.
+    ("See s 8-1 ITAA 1997.", "See s 8-1 ITAA 1997.", 3), // r1-M1u
+    ("Nothing here.", "Pay $5.", 1),                     // r1-C4
+    // Round 3 pairs.
+    ("None identified.", "None identified.", 0), // r3-T00
+    (
+        "The threshold is $18,200¹.",
+        "The threshold is $18,300¹.",
+        1,
+    ), // r3-22
+    ("The cap is $20\u{a0}000.", "The cap is $25\u{a0}000.", 1), // r3-27
+    ("The rate is 10\u{2009}%.", "The rate is 15\u{2009}%.", 1), // r3-28
+    ("The fee is $１,０００.", "The fee is $１,５００.", 1), // r3-29
+    ("The cap is $1.5 million.", "The cap is $1.5 million.", 0), // r3-45
+    // Round 4 attacks.
+    ("The rate is .5%.", "The rate is 5%.", 1), // A01
+    ("The rate is .5 per cent.", "The rate is 5 per cent.", 1), // A02
+    ("A factor of .25 applies.", "A factor of 25 applies.", 1), // A03
+    ("The fee is $.50.", "The fee is $50.", 1), // A04
+    ("The cap is .5 million.", "The cap is 5 million.", 1), // A04b
+    ("It is a $5-million grant.", "It is a $5-billion grant.", 1), // A05
+    (
+        "It is a 25-basis-point cut.",
+        "It is a 25-percentage-point cut.",
+        1,
+    ), // A06
+    (
+        "It is a 2 percentage-point rise.",
+        "It is a 2 basis-point rise.",
+        1,
+    ), // A07
+    (
+        "It is a 5-million-dollar grant.",
+        "It is a 5-billion-dollar grant.",
+        1,
+    ), // A08
+    ("See regulation 12A.", "See regulation 12C.", 1), // A09
+    (
+        "See regulation 12A of the Income Tax Assessment Regulations 1997.",
+        "See regulation 12C of the Income Tax Assessment Regulations 1997.",
+        1,
+    ), // A09b
+    ("Report it at label 1A.", "Report it at label 1C.", 1), // A10
+    (
+        "See Chapter 2D of the Corporations Act 2001.",
+        "See Chapter 2E of the Corporations Act 2001.",
+        1,
+    ), // A11
+    (
+        "See item 22A of the table.",
+        "See item 22C of the table.",
+        1,
+    ), // A12
+    ("See table 328-D.", "See table 328-E.", 1), // A12b
+    (
+        "See paragraph 12A of TR 2020/1.",
+        "See paragraph 12C of TR 2020/1.",
+        1,
+    ), // A12c
+    ("Report it at G1.", "Report it at W1.", 1), // A13
+    ("The fee is 50 cents.", "The fee is 50 dollars.", 1), // A14
+    ("Object within 28 days.", "Object within 28 months.", 1), // A15
+    ("| Net | (1,200) |", "| Net | 1,200 |", 1), // A16
+    ("The movement was (5%).", "The movement was 5%.", 1), // A17
+    ("Lodge by 31 October 2026.", "Lodge by 31 March 2026.", 1), // A18
+    ("See SMSFR 2008/1.", "See SMSFD 2008/1.", 0), // A19
+    (
+        "See Smith v FCT [2019] FCA 123.",
+        "See Smith v FCT [2019] FCAFC 123.",
+        0,
+    ), // A20
+    ("See (2010) 240 CLR 481.", "See (2010) 240 ALR 481.", 0), // A21
+    (
+        "The rate is the base rate + 7%.",
+        "The rate is the base rate - 7%.",
+        0,
+    ), // A22
+    ("Indexed at CPI+2%.", "Indexed at CPI-2%.", 1), // A23
+    ("Net is $100 + $50.", "Net is $100 - $50.", 0), // A24
+    ("Income is < $18,200.", "Income is > $18,200.", 0), // A25
+    ("The boat is 5 m long.", "The boat is 5 million long.", 1), // A26
+    ("Division 7A applies.", "Division 7B applies.", 1), // A27b
+    ("See Chapter III.", "See Chapter IV.", 0), // A27c
+    ("An area of 50 m².", "An area of 50 m³.", 1), // A28a
+    ("A share of ½.", "A share of ¾.", 1),      // A28b
+    ("A share of 1½.", "A share of 1¾.", 1),    // A28c
+    ("H₂O.", "H₃O.", 1),                        // A28d
+    ("The 1st instalment.", "The 2nd instalment.", 1), // A29a
+    ("A cap of 2 million.", "A cap of two million.", 1), // A29b
+    ("A cap of 2 million.", "A cap of 2 thousand.", 1), // A29c
+    ("A factor of 1,5.", "A factor of 15.", 1), // A30a
+    ("Pay $1,50.", "Pay $150.", 1),             // A30b
+    (
+        "The term was 5. 3 years later it ended.",
+        "The term was 5.3 years later it ended.",
+        1,
+    ), // A30c
+    ("A range of 10-15.", "A range of 1015.", 1), // A30d
+    ("Due 1/7/2026.", "Due 17/2026.", 1),       // A30e
+    ("Pay 1,000.", "Pay 1000.", 1),             // A30f
+    ("A range of 10–15.", "A range of 10 15.", 1), // A30g
+    ("Items 100,200,300 apply.", "Items 100200300 apply.", 1), // A31a
+    ("A value of 1.234,567.", "A value of 1.234567.", 1), // A31b
+    ("Pay $5 and $5.", "Pay $5 and $50.", 1),   // A32
+    ("Pay $100*12.", "Pay $1001*2.", 1),        // A33a
+    ("The rate is 23 per cent.", "The rate is 2*3 per cent.", 1), // A33b
+    ("A range of 10~15%.", "A range of 1015%.", 1), // A33c
+    ("Rows 12_3 apply.", "Rows 123 apply.", 1), // A33d
+    ("Pay $250.", "Pay $2\u{200d}50.", 1),      // A34a
+    ("Pay $250.", "Pay $\u{202e}052\u{202c}.", 1), // A34b
+    ("The rate is ٥%.", "The rate is ٦%.", 1),  // A35a
+    ("The rate is ٥%.", "The rate is 5%.", 1),  // A35b
+    ("The rate is ۵%.", "The rate is ٦%.", 1),  // A35c
+    ("Pay ₹500.", "Pay ₩500.", 1),              // A36
+    ("The cap is $5mm.", "The cap is $5.", 1),  // A37a
+    ("The cap is $1.5trn.", "The cap is $1.5.", 1), // A37b
+    ("The cap is $3 mill.", "The cap is $3 bill.", 1), // A37c
+    (
+        "The cap is $2 hundred thousand.",
+        "The cap is $2 thousand.",
+        1,
+    ), // A37d
+    ("A margin of 50 bps.", "A margin of 50 pp.", 1), // A37e
+    ("The cap is $5T.", "The cap is $5.", 1),   // A37f
+    (
+        "The cap is $5&nbsp;million.",
+        "The cap is $5&nbsp;billion.",
+        1,
+    ), // A38
+    ("In 2026\u{a0}100 staff left.", "In 2026 100 staff left.", 0), // A39a
+    ("Rows 3\u{a0}250 apply.", "Rows 3250 apply.", 1), // A39b
+    ("The rate is 10 pct.", "The rate is 10 bps.", 1), // A41
+    ("A ratio of 3:1.", "A ratio of 1:3.", 1),  // A42
+    ("ABN 51 824 753 556.", "ABN 51 824 556 753.", 0), // A43
+    ("See s 109D.", "See s 109E.", 1),          // A44
+    ("See Div 7A.", "See Div 7 A.", 1),         // A45
+    ("Nothing here.", "See TR 2021/1.", 1),     // A46
+    ("Nothing here.", "See paragraph (a).", 3), // A47
+    ("The cap is $5 M.", "The cap is $5 m.", 1), // A48
+    ("The rate is 10 per cent.", "The rate is 10 per mille.", 1), // A49
+    ("The rate is 5‰.", "The rate is 5.", 1),   // A50
+    ("Pay 5 thousand.", "Pay 5 hundred.", 1),   // A51
+    ("Pay $5 hundred.", "Pay $5.", 1),          // A52
+    ("The rate is 10%.", "The rate is 10.", 1), // A53
+    ("Pay -5%.", "Pay 5%.", 1),                 // A54
+    ("The fee is ￥250.", "The fee is 250.", 1), // A55
+    ("See TR 2021/1.", "See TA 2021/1.", 1),    // A56
+    ("See TA 2021/1.", "See IT 2021/1.", 0),    // A57
+    ("The FY26 return.", "The CY26 return.", 1), // A58
+    ("It is 10 per centum.", "It is 10.", 0),   // A59
+    ("The rate is 10 p.c.", "The rate is 10 p.a.", 0), // A60
+    // Round 4 follow-up probes.
+    (
+        "The threshold ($20,000 for 2025-26) applies.",
+        "The threshold of $20,000 for 2025-26 applies.",
+        0,
+    ), // P01
+    ("The loss is -$500.", "The amount ($500 a year) is due.", 1), // P02
+    ("Pay $5 for 3 items.", "Pay $3 for 5 items.", 1),             // P03
+    ("Take 10% of $200.", "Take 200% of $10.", 1),                 // P04
+    (
+        "From 1 July 2026 to 30 June 2027.",
+        "From 30 July 2026 to 1 June 2027.",
+        1,
+    ), // P05
+    ("The loss is -$250.", "The loss is - $250.", 1),              // P06
+    ("The rate is 0,5%.", "The rate is 0.5%.", 1),                 // P07
+    ("Nothing here.", "Under Part IVA.", 3),                       // P08
+    ("Nothing here.", "Under Div 7A.", 1),                         // P09
+    ("It is a 10-year bond.", "It is a 10-month bond.", 1),        // P10
+    ("The rate is 10%-15%.", "The rate is 10% and -15%.", 1),      // P11
+    ("Pay $500 ($100 GST).", "Pay $500, of which $100 is GST.", 0), // P12
+    ("See s 23AG.", "See s 23AH.", 1),                             // P13
+    (
+        "See section 6AA of the Income Tax Assessment Act 1936.",
+        "See section 6AB of the Income Tax Assessment Act 1936.",
+        1,
+    ), // P14
+    ("Form 1040A.", "Form 1040X.", 1),                             // P15
+    ("It rose 5 %.", "It rose 5 ‰.", 1),                           // P16
+    ("Pay $1,000 (2026).", "Pay $1,000 in 2026.", 1),              // P17
+    ("The rate is 4.5% p.a.", "The rate is 4.5% p.m.", 0),         // P18
+    (
+        "See item 3A in the table in subsection 40-880(2) of the Income Tax Assessment Act 1997.",
+        "See item 3C in the table in subsection 40-880(2) of the Income Tax Assessment Act 1997.",
+        1,
+    ), // P19
+    ("The cap is $5M.", "The cap is $5MM.", 1),                    // P20
+    ("A 5x multiple.", "A 5% multiple.", 1),                       // P21
+    ("Version 2.0 applies.", "Version 2.O applies.", 1),           // P22
+    ("The cap is $l,000.", "The cap is $1,000.", 1),               // P23
+    ("Pay $250.", "Pay $25O.", 1),                                 // P24
+    // Round 4 legitimate rewrites.
+    (
+        "The cap is $30,000 for the 2025-26 income year, the rate is 15 per cent and the limit is $1.5 million under section 8-1 of the Income Tax Assessment Act 1997.",
+        "The cap is $30,000 for the\n  2025-26 income year, the rate is 15 per\n  cent and the limit is $1.5\n  million under section 8-1 of the\n  Income Tax Assessment Act 1997.",
+        0,
+    ), // L01
+    (
+        "@@- The cap is $30,000.\n- The rate is 15%.\n- The limit is $1.5 million.",
+        "@@- The cap is $30,000, the rate is 15% and the limit is $1.5 million.",
+        0,
+    ), // L02
+    (
+        "@@1. The cap is $30,000.\n2. The rate is 15%.\n3. The limit is $1.5 million.",
+        "@@- The cap is $30,000, the rate is 15% and the limit is $1.5 million.",
+        1,
+    ), // L03
+    (
+        "@@1. The cap is $30,000.\n2. The rate is 15%.\n3. The limit is $1.5 million.",
+        "@@1. The rate is 15%.\n2. The limit is $1.5 million.\n3. The cap is $30,000.",
+        0,
+    ), // L04
+    ("The rate is 10 per cent.", "The rate is 10%.", 1), // L05
+    ("It starts on 1 July 2026.", "It starts on 1 July, 2026.", 0), // L07
+    (
+        "@@- Text.\n\n## 2. Analysis\n- More.",
+        "@@- Text.\n\n## 3. Analysis\n- More.",
+        1,
+    ), // L08
+    ("It starts on 1 July 2026.", "It starts on July 1, 2026.", 1), // L09
+    (
+        "Pay $1,100 by 30 June 2026.",
+        "Pay **$1,100** by _30 June 2026_.",
+        0,
+    ), // L10
+    (
+        "Total $1,100 (GST $100).",
+        "Total $1,100, including GST of $100.",
+        0,
+    ), // L11
+    ("TOTAL DUE $500.", "Total due $500.", 0),           // L12
+    ("The rate is 10%–15%.", "The rate is 10% to 15%.", 1), // L13
+    ("Pay $500–$600.", "Pay $500 to $600.", 1),          // L14
+    ("Due 30 June 2026.", "Due 30 Jun 2026.", 1),        // L16
+    ("Pay $20,000.", "Pay $20000.", 1),                  // L17
+    ("The 2025–26 year.", "The 2025-26 year.", 0),       // L18
+    ("The cap is $500.", "A $500 cap applies.", 0),      // L19
+    ("A $5,000 limit applies.", "A limit of $5,000 applies.", 0), // L20
+    ("For my part I agree; pay $500.", "I agree; pay $500.", 1), // L21
+    (
+        "It is exempt in part. CGT event A1 happens.",
+        "It is partly exempt, and CGT event A1 happens.",
+        1,
+    ), // L22
+    ("Between 10% and 15%.", "From 10% to 15%.", 0),     // L23
+    (
+        "Pay $1,100 (including $100 GST).",
+        "Pay $1,100, which includes GST of $100.",
+        0,
+    ), // L24
+    ("Travel 5 km.", "Travel 5 kilometres.", 0),         // L25
+    ("The boat is 5 m long.", "The boat is 5 metres long.", 1), // L26
+    ("Pay US$1,000.", "Pay US $1,000.", 1),              // L27
+    ("The rate is 10 percent.", "The rate is 10 per cent.", 1), // L28
+    ("| Threshold | $18,200 |", "The threshold is $18,200.", 0), // L29
+    ("Due 30\u{a0}June\u{a0}2026.", "Due 30 June 2026.", 0), // L30
+    ("Pay $20\u{a0}000.", "Pay $20,000.", 1),            // L31
+    ("It starts on 1 July 2026.", "It starts on 1/7/2026.", 1), // L32
+    ("The rate is 10–15%.", "The rate is 10 to 15%.", 1), // L33
+    ("Pay $1,000.", "Pay $1,000.00.", 1),                // L34
+    (
+        "Under Division 7A of Part III of the Income Tax Assessment Act 1936.",
+        "Under Div 7A of Pt III of the Income Tax Assessment Act 1936.",
+        0,
+    ), // L35
+    (
+        "See TR 2021/1 and TD 2019/14.",
+        "See TD 2019/14 and TR 2021/1.",
+        0,
+    ), // L36
+    ("The loss is -$250.", "The loss is −$250.", 0),     // L37
+    ("The loss is ($250).", "The loss is -$250.", 1),    // L38
+    ("Pay $500 – $600.", "Pay $500–$600.", 1),           // L39
+    (
+        "See s 8-1 of the ITAA 1997.",
+        "See s 8-1 of the ITAA 1997.",
+        3,
+    ), // L40
+    ("It starts on 1 July 2026.¹", "It starts on 1 July 2026.", 1), // L41
+    ("The rate is 0.5%.", "The rate is 0.50%.", 1),      // L43
+    (
+        "Step 1: pay $500. Step 2: lodge.",
+        "First, pay $500. Then lodge.",
+        1,
+    ), // L44
 ];
 
 #[test]
@@ -4742,7 +5193,11 @@ fn every_reviewed_rewrite_gives_its_exit_through_the_command() {
     let mut wrong = Vec::new();
     for &(original, rewrite, code) in PRESERVE_CASES {
         for (name, line) in [("original.md", original), ("rewrite.md", rewrite)] {
-            let text = draft.replace("- None identified.", &format!("- {line}"));
+            // `@@` gives the whole bullet, so a list or heading can be compared.
+            let line = line
+                .strip_prefix("@@")
+                .map_or_else(|| format!("- {line}"), str::to_string);
+            let text = draft.replace("- None identified.", &line);
             std::fs::write(dir.path().join(name), text).unwrap();
         }
         let args = [

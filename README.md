@@ -174,33 +174,54 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
-rewrites. Every figure written in digits must appear in the rewrite as often as
-in the original: one the rewrite drops, changes or adds blocks (exit 1) and is
-named. A figure is a run of digits with any `.`, `,`, `/` or dash between 2 of
-them, so `8-1`, `2025-26`, the `2019/14` of `TD 2019/14`, `995-1.01`, `10–15`
-and the 30 and 2026 of `30 June 2026` are each compared, and with them dates,
-income years, table items, regulations and ruling paragraphs. Its sign (`-$250`,
-`($250)`), currency symbol (`$`, `A$`, `US $`) and the scale or unit word after
-it (`million`, `m`, `bn`, `k`, `%`, `per cent`, `percentage points`, `basis
-points`), on the next line too, are part of it. Digits of any script count, and
-Markdown emphasis, soft hyphens and line breaks are ignored. The same figure
-written another way passes: `$1000` keeps `$1,000` and `$20 000` with a no-break
-space, `10 per cent` keeps `10%` and `$1.5m` keeps `$1.5 million`. A changed
-form of the number blocks even when the value is the same: `$1,000.00` for
-`$1,000`, `$1,500,000` for `$1.5 million`, `10–15%` for `10 to 15%`, and `$20
-000` with an ordinary space, which reads as 2 figures. Act sections, ruling ids
-and the part that opens a composite citation (`paragraph (a) of subsection
-9-5(1)`) compare by the form the authorities check reads, so `section 8-1 of the
+rewrites, failing closed. It reads each dash and minus sign (`–`, `—`, `−` and
+Unicode's other dashes) as `-`, then splits each text at whitespace, every
+Unicode space and no-break space included. A word that holds a digit or other
+number character of any script is a figure, compared exactly as written: nothing
+inside it is removed, joined or read another way. Only its edges are trimmed,
+from one list: sentence punctuation at the end (`.`, `,`, `;`, `:`, `!`, `?`),
+quotation marks and the Markdown marks `*`, `_` and `` ` `` at either edge, and
+a bracket at either edge with no partner in the word, so `(1,200)` keeps both
+brackets and `($20,000` loses its `(`. A unit word after a figure, joined by a
+space or a line break, is part of it, from closed lists: scale (`hundred`,
+`thousand`, `k`, `million`, `m`, `mm`, `mn`, `mil`, `mill`, `mln`, `billion`, `b`, `bn`, `bil`,
+`bill`, `bln`, `trillion`, `tn`, `trn`), per cent and points (`%`, `per cent`,
+`percent`, `pct`, `percentage point(s)`, `pp`, `ppt(s)`, `basis point(s)`, `bp`,
+`bps`), currency (`dollar(s)`, `cent(s)`), period (`day(s)`, `week(s)`,
+`month(s)`, `year(s)`) and month (`January` to `December`, `Jan` to `Dec`,
+`Sept`). Joined by a hyphen (`$5-million`), it is in the figure's word already.
+So `50 cents` and `50 dollars`, `31 October` and `31 March`, `$5-million` and
+`$5-billion`, `.5%` and `5%`, `12A` and `12C`, and `10~15%` and `1015%` are
+different figures. Each figure in the original must appear in the rewrite as
+often, and the rewrite may add none: one dropped, changed or added blocks (exit
+1) and is named as written. A figure holding a character other than printable
+ASCII, `€`, `£`, `¥`, `§` and curly quotation marks, such as a digit of another
+script, a zero-width space or `²`, asks for review (exit 3) even when unchanged.
+An unreadable original stops the gate with exit 2. Act sections, ruling ids and
+the part that opens a composite citation (`paragraph (a) of subsection 9-5(1)`)
+also compare by the form the authorities check reads, so `section 8-1 of the
 Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)` does
-not; one the rewrite drops or changes blocks and one it adds asks for review
-(exit 3). A citation the gate cannot read whole, such as `s 8-1 ITAA 1997` or
-`ss 8(3) and 8(4)`, asks for review even when unchanged. A Division,
-Subdivision, Part or Schedule, abbreviated, plural or in lower case (`Div 7A`,
-`divisions 40 and 43`, `Pt IVA`), compares by its word and id, so `Div 7A` keeps
-`Division 7A` but `Part IVB` does not keep `Part IVA`. The check does not read
-figures in words (`fifteen per cent`), sign or negating words (`loss` to
-`profit`, `may` to `may not`), currency codes (`AUD 1,000` to `USD 1,000`) or
-which figure belongs to which noun, so 2 swapped amounts pass.
+not; one the rewrite drops or changes blocks, and one it adds asks for review
+(exit 3), and blocks too when it adds a figure (`TR 2021/1` adds `2021/1`). A
+citation the gate cannot read whole, such as `s 8-1 ITAA 1997` or `ss 8(3) and
+8(4)`, asks for review even when unchanged. A Division, Subdivision, Part or
+Schedule, abbreviated, plural or in lower case (`Div 7A`, `divisions 40 and
+43`, `Pt IVA`), compares by its word and id, so `Div 7A` keeps `Division 7A` but
+`Part IVB` does not keep `Part IVA`. The check does not read figures in words
+(`fifteen per cent`); a word or sign before a figure, so not sign or negating
+words (`loss` to `profit`, `may` to `may not`), currency codes (`AUD 1,000` to
+`USD 1,000`), a sign or comparison set apart by a space (`+ 7%` to `- 7%`, `<
+$18,200` to `> $18,200`), a month before the day (`October 31`) or a ruling
+series or court the authorities check does not read (`SMSFR 2008/1` to `SMSFD
+2008/1`, `[2019] FCA 123` to `[2019] FCAFC 123`); a word after a figure outside
+the lists (`4.5% p.a.` to `4.5% p.m.`); a Roman numeral outside a Division, Part
+or Schedule (`Chapter III`); or which figure belongs to which noun, so 2 swapped
+amounts pass. Failing closed has a cost: the same value written another way
+blocks (`$1000` or `$1,000.00` for `$1,000`, `10 per cent` for `10%`, `$1.5
+million` for `$1.5m`, `-$250` for `($250)`, `31 Oct` for `31 October`, `COVID
+19` for `COVID-19`, and `$20 000` with any space, which is 2 figures), as do a
+numbered list turned into prose and a renumbered heading, and `part I` in
+ordinary prose reads as `Part I`.
 
 ## Ethical routing and boundary architecture
 
