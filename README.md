@@ -208,10 +208,11 @@ paragraph blocks, for example rewording a quoted paragraph (`> The cap is $5
 million.`), a paragraph with `income < $18,200`, a link or a footnote mark,
 one with a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
 million.`), or one with a `$` before a space, letter or bracket or at a
-line's end (`$ 5`, `$x`, `$(1.5 million)`). Edit those paragraphs by hand; the check reads the rest. The
-other paragraphs are compared stretch by stretch between the held paragraphs,
-so a figure may not move past one. Each stretch is read together with the held
-paragraphs before and after it, so a figure that ends a paragraph keeps the
+line's end (`$ 5`, `$x`, `$(1.5 million)`). Edit those paragraphs by hand;
+the check reads the rest. The other paragraphs are compared stretch by
+stretch between the held paragraphs, so a figure may not move past one. Each
+stretch is read together with the held paragraphs before and after it, so a
+figure that ends a paragraph keeps the
 unit word that opens the next, held or not, and what follows applies to the
 held paragraphs' own figures too. The check reads
 each dash and minus sign (`–`, `—`, `−` and Unicode's other dashes) as `-` and
