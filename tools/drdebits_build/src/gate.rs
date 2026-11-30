@@ -2450,37 +2450,81 @@ static ANY_DASH: LazyLock<regex::Regex> =
 /// before it reads anything.
 static QUOTED: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:>[ \t]*)+").expect("pattern"));
-/// An HTML tag, with any attributes, spaces or line breaks inside it, which
-/// the preserve check removes before it reads figures (see `unmarked`).
+/// A well-formed HTML tag: `<` or `</`, a name, then attributes after
+/// whitespace (`name`, `name=value`, `name="..."` or `name='...'`, a quoted
+/// value holding no `<`), an optional `/` and `>`. The preserve check removes
+/// only those `tag` accepts (see `unmarked`).
 static MARKUP: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>").expect("pattern")
+    regex::Regex::new(
+        r#"</?[A-Za-z][A-Za-z0-9_.:-]*(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'|[^\s"'=<>`]+))?)*\s*/?>"#,
+    )
+    .expect("pattern")
 });
+/// A quoted attribute value in a `MARKUP` match.
+static ATTRIBUTE_VALUE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#""[^"]*"|'[^']*'"#).expect("pattern"));
 /// A break after an ASCII letter that the preserve check removes first, so
 /// the word reads whole: a soft hyphen, a zero-width non-joiner, `&shy;`,
 /// `&zwnj;` or `<wbr>`, and the line break after a hyphen that ends a line
-/// (`thou-` and `sand` read as `thou-sand`).
+/// when the next line starts with a letter (`thou-` and `sand` read as
+/// `thou-sand`).
 static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"([A-Za-z])(?:\x{AD}|\x{200C}|&shy;|&zwnj;|<wbr\s*/?>|(-)[ \t]*\r?\n[ \t]*)")
-        .expect("pattern")
+    regex::Regex::new(
+        r"([A-Za-z])(?:\x{AD}|\x{200C}|&shy;|&zwnj;|<wbr\s*/?>|(-)[ \t]*\r?\n[ \t]*([A-Za-z]))",
+    )
+    .expect("pattern")
 });
 
-/// `text` with each `MARKUP` match removed, or made a space where it parts 2
-/// letters or digits (`million<br>now`), so a tag neither joins nor parts the
-/// words around it.
+/// Whether the preserve check may remove a `MARKUP` match without losing a
+/// figure: it holds no number character, and no run of letters outside its
+/// quoted values is a unit word or a word of one (`<per week>`, `<a week>`,
+/// `<cr>`), but for a tag named `a` or `b`, HTML's link and bold.
+fn tag(found: &str) -> bool {
+    let inside = found.trim_start_matches(['<', '/']);
+    let name = inside
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "_.:-".contains(c)))
+        .next()
+        .unwrap_or_default();
+    let checked = if ["a", "b"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        &inside[name.len()..]
+    } else {
+        inside
+    };
+    !found.contains(char::is_numeric)
+        && !ATTRIBUTE_VALUE
+            .replace_all(checked, " ")
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(unit_part)
+}
+
+/// `text` with each run of adjacent tags (see `tag`) removed, or made a space
+/// where it parts 2 letters (`million<br>now`). A run that touches a number
+/// character stays as written, as its `<` or `>` may be a comparison (`tax
+/// >0`) and removing it would join what it parts (`$1</td><td>2,000`).
 fn unmarked(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for found in MARKUP.find_iter(text) {
-        out.push_str(&text[last..found.start()]);
+    let mut tags = MARKUP
+        .find_iter(text)
+        .filter(|found| tag(found.as_str()))
+        .peekable();
+    while let Some(first) = tags.next() {
+        let mut end = first.end();
+        while let Some(next) = tags.next_if(|next| next.start() == end) {
+            end = next.end();
+        }
+        out.push_str(&text[last..first.start()]);
         let before = out.chars().next_back();
-        let after = text[found.end()..].chars().next();
-        if before
+        let after = text[end..].chars().next();
+        if before.into_iter().chain(after).any(char::is_numeric) {
+            out.push_str(&text[first.start()..end]);
+        } else if before
             .zip(after)
-            .is_some_and(|(b, a)| b.is_alphanumeric() && a.is_alphanumeric())
+            .is_some_and(|(b, a)| b.is_alphabetic() && a.is_alphabetic())
         {
             out.push(' ');
         }
-        last = found.end();
+        last = end;
     }
     out.push_str(&text[last..]);
     out
@@ -2670,9 +2714,14 @@ fn edges(word: &str) -> (&str, &str, &str) {
 /// Whether `text` holds only `MARKS` and Markdown link targets (`](url)`), so
 /// a figure joins across it.
 fn marks_only(text: &str) -> bool {
+    // Past the last `)` no target can close, so each search is bounded.
+    let closes = text.rfind(')').unwrap_or(0);
     let mut rest = text;
     loop {
-        let target = rest.strip_prefix("](").and_then(|r| r.split_once(')'));
+        let target = rest
+            .strip_prefix("](")
+            .filter(|_| text.len() - rest.len() < closes)
+            .and_then(|r| r.split_once(')'));
         match target
             .map(|(_, after)| after)
             .or_else(|| rest.strip_prefix(MARKS))
@@ -2709,6 +2758,14 @@ fn listed(unit: &str) -> bool {
     UNIT_WORDS.contains(&unit.to_ascii_lowercase().as_str())
 }
 
+/// Whether `word` is a word of `UNIT_WORDS`, alone or in a 2-word unit, in
+/// any case.
+fn unit_part(word: &str) -> bool {
+    UNIT_WORDS
+        .iter()
+        .any(|unit| unit.split(' ').any(|p| p.eq_ignore_ascii_case(word)))
+}
+
 /// A word after a figure, read as a unit word: past each `MARKS` character
 /// and other ASCII punctuation but `%` at its start, its run of ASCII letters
 /// (or one `%`), and what follows that run. A hyphen inside the run joins its
@@ -2735,12 +2792,7 @@ fn read(word: &str) -> Option<(String, &str)> {
     if let Some(next) = after.strip_prefix('-') {
         let (more, tail) = next.split_at(letters(next));
         let joined = format!("{run}{more}");
-        let part = |word: &str| {
-            UNIT_WORDS
-                .iter()
-                .any(|unit| unit.split(' ').any(|p| p.eq_ignore_ascii_case(word)))
-        };
-        if !more.is_empty() && part(&joined) && !listed(&format!("{run} {more}")) {
+        if !more.is_empty() && unit_part(&joined) && !listed(&format!("{run} {more}")) {
             (run, after) = (joined, tail);
         }
     }
@@ -2794,7 +2846,7 @@ fn unit_at<'a>(words: &[&'a str]) -> Option<(String, usize, Option<&'a str>)> {
 /// is `$5`.
 fn figures(text: &str) -> Vec<String> {
     let text = ANY_DASH.replace_all(text, "-");
-    let text = unmarked(&SOFT_BREAK.replace_all(&text, "${1}${2}"));
+    let text = unmarked(&SOFT_BREAK.replace_all(&text, "${1}${2}${3}"));
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut found = Vec::new();
     let mut at = 0;

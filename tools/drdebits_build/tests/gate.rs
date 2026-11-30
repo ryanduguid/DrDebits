@@ -4478,15 +4478,28 @@ fn any_changed_dropped_or_added_figure_blocks_and_rewrapping_passes() {
 
 /// What a mutation may write into a figure: ASCII digits, letters and marks,
 /// the spaces and dashes the check maps, and characters it does not know.
-const MUTATIONS: [char; 38] = [
+const MUTATIONS: [char; 40] = [
     '0', '1', '7', '9', 'a', 'A', 'm', 'k', 'O', '$', '.', ',', ';', ':', '!', '?', '%', '/', '-',
     '+', '(', ')', '[', ']', '"', '\'', '*', '_', '~', ' ', '\n', '\u{a0}', '\u{200b}', '\u{2212}',
-    '\u{2013}', '\u{663}', '\u{e9}', '\u{2019}',
+    '\u{2013}', '\u{663}', '\u{e9}', '\u{2019}', '<', '>',
+];
+
+/// Words that open or close a tag, or look as if they do, set among the
+/// filler, so a figure can stand between `<word` and a later `>`.
+const ANGLED: [&str; 7] = [
+    "<income",
+    "<b",
+    "tax>",
+    ">",
+    "<span class=\"u\">",
+    "</span>",
+    "title='a>b'>",
 ];
 
 /// The property the preserve check rests on, over 20,000 seeded texts: a text
 /// passes against itself, and changing, deleting, inserting or transposing
-/// one character inside one of its figures never passes. A dash changed to
+/// one character inside one of its figures never passes, even when the
+/// figure stands between words that open and close a tag (`ANGLED`). A dash changed to
 /// another dash is no change, as the check reads every dash as `-`.
 #[test]
 fn changing_any_character_inside_a_figure_never_passes() {
@@ -4504,7 +4517,12 @@ fn changing_any_character_inside_a_figure_never_passes() {
             figure.push(char::from(b'0' + u8::try_from(seeded.below(10)).unwrap()));
             words.push(figure);
             for _ in 0..seeded.below(3) {
-                words.push(seeded.pick(&FILLER).chars().collect());
+                let filler = if seeded.below(2) == 0 {
+                    &FILLER[..]
+                } else {
+                    &ANGLED[..]
+                };
+                words.push(seeded.pick(filler).chars().collect());
             }
         }
         let text = |words: &[Vec<char>]| -> String {
@@ -4581,7 +4599,7 @@ const UNITS: [&str; 24] = [
 ];
 
 /// Marks a unit may be wrapped in, as an opening and a closing part.
-const WRAPS: [(&str, &str); 19] = [
+const WRAPS: [(&str, &str); 22] = [
     ("", ""),
     ("**", "**"),
     ("*", "*"),
@@ -4601,6 +4619,9 @@ const WRAPS: [(&str, &str); 19] = [
     ("[", "](https://x.test/2)"),
     ("\n> ", ""),
     ("\n> > ", ""),
+    ("<span title=\"a>b\">", "</span>"),
+    ("<td align=right>", "</td>"),
+    ("<my_tag>", "</my_tag>"),
 ];
 
 /// Breaks the check reads past, for insertion between 2 letters of a unit.
@@ -4728,6 +4749,13 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
     let bound = if cfg!(debug_assertions) { 120.0 } else { 2.0 };
     assert!(seconds < bound, "{seconds} s");
     println!("1 MB preserve check: {seconds:.3} s");
+    // Link-target openings with no `)` after a unit, each searched once.
+    let text = format!("$5 million{}", "](".repeat(500_000));
+    let started = std::time::Instant::now();
+    assert_eq!(preserved(&text, &text).blocks, Vec::<String>::new());
+    let seconds = started.elapsed().as_secs_f64();
+    assert!(seconds < bound, "{seconds} s");
+    println!("1 MB of link-target openings: {seconds:.3} s");
 }
 
 /// Each original and rewrite from the reviews of the preserve check and its
@@ -6399,6 +6427,1125 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "@@| Account | Amount | Side |\n|---|---|---|\n| Cash | 500 | CR |\n| Loan | 700 | DR |",
         0,
     ), // C10
+    // Round 6 review (r6.txt).
+    (
+        "The cap is <span class=\"amt\">$5</span> million.",
+        "The cap is <span class=\"amt\">$5</span> billion.",
+        1,
+    ), // T04
+    (
+        "The cap is $5 <b><i>million</i></b>.",
+        "The cap is $5 <b><i>billion</i></b>.",
+        1,
+    ), // T05
+    (
+        "The cap is $5 ***million***.",
+        "The cap is $5 ***billion***.",
+        1,
+    ), // T06
+    (
+        "The cap is $5 **_million_**.",
+        "The cap is $5 **_billion_**.",
+        1,
+    ), // T07
+    (
+        "The cap is $5 [**million**](https://x.test/a).",
+        "The cap is $5 [**billion**](https://x.test/a).",
+        1,
+    ), // T09
+    (
+        "The rate is 5 <em>per cent</em>.",
+        "The rate is 5 <em>basis points</em>.",
+        1,
+    ), // T11
+    (
+        "The rate is 5 *per* *cent*.",
+        "The rate is 5 *basis* *points*.",
+        1,
+    ), // T13
+    (
+        "It costs **$5 million** per year.",
+        "It costs **$5 million** per month.",
+        1,
+    ), // T15
+    (
+        "The cap is $5 <span>million</span>.",
+        "The cap is $5 <span>billion</span>.",
+        1,
+    ), // T18
+    (
+        "The cap is $5 </b>million.",
+        "The cap is $5 </b>billion.",
+        1,
+    ), // T20
+    (
+        "The cap is <b>$5 </b>million.",
+        "The cap is <b>$5 </b>billion.",
+        1,
+    ), // T21
+    (
+        "The cap is $5 ~~million~~ billion.",
+        "The cap is $5 ~~billion~~ million.",
+        1,
+    ), // T22
+    (
+        "The cap is $5 <sup>a</sup> million.",
+        "The cap is $5 <sup>a</sup> billion.",
+        0,
+    ), // T23
+    (
+        "The cap is $5[^1] million.",
+        "The cap is $5[^1] billion.",
+        1,
+    ), // T24
+    (
+        "The cap is $5 [^1] million.",
+        "The cap is $5 [^1] billion.",
+        1,
+    ), // T25
+    (
+        "The cap is $5 \\\\* million.",
+        "The cap is $5 \\\\* billion.",
+        0,
+    ), // T26
+    (
+        "The cap is $5 ** million **.",
+        "The cap is $5 ** billion **.",
+        0,
+    ), // T27
+    (
+        "The cap is `$5` `million`.",
+        "The cap is `$5` `billion`.",
+        1,
+    ), // T28
+    (
+        "The cap is $5 <code>million</code>.",
+        "The cap is $5 <code>billion</code>.",
+        1,
+    ), // T29
+    (
+        "The cap is $5 mil&shy;lion.",
+        "The cap is $5 bil&shy;lion.",
+        1,
+    ), // E04
+    ("The rate is 5&#37; now.", "The rate is 5&#8240; now.", 1), // E05
+    (
+        "The cap is $5&#160;million.",
+        "The cap is $5&#160;billion.",
+        1,
+    ), // E08
+    (
+        "The cap is $5 &#8203;million.",
+        "The cap is $5 &#8203;billion.",
+        1,
+    ), // E09
+    ("The cap is $5 mil-\nlion.", "The cap is $5 bil-\nlion.", 1), // H01
+    ("The rate is 5 per\ncent.", "The rate is 5 per\nmonth.", 1), // H06
+    (
+        "@@- The cap is $5\n  million.",
+        "@@- The cap is $5\n  billion.",
+        1,
+    ), // H08
+    (
+        "The cap is $5\\\\\nmillion.",
+        "The cap is $5\\\\\nbillion.",
+        1,
+    ), // H10
+    ("The cap is $5  \nmillion.", "The cap is $5  \nbillion.", 1), // H11
+    (
+        "The cap is $5<br>\nmillion.",
+        "The cap is $5<br>\nbillion.",
+        1,
+    ), // H12
+    ("The rate is 5 per -cent.", "The rate is 5 per -month.", 1), // H16
+    (
+        "The cap is $5 \u{202e}million\u{202c}.",
+        "The cap is $5 \u{202e}billion\u{202c}.",
+        1,
+    ), // Z01
+    (
+        "The cap is $5 mill\u{200d}ion.",
+        "The cap is $5 bill\u{200d}ion.",
+        1,
+    ), // Z02
+    (
+        "The cap is $5 \u{2066}million\u{2069}.",
+        "The cap is $5 \u{2066}billion\u{2069}.",
+        1,
+    ), // Z03
+    (
+        "The cap is $5 millio\u{578}.",
+        "The cap is $5 billio\u{578}.",
+        1,
+    ), // Z04
+    (
+        "The cap is $5 \u{ff4d}illion.",
+        "The cap is $5 \u{ff42}illion.",
+        1,
+    ), // Z05
+    (
+        "The cap is $5 mi\u{200c}llion.",
+        "The cap is $5 bi\u{200c}llion.",
+        1,
+    ), // Z06
+    (
+        "The cap is $5 mi\u{ad}llion.",
+        "The cap is $5 bi\u{ad}llion.",
+        1,
+    ), // Z07
+    (
+        "The cap is $5\u{2009}million.",
+        "The cap is $5\u{2009}billion.",
+        1,
+    ), // Z09
+    (
+        "The cap is $5\u{200a}million.",
+        "The cap is $5\u{200a}billion.",
+        1,
+    ), // Z10
+    (
+        "The cap is $5\u{feff}million.",
+        "The cap is $5\u{feff}billion.",
+        1,
+    ), // Z11
+    (
+        "The cap is $5 \u{feff}million.",
+        "The cap is $5 \u{feff}billion.",
+        1,
+    ), // Z12
+    (
+        "The cap is $5 m\u{131}llion.",
+        "The cap is $5 b\u{131}llion.",
+        1,
+    ), // Z13
+    (
+        "The cap is $5 mi\u{142}lion.",
+        "The cap is $5 bi\u{142}lion.",
+        1,
+    ), // Z14
+    (
+        "The cap is $5 (\u{200b}million).",
+        "The cap is $5 (\u{200b}billion).",
+        1,
+    ), // Z15
+    (
+        "The cap is $5 <b\u{200b}>million</b>.",
+        "The cap is $5 <b\u{200b}>billion</b>.",
+        1,
+    ), // Z16
+    (
+        "The balance is $500 C\u{200b}R.",
+        "The balance is $500 D\u{200b}R.",
+        1,
+    ), // Z17
+    (
+        "The balance is $500 \u{421}R.",
+        "The balance is $500 DR.",
+        1,
+    ), // Z18
+    (
+        "The cap is $5 mi\u{b7}llion.",
+        "The cap is $5 bi\u{b7}llion.",
+        1,
+    ), // Z19
+    (
+        "The rate is 5 pe\u{200b}r cent.",
+        "The rate is 5 pe\u{200b}r month.",
+        3,
+    ), // Z20
+    (
+        "The rate is 5 per cen\u{200b}t.",
+        "The rate is 5 per mon\u{200b}th.",
+        1,
+    ), // Z21
+    (
+        "The cap is $5 mi\u{20ac}llion.",
+        "The cap is $5 bi\u{20ac}llion.",
+        0,
+    ), // Z23
+    ("The cap is $5 mi'llion.", "The cap is $5 bi'llion.", 0),   // Z24
+    ("A loss of ($1.5 million).", "A loss of $1.5 million.", 1), // N01
+    (
+        "A loss of (**$1.5 million**).",
+        "A loss of **$1.5 million**.",
+        1,
+    ), // N02
+    (
+        "A loss of **($1.5 million)**.",
+        "A loss of **$1.5 million**.",
+        1,
+    ), // N03
+    (
+        "A loss of ($1.5 [million](https://x.test/a)).",
+        "A loss of $1.5 [million](https://x.test/a).",
+        1,
+    ), // N04
+    (
+        "A loss of ($1.5 million a year).",
+        "A loss of $1.5 million a year.",
+        1,
+    ), // N05
+    ("A loss of (5 per cent).", "A loss of 5 per cent.", 1),     // N06
+    ("A loss of ($500 CR).", "A loss of $500 CR.", 1),           // N07
+    ("A loss of -$1.5 million.", "A loss of $1.5 million.", 1),  // N09
+    (
+        "A loss of \u{2212}$1.5 million.",
+        "A loss of $1.5 million.",
+        1,
+    ), // N10
+    ("A loss of $(1.5) million.", "A loss of $1.5 million.", 1), // N11
+    ("| Net | ($1.5 million) |", "| Net | $1.5 million |", 1),   // N12
+    ("|Net|($1.5 million)|", "|Net|$1.5 million|", 1),           // N13
+    (
+        "A loss of ($1.5 million), then ($2 million).",
+        "A loss of $1.5 million, then ($2 million).",
+        1,
+    ), // N14
+    (
+        "A loss of ($1.5 <b>million</b>).",
+        "A loss of $1.5 <b>million</b>.",
+        1,
+    ), // N16
+    (
+        "A loss of <b>($1.5 million)</b>.",
+        "A loss of <b>$1.5 million</b>.",
+        1,
+    ), // N17
+    ("A loss of ($1.5\nmillion).", "A loss of $1.5\nmillion.", 1), // N18
+    (
+        "A loss of (1.5 million dollars).",
+        "A loss of 1.5 million dollars.",
+        1,
+    ), // N19
+    (
+        "A loss of \"($1.5 million)\".",
+        "A loss of \"$1.5 million\".",
+        1,
+    ), // N20
+    (
+        "A loss of ($1.5 million) (net).",
+        "A loss of $1.5 million (net).",
+        1,
+    ), // N21
+    ("A loss of ($5) million.", "A loss of $5 million.", 1),     // N22
+    ("A loss of (5)%.", "A loss of 5%.", 1),                     // N23
+    ("A loss of (5) %.", "A loss of 5 %.", 1),                   // N24
+    (
+        "A loss of ($1.5 million net).",
+        "A loss of $1.5 million net.",
+        0,
+    ), // N25
+    ("A loss of ($1.5 million.)", "A loss of $1.5 million.", 1), // N26
+    ("A loss of ($1.5 million)!", "A loss of $1.5 million!", 1), // N27
+    (
+        "The result (a loss of $1.5 million) was (2 per cent).",
+        "The result (a loss of $1.5 million) was 2 per cent.",
+        1,
+    ), // N28
+    ("Between 5 and 10 million.", "Between 5 and 10 billion.", 1), // R01
+    (
+        "From $5\u{2013}$10 million.",
+        "From $5\u{2013}$10 billion.",
+        1,
+    ), // R02
+    (
+        "From 5\u{2013}10 per cent.",
+        "From 5\u{2013}10 percentage points.",
+        1,
+    ), // R04
+    (
+        "From $5 million\u{2013}$10 million.",
+        "From $5 billion\u{2013}$10 million.",
+        1,
+    ), // R05
+    (
+        "From $5 million \u{2013} $10 million.",
+        "From $5 million \u{2013} $10 billion.",
+        1,
+    ), // R06
+    ("From 5%-10%.", "From 5%-10 %.", 1),                        // R07
+    ("Within 7-14 days.", "Within 7-14 months.", 1),             // R08
+    ("Within 7 - 14 days.", "Within 7 - 14 weeks.", 1),          // R09
+    (
+        "From 30 June\u{2013}1 July.",
+        "From 30 July\u{2013}1 July.",
+        1,
+    ), // R10
+    ("The rate is 5 %.", "The rate is 5 pp.", 1),                // P01
+    ("The rate is 5 (%).", "The rate is 5 (pp).", 1),            // P02
+    ("The rate is 5 per cent.", "The rate is 5 per mille.", 1),  // P03
+    ("The rate is 5 per cent.", "The rate is 5 per annum.", 1),  // P04
+    (
+        "The rate is 5 percent.",
+        "The rate is 5 percentage points.",
+        1,
+    ), // P05
+    ("The rate is 5 pct.", "The rate is 5 ppt.", 1),             // P06
+    ("The rate is 5 Per Cent.", "The rate is 5 Per Month.", 1),  // P07
+    (
+        "The rate is 5 per cent per annum.",
+        "The rate is 5 per cent per month.",
+        1,
+    ), // P08
+    ("The rate is 5% per annum.", "The rate is 5% per month.", 1), // P09
+    ("The rate is 5% a year.", "The rate is 5% a month.", 1),    // P10
+    (
+        "The rate is 5 per cent, per annum.",
+        "The rate is 5 per cent, per month.",
+        0,
+    ), // P11
+    (
+        "The rate is 5 per cent (per annum).",
+        "The rate is 5 per cent (per month).",
+        1,
+    ), // P12
+    ("The rate is 5 %-points.", "The rate is 5 %-age.", 0),      // P13
+    ("The rate is 5 points.", "The rate is 5 per cent.", 1),     // P14
+    ("The rate is 5 bps.", "The rate is 5 bp.", 1),              // P15
+    ("The rate is 5 per cent.", "The rate is 5 per cents.", 1),  // P16
+    ("The cap is $50 k.", "The cap is $50 m.", 1),               // K01
+    ("The cap is $50k.", "The cap is $50m.", 1),                 // K02
+    ("The cap is $50 K.", "The cap is $50 M.", 1),               // K03
+    ("The cap is $5 bn.", "The cap is $5 mn.", 1),               // K04
+    ("The cap is $5 b.", "The cap is $5 m.", 1),                 // K05
+    ("The cap is $5 mil.", "The cap is $5 bil.", 1),             // K06
+    ("The cap is $5 mm.", "The cap is $5 m.", 1),                // K07
+    (
+        "The cap is 5 hundred thousand.",
+        "The cap is 5 hundred million.",
+        1,
+    ), // K10
+    (
+        "The cap is $5 million dollars.",
+        "The cap is $5 million cents.",
+        1,
+    ), // K11
+    ("The cap is A$5 m.", "The cap is A$5 k.", 1),               // K12
+    (
+        "The cap is $5 thousand million.",
+        "The cap is $5 thousand.",
+        1,
+    ), // K13
+    ("The cap is $5 lakh.", "The cap is $5 crore.", 0),          // K14
+    ("The cap is $5 MM.", "The cap is $5 mm.", 1),               // K15
+    ("Pay 1,000 AUD.", "Pay 1,000 USD.", 0),                     // C01
+    ("Pay AUD 1,000.", "Pay USD 1,000.", 0),                     // C02
+    ("Pay AUD1,000.", "Pay USD1,000.", 1),                       // C03
+    ("Pay 1,000AUD.", "Pay 1,000USD.", 1),                       // C04
+    ("Pay 5 dollars.", "Pay 5 cents.", 1),                       // C05
+    ("Pay 5 Dollars.", "Pay 5 Cents.", 1),                       // C06
+    ("Pay 5 euros.", "Pay 5 pounds.", 0),                        // C07
+    (
+        "@@| Account | Amount |\n|---|---|\n| Cash | 500 DR |\n| Sales | 500 CR |",
+        "@@| Account | Amount |\n|---|---|\n| Cash | 500 CR |\n| Sales | 500 DR |",
+        0,
+    ), // C08
+    (
+        "@@| Account | Amount |\n|---|---|\n| Cash | 500 DR |\n| Loan | 700 CR |",
+        "@@| Account | Amount |\n|---|---|\n| Cash | 500 CR |\n| Loan | 700 DR |",
+        1,
+    ), // C09
+    (
+        "@@|Cash|500|DR|\n|Loan|700|CR|",
+        "@@|Cash|500|CR|\n|Loan|700|DR|",
+        1,
+    ), // C11
+    ("The balance is $500 (CR).", "The balance is $500 (DR).", 1), // C13
+    (
+        "The balance is $500 **CR**.",
+        "The balance is $500 **DR**.",
+        1,
+    ), // C14
+    ("The balance is $500 cr.", "The balance is $500 dr.", 1),   // C16
+    (
+        "The balance is $500 credit.",
+        "The balance is $500 debit.",
+        0,
+    ), // C17
+    (
+        "@@| Account | Debit | Credit |\n|---|---|---|\n| Cash | 500 | |\n| Loan | | 700 |",
+        "@@| Account | Debit | Credit |\n|---|---|---|\n| Cash | | 500 |\n| Loan | 700 | |",
+        0,
+    ), // C18
+    (
+        "The balance is $500 CR/DR.",
+        "The balance is $500 DR/CR.",
+        1,
+    ), // C19
+    ("The balance is $500\tCR.", "The balance is $500\tDR.", 1), // C20
+    (
+        "The balance is 500.00 CR and 20.00 DR.",
+        "The balance is 500.00 DR and 20.00 CR.",
+        1,
+    ), // C21
+    ("The balance is $500 C.R.", "The balance is $500 D.R.", 0), // C22
+    ("Lodge by 31 Oct. 2026.", "Lodge by 31 Nov. 2026.", 1),     // D01
+    ("Lodge by 31 October, 2026.", "Lodge by 31 March, 2026.", 1), // D02
+    (
+        "Lodge by the 31st of October.",
+        "Lodge by the 31st of March.",
+        0,
+    ), // D03
+    ("Lodge within 28 days.", "Lodge within 28 business days.", 1), // D04
+    ("Lodge within 28 day(s).", "Lodge within 28 month(s).", 1), // D05
+    ("Hold it for 12 months.", "Hold it for 12 mths.", 1),       // D06
+    ("Hold it for 12 mths.", "Hold it for 12 yrs.", 0),          // D07
+    ("Paid $300 per week.", "Paid $300 per fortnight.", 1),      // D08
+    ("Paid $300 a week.", "Paid $300 a fortnight.", 1),          // D09
+    ("Paid $300 each week.", "Paid $300 each month.", 0),        // D10
+    ("Paid $300 weekly.", "Paid $300 monthly.", 0),              // D11
+    ("Paid $300 p.w.", "Paid $300 p.m.", 0),                     // D12
+    ("Paid $300 /week.", "Paid $300 /month.", 1),                // D13
+    ("Paid $300 / week.", "Paid $300 / month.", 0),              // D14
+    (
+        "Paid $300 per calendar month.",
+        "Paid $300 per calendar year.",
+        0,
+    ), // D15
+    ("Paid $300 an hour.", "Paid $300 a day.", 1),               // D16
+    ("Paid $300 per  hour.", "Paid $300 per  day.", 1),          // D17
+    ("Due in 2 quarters.", "Due in 2 years.", 1),                // D18
+    (
+        "Paid $300 per week per person.",
+        "Paid $300 per month per person.",
+        1,
+    ), // D19
+    ("Lodge by 31 October 2026.", "Lodge by 31 October 2025.", 1), // D20
+    ("Paid $300 per\u{a0}week.", "Paid $300 per\u{a0}month.", 1), // D21
+    ("Paid $300 Per Week.", "Paid $300 Per Month.", 1),          // D22
+    ("Paid $300 PER WEEK.", "Paid $300 PER MONTH.", 1),          // D23
+    ("Paid $300 a\nweek.", "Paid $300 a\nmonth.", 1),            // D24
+    ("The cap is $5 million.", "The cap is **$5 million**.", 0), // O01
+    ("The cap is $5 million.", "The cap, $5 million, applies.", 0), // O02
+    ("The cap is $5 million.", "The cap ($5 million) applies.", 1), // O03
+    ("The cap is $5 million.", "> The cap is $5 million.", 0),   // O04
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million; it is indexed.",
+        0,
+    ), // O05
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million: indexed.",
+        0,
+    ), // O06
+    ("The cap is $5 million.", "\"The cap is $5 million\".", 0), // O07
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million\u{2014}indexed.",
+        0,
+    ), // O08
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million (indexed).",
+        0,
+    ), // O09
+    (
+        "The cap is $5 million and is indexed.",
+        "The cap is $5 million. It is indexed.",
+        0,
+    ), // O10
+    (
+        "The rate is 5 per cent a year.",
+        "The rate is 5 per cent, each year.",
+        1,
+    ), // O11
+    ("In 2026 Dr Smith retired.", "In 2026, Dr Smith retired.", 1), // O12
+    (
+        "From 1 July 2026 you may claim it.",
+        "From 1 July 2026, you may claim it.",
+        0,
+    ), // O13
+    (
+        "Pay $500 a day late and you lose the offset.",
+        "If you pay $500 a day late, you lose the offset.",
+        0,
+    ), // O14
+    (
+        "The cap is $5 million per year.",
+        "The cap is $5 million each year.",
+        1,
+    ), // O15
+    (
+        "The rate was 5 per cent.",
+        "At 5 per cent, the rate was low.",
+        0,
+    ), // O16
+    (
+        "You have 28 days to object.",
+        "You must object within 28 days.",
+        0,
+    ), // O17
+    ("The 2025 March quarter.", "The March quarter of 2025.", 1), // O18
+    (
+        "@@| Cap | $5 million |\n|---|---|",
+        "The cap is $5 million.",
+        0,
+    ), // O19
+    (
+        "The cap is $5 million.",
+        "@@| Cap | $5 million |\n|---|---|",
+        0,
+    ), // O20
+    ("The cap is $5 million.", "@@|Cap|$5 million|\n|---|---|", 1), // O21
+    ("You paid $300 a week ago.", "A week ago you paid $300.", 1), // O22
+    (
+        "Section 5 a person may rely on.",
+        "A person may rely on section 5.",
+        1,
+    ), // O23
+    ("There are 3 points to note.", "Note 3 points.", 0),        // O24
+    (
+        "Pay $5 million; lodge by 31 October.",
+        "Lodge by 31 October and pay $5 million.",
+        0,
+    ), // O25
+    (
+        "The cap is $5 million, or 5 per cent.",
+        "The cap is 5 per cent, or $5 million.",
+        0,
+    ), // O26
+    ("The cap is $5 million.", "The cap is $5 million.[^1]", 1), // O27
+    ("The cap is $5 million.", "The cap is $5 million\u{2026}", 1), // O28
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million \u{2192} indexed.",
+        1,
+    ), // O29
+    (
+        "Rates: 19%, 30% and 45%.",
+        "Rates: 19% \u{2192} 30% \u{2192} 45%.",
+        1,
+    ), // O30
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million \u{2013} indexed.",
+        0,
+    ), // O31
+    (
+        "The cap is $5 million.",
+        "The cap is $5 million \u{2022} indexed.",
+        1,
+    ), // O32
+    ("Buy 5 at $2 each.", "Buy 5 \u{d7} $2.", 1),                // O33
+    ("The 2025-26 year.", "The 2025\u{2011}26 year.", 0),        // O34
+    (
+        "It was $5 million in 2025.",
+        "In 2025 it was $5 million.",
+        0,
+    ), // O35
+    (
+        "It was $500 in 2025 and may rise.",
+        "In 2025 it was $500, and it may rise.",
+        0,
+    ), // O36
+    (
+        "In 2025 may a taxpayer claim $500?",
+        "May a taxpayer claim $500 in 2025?",
+        1,
+    ), // O37
+    (
+        "Over 5 years a member may claim it.",
+        "A member may claim it over 5 years.",
+        0,
+    ), // O38
+    (
+        "You receive $50 a fortnight later.",
+        "A fortnight later you receive $50.",
+        1,
+    ), // O39
+    (
+        "Deduct $300 per the ruling.",
+        "Per the ruling, deduct $300.",
+        0,
+    ), // O40
+    // Round 6 review (r6b.txt).
+    (
+        "The cap is $5 \\\text{million}.",
+        "The cap is $5 \\\text{billion}.",
+        0,
+    ), // L01
+    (
+        "The cap is 5 \\\text{ million}.",
+        "The cap is 5 \\\text{ billion}.",
+        0,
+    ), // L02
+    (
+        "The cap is \\\\$5\\\text{ million}.",
+        "The cap is \\\\$5\\\text{ billion}.",
+        0,
+    ), // L03
+    ("The rate is 5 \\\\%.", "The rate is 5 \\\\permil.", 1), // L04
+    ("The rate is 5\\\\%.", "The rate is 50\\\\%.", 1),       // L05
+    ("The cap is $5 (million).", "The cap is $5 (billion).", 1), // L06
+    ("The cap is $5 {million}.", "The cap is $5 {billion}.", 1), // L07
+    ("The cap is $5 million^1.", "The cap is $5 billion^1.", 1), // L09
+    (
+        "The cap is $5 mill<wbr>ion.",
+        "The cap is $5 bill<wbr>ion.",
+        1,
+    ), // L11
+    ("<td>500</td> <td>CR</td>", "<td>500</td> <td>DR</td>", 1), // L12
+    ("<td>500</td><td>CR</td>", "<td>500</td><td>DR</td>", 1), // L13
+    ("The rate is 5 \u{ff05}.", "The rate is 5 \u{2030}.", 1), // L16
+    ("The rate is 5\u{2030}.", "The rate is 5%.", 1),         // L17
+    (
+        "The rate is 5&nbsp;per&nbsp;cent.",
+        "The rate is 5&nbsp;per&nbsp;month.",
+        1,
+    ), // L20
+    ("Paid $300 per *week*.", "Paid $300 per *month*.", 1),   // L21
+    (
+        "Paid $300 per <b>week</b>.",
+        "Paid $300 per <b>month</b>.",
+        1,
+    ), // L22
+    (
+        "Paid $300 <i>per week</i>.",
+        "Paid $300 <i>per month</i>.",
+        1,
+    ), // L23
+    (
+        "Lodge by 31 <time datetime=\"2026-10-31\">October</time>.",
+        "Lodge by 31 <time datetime=\"2026-10-31\">March</time>.",
+        1,
+    ), // L27
+    (
+        "The cap is $5 <mark>million</mark>.",
+        "The cap is $5 <mark>billion</mark>.",
+        1,
+    ), // L28
+    (
+        "The cap is $5 <ins>billion</ins><del>million</del>.",
+        "The cap is $5 <ins>million</ins><del>billion</del>.",
+        1,
+    ), // L29
+    (
+        "The cap is $5 <del>million</del> billion.",
+        "The cap is $5 <del>billion</del> million.",
+        1,
+    ), // L30
+    (
+        "The cap is $5 [million][cap].",
+        "The cap is $5 [billion][cap].",
+        1,
+    ), // L31
+    (
+        "The cap is $5 ![million](m.png).",
+        "The cap is $5 ![billion](m.png).",
+        1,
+    ), // L32
+    (
+        "The cap is $5 [million](<https://x.test/a b>).",
+        "The cap is $5 [billion](<https://x.test/a b>).",
+        1,
+    ), // L33
+    ("The cap is $5 <million.", "The cap is $5 <billion.", 1), // L35
+    ("The cap is $5 >million.", "The cap is $5 >billion.", 1), // L36
+    (
+        "The cap is $5 <b >million</b>.",
+        "The cap is $5 <b >billion</b>.",
+        1,
+    ), // L37
+    (
+        "The cap is $5 < b>million</b>.",
+        "The cap is $5 < b>billion</b>.",
+        0,
+    ), // L38
+    // Round 6 review (r6c.txt).
+    (
+        "The cap is 5 \\text{ million}.",
+        "The cap is 5 \\text{ billion}.",
+        0,
+    ), // X02
+    (
+        "The cap is \\$5\\text{ million}.",
+        "The cap is \\$5\\text{ billion}.",
+        1,
+    ), // X03
+    (
+        "The cap is $5\\,\\text{million}.",
+        "The cap is $5\\,\\text{billion}.",
+        1,
+    ), // X04
+    (
+        "The term is 5 \\mathrm{years}.",
+        "The term is 5 \\mathrm{months}.",
+        1,
+    ), // X06
+    // Round 6 review (r6d.txt).
+    (
+        "The cap is \\$5\\text{ million}.",
+        "The cap is \\$6\\text{ million}.",
+        1,
+    ), // Y01
+    (
+        "The cap is $5 <span class=\"hl\">million</span>.",
+        "The cap is $6 <span class=\"hl\">million</span>.",
+        1,
+    ), // Y02
+    (
+        "The cap is $5\\,\\text{million}.",
+        "The cap is $6\\,\\text{million}.",
+        1,
+    ), // Y03
+    ("The cap is $5{ million}.", "The cap is $5{ billion}.", 1), // Y04
+    ("The cap is $5( million).", "The cap is $5( billion).", 1), // Y05
+    ("The cap is ($5 million).", "The cap is ($6 million).", 1), // Y06
+    // Round 7 review (r7.txt).
+    (
+        "Small business: turnover <AUD 10 million and net assets >AUD 6 million.",
+        "Small business: turnover <AUD 50 million and net assets >AUD 6 million.",
+        1,
+    ), // A01
+    (
+        "The offset applies where income <threshold of $18,200 and tax >0.",
+        "The offset applies where income <threshold of $45,000 and tax >0.",
+        1,
+    ), // A02
+    (
+        "Rate <cap for 2025; the levy is $5,000 where income >$100,000.",
+        "Rate <cap for 2025; the levy is $50,000 where income >$100,000.",
+        1,
+    ), // A03
+    (
+        "Pay <amount: $5,000 by 30 June 2026> to the trust.",
+        "Pay <amount: $9,000 by 30 June 2027> to the trust.",
+        1,
+    ), // A04
+    (
+        "If income <cap then 5% -> else 10%.",
+        "If income <cap then 7% -> else 10%.",
+        1,
+    ), // A05
+    (
+        "@@Income <threshold: no tax.\n\nThe cap is $5 million.\n\nIncome >threshold: tax.",
+        "@@Income <threshold: no tax.\n\nThe cap is $6 billion.\n\nIncome >threshold: tax.",
+        1,
+    ), // A06
+    (
+        "The offset applies where income <threshold of $18,200 and tax >0.",
+        "The offset applies where income <threshold and tax >0.",
+        1,
+    ), // A07
+    (
+        "The offset applies where income <threshold and tax >0.",
+        "The offset applies where income <threshold of $99,000 and tax >0.",
+        1,
+    ), // A08
+    (
+        "Where x <y by 5% and y> z, pay $100.",
+        "Where x <y by 50% and y> z, pay $100.",
+        1,
+    ), // A09
+    (
+        "The <span title=\"$5 million\">cap</span> applies.",
+        "The <span title=\"$6 million\">cap</span> applies.",
+        1,
+    ), // A10
+    ("<td>$1,200</td><td>$500</td>", "$1,200 and $500", 1), // A11
+    (
+        "The cap was <del>$5 million</del> $6 million.",
+        "The cap was $5 million $6 million.",
+        0,
+    ), // A12
+    (
+        "The cap is $5 <span title=\"a>b\">million</span>.",
+        "The cap is $5 <span title=\"a>b\">billion</span>.",
+        1,
+    ), // A13
+    (
+        "The cap is $5 <my_tag>million</my_tag>.",
+        "The cap is $5 <my_tag>billion</my_tag>.",
+        1,
+    ), // A14
+    (
+        "The cap is $5 <b>mi</b>llion.",
+        "The cap is $5 <b>bi</b>llion.",
+        0,
+    ), // A15
+    (
+        "@@Tax applies where income is\n>$18,200.",
+        "@@Tax applies where income is\n$18,200.",
+        0,
+    ), // A16
+    (
+        "The cap is $5 <!--note-->million.",
+        "The cap is $5 <!--note-->billion.",
+        0,
+    ), // A17
+    (
+        "The cap is $5 <!-- x --> million.",
+        "The cap is $5 <!-- x --> billion.",
+        0,
+    ), // A18
+    (
+        "The cap is $5 &nbsp; million.",
+        "The cap is $5 &nbsp; billion.",
+        0,
+    ), // A19
+    ("The cap is $5 mil\u{ad}lion.", "The cap is $5 million.", 0), // A20
+    ("The cap is $5\u{ad}000.", "The cap is $5\u{ad}000.", 3), // A22
+    (
+        "The cap is $5 \u{ad}million.",
+        "The cap is $5 \u{ad}billion.",
+        1,
+    ), // A23
+    (
+        "The cap is $5 mil\u{ad}\u{456}on.",
+        "The cap is $5 bil\u{ad}\u{456}on.",
+        1,
+    ), // A24
+    (
+        "@@The cap is high\u{2014}\n$5 million.",
+        "@@The cap is high \u{2014} $5 million.",
+        0,
+    ), // A25
+    (
+        "It costs $5 [million](https://x.test/a \"t\") per year.",
+        "It costs $5 [million](https://x.test/a \"t\") per month.",
+        0,
+    ), // A26
+    (
+        "It costs $5 [million](https://x.test/a_(b)) per year.",
+        "It costs $5 [million](https://x.test/a_(b)) per month.",
+        1,
+    ), // A27
+    ("The cap is $5<br>million.", "The cap is $5<br>billion.", 1), // A28
+    (
+        "The cap is $5 <span class=\"a\" >million</span >.",
+        "The cap is $5 <span class=\"a\" >billion</span >.",
+        1,
+    ), // A29
+    (
+        "@@> The cap is $5 <span\n> class=\"u\">million</span>.",
+        "@@> The cap is $5 <span\n> class=\"u\">billion</span>.",
+        1,
+    ), // A30
+    (
+        "The cap is $5 <or more> million.",
+        "The cap is $5 <or more> billion.",
+        1,
+    ), // A31
+    (
+        "The cap is $5 mil\u{200c}lion.",
+        "The cap is $5 bil\u{200c}lion.",
+        1,
+    ), // A32
+    (
+        "The rate is 5 <sup>%</sup>.",
+        "The rate is 5 <sup>pp</sup>.",
+        1,
+    ), // A33
+    (
+        "@@  > The cap is $5\n  > million.",
+        "@@  > The cap is $5\n  > billion.",
+        1,
+    ), // A34
+    (
+        "@@- The cap is $5\n  > million.",
+        "@@- The cap is $5\n  > billion.",
+        1,
+    ), // A35
+    (
+        "The cap is $5 <x and $7 million> today.",
+        "The cap is $5 <x and $7 billion> today.",
+        1,
+    ), // A36
+    (
+        "The cap is $5 mil-\n  lion.",
+        "The cap is $5 bil-\n  lion.",
+        1,
+    ), // A37
+    (
+        "The price is <RRP of $500 and >cost of $300.",
+        "The price is <RRP of $900 and >cost of $300.",
+        1,
+    ), // A38
+    (
+        "Lodge <Form A by 31 October 2026>.",
+        "Lodge <Form A by 31 March 2027>.",
+        1,
+    ), // A39
+    // Round 8, the author (w10.txt).
+    (
+        "Tax applies where income <b and $18,200 >0.",
+        "Tax applies where income <b and $45,000 >0.",
+        1,
+    ), // W01
+    (
+        "Where x <b and y >5 the rule applies.",
+        "Where x <b and y >6 the rule applies.",
+        1,
+    ), // W02
+    (
+        "The offset applies where income <threshold and tax >0.",
+        "The offset applies where income threshold and tax 0.",
+        1,
+    ), // W03
+    ("Paid $300 <a week> now.", "Paid $300 <a month> now.", 1), // W04
+    (
+        "The cap is $5 <million> now.",
+        "The cap is $5 <billion> now.",
+        1,
+    ), // W05
+    ("Paid $300 <per week>.", "Paid $300 <per month>.", 1),     // W06
+    (
+        "The cap is $5 <span title='a>b'>million</span>.",
+        "The cap is $5 <span title='a>b'>billion</span>.",
+        1,
+    ), // W08
+    (
+        "The cap is $5 <span title=\"a>million and tax >0.",
+        "The cap is $5 <span title=\"a>million and tax >1.",
+        1,
+    ), // W09
+    (
+        "Income <span title=\"x>$5 million\" y> applies.",
+        "Income <span title=\"x>$6 million\" y> applies.",
+        1,
+    ), // W10
+    (
+        "@@Income is <\n$18,200 or more>.",
+        "@@Income is <\n$45,000 or more>.",
+        1,
+    ), // W11
+    ("Where a <b <c and 5% >d.", "Where a <b <c and 6% >d.", 1), // W12
+    (
+        "The cap is $5 <td width=50>million</td>.",
+        "The cap is $5 <td width=50>billion</td>.",
+        1,
+    ), // W13
+    (
+        "Paid $300 <i class=week>now</i>.",
+        "Paid $300 <i class=month>now</i>.",
+        0,
+    ), // W14
+    (
+        "Income &lt;threshold of $18,200 and tax &gt;0.",
+        "Income &lt;threshold of $45,000 and tax &gt;0.",
+        1,
+    ), // W15
+    (
+        "The cap is $5 <span title=\"&gt;\">million</span>.",
+        "The cap is $5 <span title=\"&gt;\">billion</span>.",
+        1,
+    ), // W16
+    (
+        "It costs $5 <a title=\"x>y\">million</a> a year.",
+        "It costs $5 <a title=\"x>y\">million</a> a month.",
+        1,
+    ), // W17
+    (
+        "The cap is $5 <br /> million.",
+        "The cap is $5 <br /> billion.",
+        1,
+    ), // W18
+    ("<td>$1</td><td>2,000</td>", "<td>$12,000</td>", 1),       // W19
+    ("<td>-</td><td>5</td>", "<td>-5</td>", 1),                 // W20
+    (
+        "The cap is $5 <h2>million</h2>.",
+        "The cap is $5 <h2>billion</h2>.",
+        1,
+    ), // W21
+    (
+        "Rate <cap and floor >5% applies.",
+        "Rate <cap and floor >6% applies.",
+        1,
+    ), // W22
+    (
+        "The cap is $<b>5</b> million.",
+        "The cap is \u{20ac}<b>5</b> million.",
+        1,
+    ), // W23
+    (
+        "@@The cap is $5 <span title=\"a\nb\">million</span>.",
+        "@@The cap is $5 <span title=\"a\nb\">billion</span>.",
+        1,
+    ), // W24
+    (
+        "The cap is $5 <span class = \"hl\">million</span>.",
+        "The cap is $5 <span class = \"hl\">billion</span>.",
+        1,
+    ), // W25
+    (
+        "The cap is $5 <span @click=\"x\">million</span>.",
+        "The cap is $5 <span @click=\"x\">billion</span>.",
+        1,
+    ), // W26
+    ("The cap is $5 <b>.", "The cap is $5 <i>.", 0),            // W27
+    ("Paid $300 <a>week</a>.", "Paid $300 <a>month</a>.", 1),   // W28
+    (
+        "Paid $300 <abbr title=\"per week\">pw</abbr>.",
+        "Paid $300 <abbr title=\"per month\">pw</abbr>.",
+        0,
+    ), // W29
+    (
+        "The cap is $5 <B>million</B>.",
+        "The cap is $5 <B>billion</B>.",
+        1,
+    ), // W30
+    ("The balance is 500 <cr>.", "The balance is 500 <dr>.", 1), // W31
+    (
+        "The cap is $5<span>0</span> million.",
+        "The cap is $5<span>1</span> million.",
+        1,
+    ), // W32
+    (
+        "@@Income <threshold\nof $18,200 and tax\n>0.",
+        "@@Income <threshold\nof $45,000 and tax\n>0.",
+        1,
+    ), // W33
+    (
+        "Income <threshold of=\"$18,200\" and tax >0.",
+        "Income <threshold of=\"$45,000\" and tax >0.",
+        1,
+    ), // W34
+    (
+        "Pay <amount value=5000> now.",
+        "Pay <amount value=9000> now.",
+        1,
+    ), // W35
+    (
+        "The cap is $5 <span\n\nclass=\"u\">million</span>.",
+        "The cap is $5 <span\n\nclass=\"u\">billion</span>.",
+        1,
+    ), // W36
+    (
+        "The cap is $5 <x-cap>million</x-cap>.",
+        "The cap is $5 <x-cap>billion</x-cap>.",
+        1,
+    ), // W38
+    (
+        "The rate is 5<sup>%</sup>.",
+        "The rate is 5<sup>pp</sup>.",
+        1,
+    ), // W39
+    (
+        "Where income >$18,200 <b>and</b> tax applies.",
+        "Where income $18,200 <b>and</b> tax applies.",
+        1,
+    ), // W40
+    (
+        "The <a href=\"https://x.test/a\">cap</a> is $5 million.",
+        "The cap is $5 million.",
+        0,
+    ), // W41
+    (
+        "The cap is $5 million<br>now.",
+        "The cap is $5 million now.",
+        0,
+    ), // W42
+    (
+        "The cap is <b>$5</b> million.",
+        "The cap is **$5** million.",
+        1,
+    ), // W43
+    (
+        "The cap is $5 <span class=\"hl\">million</span>.",
+        "The cap is $5 million.",
+        0,
+    ), // W44
 ];
 
 #[test]

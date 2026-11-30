@@ -176,12 +176,24 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
 rewrites, failing closed. It reads each dash and minus sign (`–`, `—`, `−` and
 Unicode's other dashes) as `-` and removes markup: the `>` marks that open a
-quoted line (before citations are read too), each HTML tag, with any attributes, spaces or line breaks inside
-it (a space where it parts 2 letters or digits, `million<br>now`), and a break
-after an ASCII letter (a soft hyphen, a zero-width non-joiner, `&shy;`,
-`&zwnj;`, `<wbr>` and the line break after a hyphen that ends a line, so
-`thou-` then `sand` on the next line is `thou-sand`). A tag's attributes are
-not compared; an HTML comment is read as text. It then splits each text at
+quoted line (before citations are read too, so a line that opens `>$18,200`
+loses its `>`), a break after an ASCII letter (a soft hyphen, a zero-width
+non-joiner, `&shy;`, `&zwnj;`, `<wbr>` and the line break after a hyphen that
+ends a line before a letter, so `thou-` then `sand` on the next line is
+`thou-sand`), and each HTML tag that is well formed and can hide no figure.
+A well-formed tag is `<` or `</`, a name, then only attributes set apart by
+whitespace (`name`, `name=value`, `name="..."` or `name='...'`, a quoted value
+holding no `<`), an optional `/` and `>`. It can hide no figure when it holds
+no number character, even in a quoted value, and no word outside its quoted
+values is a unit word or a word of one, but for the tag names `a` and `b`
+(`<per week>`, `<a week>` and `<cr>` are text). Anything else that starts with
+`<`, such as `income <threshold of $18,200 and tax >0`, is read as text, and
+so is a run of adjacent tags that touches a number character (`$5<br>million`,
+`<td>$1</td><td>2,000</td>`), as its `<` or `>` may be a comparison and
+removing it could join 2 figures; elsewhere a tag
+leaves a space where it parts 2 letters (`million<br>now`). Words in a quoted
+attribute value are not compared (`<abbr title="per week">pw</abbr>`), text in
+`<del>` is read like any other, and an HTML comment is read as text. It then splits each text at
 whitespace, every Unicode space and no-break space included. A word that holds
 a digit or other number character of any script is a figure, compared exactly
 as written: nothing else inside it is removed, joined or read another way. Only its edges are trimmed,
@@ -260,7 +272,11 @@ its own, `| 500 | DR |`); a word after a figure or unit outside the lists
 (`$300 per person`, `$5 million-dollar` to `million-euro`, `4.5% p.a.` to `4.5%
 p.m.`, `(1,200 AUD)` to `1,200 AUD`, as the brackets pair over listed units
 only); a unit word split by an apostrophe or one of the other characters above,
-which is read up to it (`$5 mi’llion` to `$5 bi’llion`); square brackets around
+which is read up to it (`$5 mi’llion` to `$5 bi’llion`), or by a tag, which
+parts it (`$5 <b>mi</b>llion`); a tag named `b` after a figure, which is
+HTML's bold and never the unit (`$5 <b>` to `$5 <i>`); a second unit after a
+link target with a title (`$5 [million](url "t") per year` to `per month`);
+square brackets around
 a figure and its unit (`[$500 million]` is `$500 million`); a bracket set apart
 by a space (`( 500 )` to `500`); a mark at a figure's edge that means something
 (`5'` to `5"`, `5!` to `5`); numerals written as CJK characters (`五%` to
@@ -271,7 +287,9 @@ for `$1,000`, `10 per cent` for `10%`, `$1.5 million` for `$1.5m`, `-$250` for
 `($250)`, `31 Oct` for `31 October`, `COVID 19` for `COVID-19`, and `$20 000`
 with any space, which is 2 figures), as do a figure and unit put into brackets
 (`The cap ($5 million) applies.` for `The cap is $5 million.`), an added
-footnote mark (`$5 million.[^1]`), a numbered list turned into prose and a
+footnote mark (`$5 million.[^1]`), a tag touching a figure rewritten
+(`<b>$5</b>` for `**$5**`, `<td>$1,200</td><td>$500</td>` for the same cells
+set apart, as each is read as written), a numbered list turned into prose and a
 renumbered heading; `part I` in ordinary prose reads as `Part I`, and a listed
 word that is no unit joins its figure (`2026 Dr Smith`, `2026 may`). A
 character the check does not know at the start of the word after a figure, or
