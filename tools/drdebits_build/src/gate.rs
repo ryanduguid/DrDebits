@@ -129,7 +129,7 @@
 //! must be the same, byte for byte and in the same order, in both texts (see
 //! `split`); figures are compared in the stretches between such paragraphs,
 //! each read with the paragraphs on both sides. A text that holds `<style`,
-//! `<script`, `$$` or a maths fence may not change at all.
+//! `<script`, `<pre`, `$$` or a maths or Mermaid fence may not change at all.
 
 use std::sync::LazyLock;
 
@@ -2971,9 +2971,15 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
         .collect()
 }
 
-/// Block any change to a text that holds `<style`, `<script`, `$$` or a
-/// maths fence (```` ``` ```` or `~~~`, then spaces or tabs, then `math`), in
-/// any case, as such an element or maths block can span plain paragraphs. Block a rewrite that
+/// A maths or Mermaid fence in lowercased text: a run of 3 or more backticks
+/// or tildes, then spaces or tabs, then `math` or `mermaid`.
+static DRAWN_FENCE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?:`{3,}|~{3,})[ \t]*(?:math|mermaid)").expect("pattern"));
+
+/// Block any change to a text that holds `<style`, `<script`, `<pre`, `$$`
+/// or a maths or Mermaid fence (see `DRAWN_FENCE`), in any case, as such an
+/// element, maths block or diagram can span plain paragraphs, and a diagram
+/// hides each line that opens with `%%`. Block a rewrite that
 /// changes, adds, removes or moves a frozen paragraph (see `split`), which
 /// the check does not read. Then, over each stretch of plain text between
 /// frozen paragraphs (see `split`), block one that drops, changes or
@@ -2992,18 +2998,14 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     );
     let styled = |text: &str| {
         let text = text.to_ascii_lowercase();
-        text.contains("<style")
-            || text.contains("<script")
-            || text.contains("$$")
-            || ["```", "~~~"].iter().any(|fence| {
-                text.split(fence)
-                    .skip(1)
-                    .any(|after| after.trim_start_matches([' ', '\t']).starts_with("math"))
-            })
+        ["<style", "<script", "<pre", "$$"]
+            .iter()
+            .any(|tag| text.contains(tag))
+            || DRAWN_FENCE.is_match(&text)
     };
     if response != original && (styled(response) || styled(original)) {
         report.blocks.push(
-            "preserve check: a text holds `<style`, `<script`, `$$` or a maths fence, which can hide or change any paragraph, so the rewrite must leave the whole text exactly as it is; edit it by hand"
+            "preserve check: a text holds `<style`, `<script`, `<pre`, `$$` or a maths or Mermaid fence, which can hide or change any paragraph, so the rewrite must leave the whole text exactly as it is; edit it by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3165,7 +3167,7 @@ pub struct Args {
     /// blocks (exit 1). A paragraph holding `<`, `>`, `[`, `]`, `\`, `{`,
     /// `}`, `$` maths, a character reference, a code fence or a table is not read: it must be unchanged
     /// and in place, or the gate blocks (exit 1), and a text holding `<style`,
-    /// `<script`, `$$` or a maths fence may not change at all. A citation the response adds, a citation the gate
+    /// `<script`, `<pre`, `$$` or a maths or Mermaid fence may not change at all. A citation the response adds, a citation the gate
     /// cannot read whole and a figure with a character it does not know ask
     /// for review (exit 3). A file it cannot read stops the gate (exit 2).
     /// Otherwise this check passes (exit 0, unless another check finds

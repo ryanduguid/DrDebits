@@ -8683,6 +8683,54 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "@@\nThe cap is 5 million.\n\n$$\nx\n$$",
         1,
     ), // r13 D02
+    // Round 14: a maths fence of any run of 3 or more backticks or tildes,
+    // `<pre lang="math">`, and a Mermaid fence or `<pre lang="mermaid">`,
+    // where `%%` hides a line, may not change at all either.
+    (
+        "@@\n````math\nx\n\nThe cap is 5 million units.\n\ny\n\n````",
+        "@@\n````math\nx\n\n% The cap is 5 million units.\n\ny\n\n````",
+        1,
+    ), // r14 F04
+    (
+        "@@\n`````math\nx\n\nThe cap is 5 million units.\n\ny\n\n`````",
+        "@@\n`````math\nx\n\n% The cap is 5 million units.\n\ny\n\n`````",
+        1,
+    ), // r14 F05
+    (
+        "@@\n```` math\nx\n\nThe cap is 5 million units.\n\ny\n\n````",
+        "@@\n```` math\nx\n\n% The cap is 5 million units.\n\ny\n\n````",
+        1,
+    ), // r14 F06
+    (
+        "@@\n~~~~math\nx\n\nThe cap is 5 million units.\n\ny\n\n~~~~",
+        "@@\n~~~~math\nx\n\n% The cap is 5 million units.\n\ny\n\n~~~~",
+        1,
+    ), // r14 F07
+    (
+        "@@\n```````math\nx\n\nThe cap is 5 million units.\n\ny\n\n```````",
+        "@@\n```````math\nx\n\n% The cap is 5 million units.\n\ny\n\n```````",
+        1,
+    ), // r14 F08
+    (
+        "@@\n<pre lang=\"math\">\nx\n\nThe cap is 5 million units.\n\n</pre>",
+        "@@\n<pre lang=\"math\">\nx\n\n% The cap is 5 million units.\n\n</pre>",
+        1,
+    ), // r14 H01
+    (
+        "@@\n```mermaid\npie title Fees\n\n\"Floor 2 million\" : 2\n\n\"Cap 5 million\" : 5\n\n```",
+        "@@\n```mermaid\npie title Fees\n\n%% \"Floor 2 million\" : 2\n\n\"Cap 5 million\" : 5\n\n```",
+        1,
+    ), // r14 M01b
+    (
+        "@@\n```mermaid\nflowchart TD\n\nB(Floor 2 million)\n\nA(Cap 5 million)\n\n```",
+        "@@\n```mermaid\nflowchart TD\n\n%% B(Floor 2 million)\n\nA(Cap 5 million)\n\n```",
+        1,
+    ), // r14 M02b
+    (
+        "@@\n<pre lang=\"mermaid\">\npie title Fees\n\n\"Floor 2 million\" : 2\n\n\"Cap 5 million\" : 5\n\n</pre>",
+        "@@\n<pre lang=\"mermaid\">\npie title Fees\n\n%% \"Floor 2 million\" : 2\n\n\"Cap 5 million\" : 5\n\n</pre>",
+        1,
+    ), // r14 H02b
 ];
 
 #[test]

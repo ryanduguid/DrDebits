@@ -18,7 +18,7 @@ release.
   `<`, `>`, `[`, `]`, `\`, `{`, `}`, `$` maths, a character reference, a code
   fence or a table must stay exactly as written and in place, and any change
   to one blocks, so such paragraphs are edited by hand; a text that holds
-  `<style`, `<script`, `$$` or a maths fence may not change at all; figures are compared in the paragraphs
+  `<style`, `<script`, `<pre`, `$$` or a maths or Mermaid fence may not change at all; figures are compared in the paragraphs
   between, each stretch read with the held paragraphs on both sides. The
   guarantee is about how GitHub renders GitHub-flavoured Markdown. So `**$5**
   million`, `$5

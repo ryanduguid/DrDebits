@@ -197,10 +197,12 @@ holds a `$` not followed by a digit. So a paragraph with a link, image,
 footnote, link definition, `[//]: #` comment, `$` maths (`$a+b$`) or table is
 never edited, and a table is held whole. A plain dollar amount (`$5 million`,
 `$5-$6`) does not hold a paragraph. A text that holds `<style`, `<script`,
-`$$` or a maths fence (```` ``` ```` or `~~~`, then any spaces or tabs, then
-`math`), in any case and in either text, is never edited: any difference
-between the 2 texts blocks, as such an element or maths block can span
-paragraphs. The `&` in `R&D`, `P&L`, `M&A` or
+`<pre`, `$$` or a maths or Mermaid fence (a run of 3 or more backticks or
+tildes, then any spaces or tabs, then `math` or `mermaid`), in any case and in
+either text, is never edited: any difference between the 2 texts blocks, as
+such an element, maths block or diagram can span paragraphs, and a diagram
+hides each line that opens with `%%`. A plain `<pre>` block is held this way
+too. The `&` in `R&D`, `P&L`, `M&A` or
 `AT&T` is text. A paragraph that opens with a space or tab can belong to a list
 or code block opened above it, so when it is held, each paragraph back to the
 last that opens at the margin is held too. So an honest edit to such a
