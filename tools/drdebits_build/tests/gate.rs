@@ -4227,17 +4227,12 @@ fn the_preserve_check_trims_only_the_edges_of_a_figure() {
         ("Lodge by 14 September.", "> Lodge by 14\n> September."),
         ("Under Schedule 4.", "> Under Schedule\n> 4."),
         (
-            "The cap is $5 million.",
-            "The cap is $5 <span class=\"hl\">million</span>.",
-        ),
-        (
             "The cap is $5 million a year.",
             "The cap is $5 [million](https://x.test/a) a year.",
         ),
-        (
-            "The rate is 5 per cent.",
-            "The rate is 5 <em>per</em> <em>cent</em>.",
-        ),
+        // A tag added or removed between a figure and its unit blocks, as the
+        // reading that keeps tags as text no longer sees the unit (see
+        // `PRESERVE_CASES`, W44).
     ] {
         let report = preserved(original, rewrite);
         assert_eq!(
@@ -4499,7 +4494,9 @@ const ANGLED: [&str; 7] = [
 /// The property the preserve check rests on, over 20,000 seeded texts: a text
 /// passes against itself, and changing, deleting, inserting or transposing
 /// one character inside one of its figures never passes, even when the
-/// figure stands between words that open and close a tag (`ANGLED`). A dash changed to
+/// figure stands between words that open and close a tag (`ANGLED`) and a
+/// `>` is glued to it, which one reading takes as a tag's end and another as
+/// a comparison, so the change must block under either. A dash changed to
 /// another dash is no change, as the check reads every dash as `-`.
 #[test]
 fn changing_any_character_inside_a_figure_never_passes() {
@@ -4510,7 +4507,12 @@ fn changing_any_character_inside_a_figure_never_passes() {
         let (mut words, mut at) = (Vec::new(), Vec::new());
         for _ in 0..(1 + seeded.below(6)) {
             at.push(words.len());
-            let mut figure = vec![char::from(b'1' + u8::try_from(seeded.below(9)).unwrap())];
+            // A comparison glued to the figure, as in `tax >$18,200`, but not
+            // where it opens the text, as a `>` that opens a line is a quote mark.
+            let glued = seeded.pick(&["", "", ">$", ">"]);
+            let glued = if words.is_empty() { "" } else { glued };
+            let mut figure: Vec<char> = glued.chars().collect();
+            figure.push(char::from(b'1' + u8::try_from(seeded.below(9)).unwrap()));
             for _ in 0..seeded.below(7) {
                 figure.push(inner[seeded.below(inner.len())]);
             }
@@ -4599,7 +4601,7 @@ const UNITS: [&str; 24] = [
 ];
 
 /// Marks a unit may be wrapped in, as an opening and a closing part.
-const WRAPS: [(&str, &str); 22] = [
+const WRAPS: [(&str, &str); 26] = [
     ("", ""),
     ("**", "**"),
     ("*", "*"),
@@ -4622,6 +4624,10 @@ const WRAPS: [(&str, &str); 22] = [
     ("<span title=\"a>b\">", "</span>"),
     ("<td align=right>", "</td>"),
     ("<my_tag>", "</my_tag>"),
+    ("<span style=\"font-size: 12px; color: red\">", "</span>"),
+    ("<td colspan=2 align=right>", "</td>"),
+    ("<cr>", "</cr>"),
+    ("<i class=m>", "</i>"),
 ];
 
 /// Breaks the check reads past, for insertion between 2 letters of a unit.
@@ -6402,7 +6408,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 <span class=\"hl\">million</span> a year.",
         "The cap is $5 million a year.",
-        0,
+        1,
     ),
     ("The cap is $5 mi\u{ad}llion.", "The cap is $5 million.", 0), // Z07
     (
@@ -7247,7 +7253,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap was <del>$5 million</del> $6 million.",
         "The cap was $5 million $6 million.",
-        0,
+        1,
     ), // A12
     (
         "The cap is $5 <span title=\"a>b\">million</span>.",
@@ -7473,7 +7479,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "The cap is $5 <span @click=\"x\">billion</span>.",
         1,
     ), // W26
-    ("The cap is $5 <b>.", "The cap is $5 <i>.", 0),            // W27
+    ("The cap is $5 <b>.", "The cap is $5 <i>.", 1),            // W27
     ("Paid $300 <a>week</a>.", "Paid $300 <a>month</a>.", 1),   // W28
     (
         "Paid $300 <abbr title=\"per week\">pw</abbr>.",
@@ -7544,8 +7550,95 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 <span class=\"hl\">million</span>.",
         "The cap is $5 million.",
-        0,
-    ), // W44
+        1,
+    ), // W44, a cost: read with its tags as text, the original has no unit
+    (
+        "The rate is 5 per cent.",
+        "The rate is 5 <em>per</em> <em>cent</em>.",
+        1,
+    ), // the same cost
+    (
+        "The cap is <b>$5 million</b>.",
+        "The cap is <i>$5 million</i>.",
+        1,
+    ), // M08, the same cost: read with its tags as text, `<b>$5` is the figure
+    // Round 8: a tag that holds a digit or a unit word between a figure and
+    // its unit, and a `>` glued to a figure after an earlier `<word`.
+    (
+        "The cap is $5 <span style=\"font-size: 12px; color: red\">million</span>.",
+        "The cap is $5 <span style=\"font-size: 12px; color: red\">billion</span>.",
+        1,
+    ), // D01
+    (
+        "The cap is $5 <a href=\"https://x.test/2\" target=\"_blank\">million</a>.",
+        "The cap is $5 <a href=\"https://x.test/2\" target=\"_blank\">billion</a>.",
+        1,
+    ), // D02
+    (
+        "The cap is $5 <span class=\"h2 bold\">million</span>.",
+        "The cap is $5 <span class=\"h2 bold\">billion</span>.",
+        1,
+    ), // D04
+    (
+        "The cap is $5 <span class=\"h2 bold\">million</span>.",
+        "The cap is $5 <span class=\"h2 bold\"></span>.",
+        1,
+    ), // D11
+    (
+        "The cap is $5 <td colspan=2 align=right>million</td>.",
+        "The cap is $5 <td colspan=2 align=right>billion</td>.",
+        1,
+    ), // D14
+    (
+        "It costs $5 million <span data-v=\"2\" class=\"x\">per year</span>.",
+        "It costs $5 million <span data-v=\"2\" class=\"x\">per month</span>.",
+        1,
+    ), // D19
+    (
+        "The cap is $5 <i class=m>million</i>.",
+        "The cap is $5 <i class=m>billion</i>.",
+        1,
+    ), // K14
+    (
+        "The cap is $5 <cr>million</cr>.",
+        "The cap is $5 <cr>billion</cr>.",
+        1,
+    ), // K06
+    (
+        "The cap is $5 <mi-llion x>.",
+        "The cap is $5 <bi-llion x>.",
+        1,
+    ), // K07
+    (
+        "The cap is $5 <a b>million</a>.",
+        "The cap is $5 <a b>billion</a>.",
+        1,
+    ), // L13
+    (
+        "Where income <threshold and tax >$18,200, pay.",
+        "Where income <threshold and tax $18,200, pay.",
+        1,
+    ), // N01
+    (
+        "Where income <threshold and tax >$18,200, pay.",
+        "Where income <threshold and tax < $18,200, pay.",
+        1,
+    ), // N02
+    (
+        "Where assets <cap and income >($250), pay.",
+        "Where assets <cap and income ($250), pay.",
+        1,
+    ), // N06
+    (
+        "@@The cap is $5 <span class=\"u\"\n>million</span\n>.",
+        "@@The cap is $5 <span class=\"u\"\n>billion</span\n>.",
+        1,
+    ), // H01
+    (
+        "@@> The cap is $5 <span class=\"u\"\n> >million</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n> >billion</span>.",
+        1,
+    ), // H06
 ];
 
 #[test]

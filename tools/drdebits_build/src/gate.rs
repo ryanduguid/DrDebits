@@ -123,6 +123,14 @@
 //! The `--facts`, `--authorities` and `--source` checks only ask for REVIEW,
 //! never block. README.md specifies them under 'Gate each high-impact
 //! draft'; the parsers below document their edge cases.
+//!
+//! `--preserve-from` holds one invariant for markup: where a `<...>` span can
+//! be read in more than one way (a tag, or prose with a comparison), the
+//! check does not choose. It reads each text under every reading (see
+//! `readings`) and passes only if the figures, units and signs agree between
+//! original and rewrite under each one; a difference under any reading
+//! blocks. Adding a reading can only turn a pass into a
+//! block, so the cost of the invariant is false blocks, never a false pass.
 
 use std::sync::LazyLock;
 
@@ -2447,22 +2455,19 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
 static ANY_DASH: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"[\p{Pd}\x{2212}]").expect("pattern"));
 /// The `>` marks that open a quoted line, which the preserve check removes
-/// before it reads anything.
+/// before it reads anything (see `readings`).
 static QUOTED: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:>[ \t]*)+").expect("pattern"));
 /// A well-formed HTML tag: `<` or `</`, a name, then attributes after
 /// whitespace (`name`, `name=value`, `name="..."` or `name='...'`, a quoted
-/// value holding no `<`), an optional `/` and `>`. The preserve check removes
-/// only those `tag` accepts (see `unmarked`).
+/// value holding no `<`), an optional `/` and `>`. No match holds a second
+/// `<`, so each ends at or before the next `<`.
 static MARKUP: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
         r#"</?[A-Za-z][A-Za-z0-9_.:-]*(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'|[^\s"'=<>`]+))?)*\s*/?>"#,
     )
     .expect("pattern")
 });
-/// A quoted attribute value in a `MARKUP` match.
-static ATTRIBUTE_VALUE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r#""[^"]*"|'[^']*'"#).expect("pattern"));
 /// A break after an ASCII letter that the preserve check removes first, so
 /// the word reads whole: a soft hyphen, a zero-width non-joiner, `&shy;`,
 /// `&zwnj;` or `<wbr>`, and the line break after a hyphen that ends a line
@@ -2475,59 +2480,47 @@ static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 
-/// Whether the preserve check may remove a `MARKUP` match without losing a
-/// figure: it holds no number character, and no run of letters outside its
-/// quoted values is a unit word or a word of one (`<per week>`, `<a week>`,
-/// `<cr>`), but for a tag named `a` or `b`, HTML's link and bold.
-fn tag(found: &str) -> bool {
-    let inside = found.trim_start_matches(['<', '/']);
-    let name = inside
-        .split(|c: char| !(c.is_ascii_alphanumeric() || "_.:-".contains(c)))
-        .next()
-        .unwrap_or_default();
-    let checked = if ["a", "b"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
-        &inside[name.len()..]
-    } else {
-        inside
-    };
-    !found.contains(char::is_numeric)
-        && !ATTRIBUTE_VALUE
-            .replace_all(checked, " ")
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .any(unit_part)
-}
-
-/// `text` with each run of adjacent tags (see `tag`) removed, or made a space
-/// where it parts 2 letters (`million<br>now`). A run that touches a number
-/// character stays as written, as its `<` or `>` may be a comparison (`tax
-/// >0`) and removing it would join what it parts (`$1</td><td>2,000`).
+/// `text` with each `MARKUP` match removed, or made a space where it parts 2
+/// letters or digits (`million<br>now`, `$1</td><td>2,000`), so a tag neither
+/// joins nor parts the words around it.
 fn unmarked(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    let mut tags = MARKUP
-        .find_iter(text)
-        .filter(|found| tag(found.as_str()))
-        .peekable();
-    while let Some(first) = tags.next() {
-        let mut end = first.end();
-        while let Some(next) = tags.next_if(|next| next.start() == end) {
-            end = next.end();
-        }
-        out.push_str(&text[last..first.start()]);
+    for found in MARKUP.find_iter(text) {
+        out.push_str(&text[last..found.start()]);
         let before = out.chars().next_back();
-        let after = text[end..].chars().next();
-        if before.into_iter().chain(after).any(char::is_numeric) {
-            out.push_str(&text[first.start()..end]);
-        } else if before
+        let after = text[found.end()..].chars().next();
+        if before
             .zip(after)
-            .is_some_and(|(b, a)| b.is_alphabetic() && a.is_alphabetic())
+            .is_some_and(|(b, a)| b.is_alphanumeric() && a.is_alphanumeric())
         {
             out.push(' ');
         }
-        last = end;
+        last = found.end();
     }
     out.push_str(&text[last..]);
     out
+}
+
+/// The readings of a text that the preserve check compares (see the module
+/// comment), each with every dash and minus sign read as `-` and its `QUOTED`
+/// marks and each `SOFT_BREAK` removed: (A) then each tag removed (see
+/// `unmarked`), so a figure and a unit parted only by tags read together;
+/// (B) with no tag removed, so every other `<` and `>` is text and a
+/// comparison stays with its figure (`income <threshold and tax >$18,200`);
+/// (C) as A, but with the tags removed before the `QUOTED` marks, for a tag
+/// whose `>` opens a line (`<span class="u"` then `>million`), which A reads
+/// as a quote mark.
+fn readings(text: &str) -> [String; 3] {
+    let soft = |text: &str| {
+        SOFT_BREAK
+            .replace_all(&ANY_DASH.replace_all(text, "-"), "${1}${2}${3}")
+            .into_owned()
+    };
+    let unquoted = |text: &str| soft(&QUOTED.replace_all(text, ""));
+    let written = unquoted(text);
+    let tags_first = unquoted(&unmarked(&soft(text)));
+    [unmarked(&written), written, tags_first]
 }
 /// What the preserve check trims from the end of a word: sentence punctuation.
 const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
@@ -2834,19 +2827,16 @@ fn unit_at<'a>(words: &[&'a str]) -> Option<(String, usize, Option<&'a str>)> {
     listed(&run).then_some((run, 1, Some(after)))
 }
 
-/// Each figure a text writes, in order and as often as it appears: a word,
-/// split at whitespace, that holds a number character of any script, as
-/// written once its edges are trimmed (see `edges`) and each dash or minus
-/// sign is `-`, then each unit word after it (see `unit_at`) whilst only
-/// marks lie between them (see `marks_only`), with `(` and `)` kept when they
-/// pair across the figure and its unit words (see `unpaired`). The text is
-/// read with each `SOFT_BREAK` and then its `MARKUP` removed (see `unmarked`). So `$5 million`, `**$5**
-/// million`, `$5 [million](url)` and `$5 <span class="u">million</span>` are
-/// one figure, `$5 million`; `($1.5 million)` is another; and `$5, million`
-/// is `$5`.
+/// Each figure a reading of a text (see `readings`) writes, in order and as
+/// often as it appears: a word, split at whitespace, that holds a number
+/// character of any script, as written once its edges are trimmed (see
+/// `edges`), then each unit word after it (see `unit_at`) whilst only marks
+/// lie between them (see `marks_only`), with `(` and `)` kept when they pair
+/// across the figure and its unit words (see `unpaired`). So `$5 million`,
+/// `**$5** million` and `$5 [million](url)` are one figure, `$5 million`, as
+/// is `$5 <span class="u">million</span>` once its tags are removed;
+/// `($1.5 million)` is another; and `$5, million` is `$5`.
 fn figures(text: &str) -> Vec<String> {
-    let text = ANY_DASH.replace_all(text, "-");
-    let text = unmarked(&SOFT_BREAK.replace_all(&text, "${1}${2}${3}"));
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut found = Vec::new();
     let mut at = 0;
@@ -2967,15 +2957,37 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
 /// may hold only a fragment of it, and of each figure with a character it
 /// does not know (see `known`). Citations compare by their normalised form,
 /// so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s 8-1` of
-/// that Act but `s 8-1(1)` does not. Both texts are read with the `QUOTED`
-/// marks removed.
+/// that Act but `s 8-1(1)` does not. Figures compare under each of the
+/// `readings`, a change under any one blocking; citations are read with the
+/// `QUOTED` marks removed.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
+    let (texts, retexts) = (readings(original), readings(response));
+    // A reading that reads both texts as an earlier one does adds nothing.
+    let distinct: Vec<usize> = (0..texts.len())
+        .filter(|&i| (0..i).all(|j| texts[j] != texts[i] || retexts[j] != retexts[i]))
+        .collect();
+    let was: Vec<Vec<String>> = distinct.iter().map(|&i| figures(&texts[i])).collect();
+    let now: Vec<Vec<String>> = distinct.iter().map(|&i| figures(&retexts[i])).collect();
+    // What differs under any reading, each reading's figures after the first
+    // only where an earlier reading did not list them.
+    let differ = |from: &[Vec<String>], to: &[Vec<String>]| {
+        let mut listed = std::collections::HashSet::new();
+        let mut found: Vec<String> = Vec::new();
+        for (from, to) in from.iter().zip(to) {
+            let new: Vec<&String> = not_stated(from, to, String::as_str)
+                .into_iter()
+                .filter(|f| !listed.contains(f.as_str()))
+                .collect();
+            listed.extend(new.iter().map(|f| f.as_str()));
+            found.extend(new.into_iter().cloned());
+        }
+        found
+    };
     let (response, original) = (
         QUOTED.replace_all(response, ""),
         QUOTED.replace_all(original, ""),
     );
     let (response, original) = (response.as_ref(), original.as_ref());
-    let (was, now) = (figures(original), figures(response));
     let (mut cited, mut recited) = (stated_citations(original), stated_citations(response));
     let mut seen = std::collections::HashSet::new();
     let unread: Vec<String> = cited
@@ -2983,25 +2995,19 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
         .chain(&recited)
         .filter(|(_, a)| a.is_none())
         .map(|(w, _)| w)
-        .chain(was.iter().chain(&now).filter(|f| !known(f)))
+        .chain(was.iter().chain(&now).flatten().filter(|f| !known(f)))
         .filter(|w| seen.insert(w.as_str()))
         .cloned()
         .collect();
     cited.extend(parts(original));
     recited.extend(parts(response));
-    let mut dropped: Vec<String> = not_stated(&was, &now, String::as_str)
-        .into_iter()
-        .cloned()
-        .collect();
+    let mut dropped = differ(&was, &now);
     dropped.extend(
         not_stated(&cited, &recited, citation_key)
             .into_iter()
             .map(|(w, _)| w.clone()),
     );
-    let added: Vec<String> = not_stated(&now, &was, String::as_str)
-        .into_iter()
-        .cloned()
-        .collect();
+    let added = differ(&now, &was);
     let named: Vec<String> = not_stated(&recited, &cited, citation_key)
         .into_iter()
         .map(|(w, _)| w.clone())

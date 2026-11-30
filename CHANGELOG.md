@@ -14,10 +14,10 @@ release.
   a figure, counting repeats: a word holding a digit, compared as written with
   only its edges trimmed and with any listed unit word after it, read by one
   rule (its run of ASCII letters past any leading marks, whatever follows) once
-  quoted-line marks, soft breaks and each well-formed HTML tag that holds no
-  number or unit word and touches no number are removed (anything else from
-  `<` is read as text, so `income <threshold of $18,200 and tax >0` keeps
-  its figures), so `**$5**
+  quoted-line marks and soft breaks are removed. Where a `<...>` span may be a
+  tag or prose (`income <threshold and tax >$18,200`), it does not choose: it
+  reads each text with each well-formed tag removed and with every `<` and `>`
+  kept, and blocks on a difference under either. So `**$5**
   million`, `$5 [million](url)`, `$5 <span class="u">million</span>`, `$5
   thou-` then `sand` on the next line and `$5 million—indexed` keep the unit,
   and `($1.5 million)` keeps its brackets. It also blocks

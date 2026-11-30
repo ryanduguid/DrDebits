@@ -175,25 +175,27 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
 rewrites, failing closed. It reads each dash and minus sign (`–`, `—`, `−` and
-Unicode's other dashes) as `-` and removes markup: the `>` marks that open a
-quoted line (before citations are read too, so a line that opens `>$18,200`
-loses its `>`), a break after an ASCII letter (a soft hyphen, a zero-width
+Unicode's other dashes) as `-` and removes the `>` marks that open a quoted
+line (before citations are read too, so a line that opens `>$18,200` loses its
+`>`) and a break after an ASCII letter (a soft hyphen, a zero-width
 non-joiner, `&shy;`, `&zwnj;`, `<wbr>` and the line break after a hyphen that
 ends a line before a letter, so `thou-` then `sand` on the next line is
-`thou-sand`), and each HTML tag that is well formed and can hide no figure.
-A well-formed tag is `<` or `</`, a name, then only attributes set apart by
-whitespace (`name`, `name=value`, `name="..."` or `name='...'`, a quoted value
-holding no `<`), an optional `/` and `>`. It can hide no figure when it holds
-no number character, even in a quoted value, and no word outside its quoted
-values is a unit word or a word of one, but for the tag names `a` and `b`
-(`<per week>`, `<a week>` and `<cr>` are text). Anything else that starts with
-`<`, such as `income <threshold of $18,200 and tax >0`, is read as text, and
-so is a run of adjacent tags that touches a number character (`$5<br>million`,
-`<td>$1</td><td>2,000</td>`), as its `<` or `>` may be a comparison and
-removing it could join 2 figures; elsewhere a tag
-leaves a space where it parts 2 letters (`million<br>now`). Words in a quoted
-attribute value are not compared (`<abbr title="per week">pw</abbr>`), text in
-`<del>` is read like any other, and an HTML comment is read as text. It then splits each text at
+`thou-sand`). A `<...>` span can be read more than one way: `<span
+class="u">` is a tag, but `income <threshold and tax >$18,200` is prose with
+2 comparisons. The check does not choose. It reads each text 3 ways and passes
+only if the figures, units and signs agree between original and rewrite under
+every reading; a difference under any one blocks: (A) with each well-formed
+HTML tag removed, so a figure and a unit parted only by tags read together;
+(B) with every `<` and `>` kept as text, so a comparison stays with its figure;
+(C) as A, but with the tags removed before the quote marks, for a tag whose
+closing `>` opens a line, which A would read as a quote mark. A well-formed tag
+is `<` or `</`, a name, then only attributes set apart by whitespace (`name`,
+`name=value`, `name="..."` or `name='...'`, a quoted value holding no `<`), an
+optional `/` and `>`, whatever its name or attributes hold; it leaves a space
+where it parts 2 letters or digits (`million<br>now`, `$1</td><td>2,000`).
+Adding a reading can only turn a pass into a block, so the cost is false
+blocks, listed below, never a false pass. Text in `<del>` is read like any
+other, and an HTML comment is read as text. It then splits each text at
 whitespace, every Unicode space and no-break space included. A word that holds
 a digit or other number character of any script is a figure, compared exactly
 as written: nothing else inside it is removed, joined or read another way. Only its edges are trimmed,
@@ -209,9 +211,9 @@ or possessive). A hyphen inside the run joins its letters when they then make a
 listed word and the 2 parts are no 2-word unit, so `thou-sand` and `mi-llion`
 read as `thousand` and `million`, whilst `per-cent` stays 2 words. If the run,
 in any case, is on the closed lists below, it joins the figure written as that
-run alone, so `**$5** million`, `$5 [million](url)`, `$5 million—indexed`, `$5
-<span class="u">million</span>` and a quoted `> $5` with `> million` on the next
-line are each `$5 million`. A 2-word unit's second word is read the same way,
+run alone, so `**$5** million`, `$5 [million](url)`, `$5 million—indexed`, a
+quoted `> $5` with `> million` on the next line and, in readings A and C, `$5
+<span class="u">million</span>` are each `$5 million`. A 2-word unit's second word is read the same way,
 after a hyphen in the first (`per-cent`) or, when only marks follow the first
 word's letters, from the next word (`5 **per cent**`). Marks trimmed from the
 figure's end, and marks and link targets after a unit's letters, never part the
@@ -273,8 +275,8 @@ its own, `| 500 | DR |`); a word after a figure or unit outside the lists
 p.m.`, `(1,200 AUD)` to `1,200 AUD`, as the brackets pair over listed units
 only); a unit word split by an apostrophe or one of the other characters above,
 which is read up to it (`$5 mi’llion` to `$5 bi’llion`), or by a tag, which
-parts it (`$5 <b>mi</b>llion`); a tag named `b` after a figure, which is
-HTML's bold and never the unit (`$5 <b>` to `$5 <i>`); a second unit after a
+parts it (`$5 <b>mi</b>llion`); a unit after a span that is no well-formed tag
+(`$5 <span title="a<b">million</span>`, `$5 <span <b>million</b>`); a second unit after a
 link target with a title (`$5 [million](url "t") per year` to `per month`);
 square brackets around
 a figure and its unit (`[$500 million]` is `$500 million`); a bracket set apart
@@ -287,10 +289,14 @@ for `$1,000`, `10 per cent` for `10%`, `$1.5 million` for `$1.5m`, `-$250` for
 `($250)`, `31 Oct` for `31 October`, `COVID 19` for `COVID-19`, and `$20 000`
 with any space, which is 2 figures), as do a figure and unit put into brackets
 (`The cap ($5 million) applies.` for `The cap is $5 million.`), an added
-footnote mark (`$5 million.[^1]`), a tag touching a figure rewritten
-(`<b>$5</b>` for `**$5**`, `<td>$1,200</td><td>$500</td>` for the same cells
-set apart, as each is read as written), a numbered list turned into prose and a
-renumbered heading; `part I` in ordinary prose reads as `Part I`, and a listed
+footnote mark (`$5 million.[^1]`), a tag that touches a figure or stands
+between a figure and its unit added, removed or changed (`<b>$5</b>` for
+`**$5**`, `<b>$5 million</b>` for `<i>$5 million</i>`, `$5 <span
+class="u">million</span>` for `$5 million`, `<td>$1,200</td><td>$500</td>` for
+the same cells set apart, and `$5 <b>` for `$5 <i>`, as `b` is also a unit
+word), as reading B takes each tag as text, a figure broken after a hyphen at a
+line's end before a digit (`NAT-` then `1234` for `NAT-1234`), a numbered list
+turned into prose and a renumbered heading; `part I` in ordinary prose reads as `Part I`, and a listed
 word that is no unit joins its figure (`2026 Dr Smith`, `2026 may`). A
 character the check does not know at the start of the word after a figure, or
 right after that word's letters, asks for review even when the word is no unit
