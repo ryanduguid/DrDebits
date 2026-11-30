@@ -59,10 +59,11 @@ pub(crate) fn arm_fault(step: &'static str) {
     FAULT.with(|f| f.set(Some(step)));
 }
 
-/// Run before an I/O step: fails only where a unit test armed that step.
+/// Run before an I/O step: fails once where a unit test armed that step.
 #[cfg(test)]
 pub(crate) fn fault(step: &str) -> std::io::Result<()> {
     if FAULT.with(|f| f.get()) == Some(step) {
+        FAULT.with(|f| f.set(None));
         return Err(std::io::Error::other("injected fault"));
     }
     Ok(())
