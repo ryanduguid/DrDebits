@@ -125,10 +125,11 @@
 //! draft'; the parsers below document their edge cases.
 //!
 //! `--preserve-from` does not read markup. A paragraph that holds `<`, `>`,
-//! `[`, `]`, a character reference, a code fence or a table must be the
-//! same, byte for byte and in the same order, in both texts (see `split`);
-//! figures are compared only in the plain text between such paragraphs. A
-//! text that holds `<style` or `<script` may not change at all.
+//! `[`, `]`, `\`, `{`, `}`, a character reference, a code fence or a table
+//! must be the same, byte for byte and in the same order, in both texts (see
+//! `split`); figures are compared in the stretches between such paragraphs,
+//! each read with the paragraphs on both sides. A text that holds `<style`
+//! or `<script` may not change at all.
 
 use std::sync::LazyLock;
 
@@ -2484,30 +2485,31 @@ static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
 
 /// Whether a paragraph holds markup the preserve check does not read: `<`,
 /// `>`, `[`, `]` (links, images, footnotes, link definitions and `[//]: #`
-/// comments), a character reference (see `REFERENCE`), a line that opens or
-/// closes a code fence, which can turn the paragraphs after it into code, or
-/// a table's delimiter row (only `|`, `-`, `:`, spaces and tabs, with a `-`
-/// and a `|`), so a table is held whole.
+/// comments), `\`, `{`, `}` (maths such as `$\phantom{5}$`), a character
+/// reference (see `REFERENCE`), a line that opens or closes a code fence,
+/// which can turn the paragraphs after it into code, or a table's delimiter
+/// row (only `|`, `+`, `-`, `:` and whitespace, with a `-` and a `|` or `+`),
+/// so a table is held whole.
 fn markup(paragraph: &str) -> bool {
-    paragraph.contains(['<', '>', '[', ']'])
+    paragraph.contains(['<', '>', '[', ']', '\\', '{', '}'])
         || REFERENCE.is_match(paragraph)
         || paragraph.lines().any(|line| {
             let rest = line.trim_start_matches([' ', '\t']);
             rest.starts_with("```")
                 || rest.starts_with("~~~")
                 || (line.contains('-')
-                    && line.contains('|')
+                    && line.contains(['|', '+'])
                     && line
                         .chars()
-                        .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t')))
+                        .all(|c| c.is_whitespace() || matches!(c, '|' | '+' | '-' | ':')))
         })
 }
 
 /// A text, its line endings made LF, as the preserve check reads it: its
 /// frozen paragraphs in order, and the stretches of plain text before,
-/// between and after them, each after the first read with the frozen
-/// paragraph before it, so a figure that ends that paragraph keeps the unit
-/// word after it. A paragraph is a run of lines that are not blank (spaces and tabs
+/// between and after them, each read with the frozen paragraphs on both
+/// sides, so a figure that ends a paragraph keeps the unit word that opens
+/// the next. A paragraph is a run of lines that are not blank (spaces and tabs
 /// only); it is frozen when it holds markup (see `markup`). A paragraph that
 /// opens with a space or tab may continue a list or code block an earlier
 /// one opened, so when it is frozen, so is each paragraph back to the last
@@ -2536,7 +2538,7 @@ fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
     let (mut kept, mut plain, mut from) = (Vec::new(), Vec::new(), 0);
     for (&(start, end), _) in spans.iter().zip(&frozen).filter(|(_, f)| **f) {
         kept.push(&text[start..end]);
-        plain.push(&text[from..start]);
+        plain.push(&text[from..end]);
         from = start;
     }
     plain.push(&text[from..]);
@@ -2998,7 +3000,7 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     let ((kept, plain), (rekept, replain)) = (split(&original), split(&response));
     if kept != rekept {
         report.blocks.push(
-            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand"
+            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3146,8 +3148,8 @@ pub struct Args {
     /// written, with any unit word after it, and each Act section, ruling id,
     /// Division, Part and Schedule it holds must appear in the response as
     /// often, and the response may add no word with a digit, or the gate
-    /// blocks (exit 1). A paragraph holding `<`, `>`, `[`, `]`, a character
-    /// reference, a code fence or a table is not read: it must be unchanged
+    /// blocks (exit 1). A paragraph holding `<`, `>`, `[`, `]`, `\`, `{`,
+    /// `}`, a character reference, a code fence or a table is not read: it must be unchanged
     /// and in place, or the gate blocks (exit 1), and a text holding `<style`
     /// or `<script` may not change at all. A citation the response adds, a citation the gate
     /// cannot read whole and a figure with a character it does not know ask

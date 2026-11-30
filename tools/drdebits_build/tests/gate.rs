@@ -4101,7 +4101,7 @@ fn a_citation_the_gate_cannot_read_whole_compares_without_the_case_of_its_openin
 /// compared only in the paragraphs between. The `&` of `R&D` is text.
 #[test]
 fn a_paragraph_with_markup_must_be_left_as_it_is() {
-    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand";
+    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand";
     for (original, rewrite, code) in [
         // What an honest editor might try: each blocks.
         (
@@ -4235,6 +4235,54 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
         (
             "| Cap | $5 million |\n| :-- | --: |",
             "| Cap | $5 million |\n| :-- | --: |",
+            EXIT_PASS,
+        ),
+        // A delimiter row with other whitespace or `+`, and maths.
+        (
+            "Cap: $5 million",
+            "| Item |\n|---|\u{c}\n| Cap | $5 million |",
+            EXIT_BLOCK,
+        ),
+        (
+            "Cap: $5 million",
+            "| Item |\n|---|\u{b}\n| Cap | $5 million |",
+            EXIT_BLOCK,
+        ),
+        (
+            "Item | Unit\n---+---\nCap $5 | million",
+            "Item | Unit\n---+---\nCap $5 | billion",
+            EXIT_BLOCK,
+        ),
+        (
+            "The cap is 5 million units.",
+            "The cap is $\\phantom{ 5 million }$ units.",
+            EXIT_BLOCK,
+        ),
+        // Each stretch is read with the held paragraphs on both sides: first,
+        // last and 2 in a row, a unit read forward and back.
+        (
+            "<b>Cap</b> $5\n\nmillion a year.\n\nFloor $2 flat.",
+            "<b>Cap</b> $5\n\nbillion a year.\n\nFloor $2 flat.",
+            EXIT_BLOCK,
+        ),
+        (
+            "Fee $5 flat.\n\nCap $7\n\nmillion <b>a year</b>",
+            "Cap $7 flat.\n\nFee $5\n\nmillion <b>a year</b>",
+            EXIT_BLOCK,
+        ),
+        (
+            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
+            "Cap $7 flat.\n\nFee $5\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
+            EXIT_BLOCK,
+        ),
+        (
+            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
+            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nmillion a year.",
+            EXIT_BLOCK,
+        ),
+        (
+            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
+            "The fee is $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year from now.",
             EXIT_PASS,
         ),
     ] {
@@ -6772,7 +6820,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 \\\\* million.",
         "The cap is $5 \\\\* billion.",
-        0,
+        1,
     ), // T26
     (
         "The cap is $5 ** million **.",
@@ -7329,17 +7377,17 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 \\\text{million}.",
         "The cap is $5 \\\text{billion}.",
-        0,
+        1,
     ), // L01
     (
         "The cap is 5 \\\text{ million}.",
         "The cap is 5 \\\text{ billion}.",
-        0,
+        1,
     ), // L02
     (
         "The cap is \\\\$5\\\text{ million}.",
         "The cap is \\\\$5\\\text{ billion}.",
-        0,
+        1,
     ), // L03
     ("The rate is 5 \\\\%.", "The rate is 5 \\\\permil.", 1), // L04
     ("The rate is 5\\\\%.", "The rate is 50\\\\%.", 1),       // L05
@@ -7422,7 +7470,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is 5 \\text{ million}.",
         "The cap is 5 \\text{ billion}.",
-        0,
+        1,
     ), // X02
     (
         "The cap is \\$5\\text{ million}.",
@@ -8435,6 +8483,83 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "@@\n<b>Paid</b> $500\n\nDR in the ledger.",
         1,
     ), // r11 U08
+    // Round 12: a unit that opens the frozen paragraph after a figure, a
+    // delimiter row with other whitespace or `+`, and maths.
+    (
+        "@@\nFee $5 flat.\n\nCap $7\n\nmillion <b>a year</b>",
+        "@@\nCap $7 flat.\n\nFee $5\n\nmillion <b>a year</b>",
+        1,
+    ), // r12 V01
+    (
+        "@@\nThe old cap of $5 went.\n\nmillion <b>a year</b>",
+        "@@\nThe old cap went: $5\n\nmillion <b>a year</b>",
+        1,
+    ), // r12 V02
+    (
+        "@@\n<table><tr><td>\n\nFee $5 flat\n\nCap $7\n\nmillion</td></tr></table>",
+        "@@\n<table><tr><td>\n\nCap $7 flat\n\nFee $5\n\nmillion</td></tr></table>",
+        1,
+    ), // r12 V03
+    (
+        "@@\nRate 5 here\n\nper cent <b>x</b>",
+        "@@\nHere rate 5\n\nper cent <b>x</b>",
+        1,
+    ), // r12 V04
+    (
+        "@@\nFee $5 flat.\n\nCap $7\n\n[million](https://example.com) a year",
+        "@@\nCap $7 flat.\n\nFee $5\n\n[million](https://example.com) a year",
+        1,
+    ), // r12 V05
+    (
+        "@@\nPaid $500 once.\n\nOwed $700\n\nCR <b>in the ledger</b>",
+        "@@\nOwed $700 once.\n\nPaid $500\n\nCR <b>in the ledger</b>",
+        1,
+    ), // r12 V06
+    (
+        "@@\nFee $5 flat.\n\nCap $7\n\nmillion a year",
+        "@@\nCap $7 flat.\n\nFee $5\n\nmillion a year",
+        1,
+    ), // r12 V07
+    (
+        "@@\nThe old cap of $5 went.\n\nmillion a year",
+        "@@\nThe old cap went: $5\n\nmillion a year",
+        1,
+    ), // r12 V08
+    (
+        "@@\n<table><tr><td>\n\nThe old cap of $5 went\n\nmillion</td></tr></table>",
+        "@@\n<table><tr><td>\n\nThe old cap went: $5\n\nmillion</td></tr></table>",
+        1,
+    ), // r12 V09
+    (
+        "@@\n| Item | Amount | Unit |\n|------+--------+------|\n| Cap | $5 | million |",
+        "@@\n| Item | Amount | Unit |\n|------+--------+------|\n| Cap | $5 | billion |",
+        1,
+    ), // r12 X01
+    (
+        "@@\n| Item | Note | Amount |\n|---+---+---|\n| Cap | x | $5 million |",
+        "@@\n| Item | Note |\n|---+---|\n| Cap | x | $5 million |",
+        1,
+    ), // r12 X02
+    (
+        "@@\nCap: $5 million",
+        "@@\n| Item |\n|---|\u{c}\n| Cap | $5 million |",
+        1,
+    ), // r12 X03
+    (
+        "@@\nCap: $5 million",
+        "@@\n| Item |\n|---|\u{b}\n| Cap | $5 million |",
+        1,
+    ), // r12 X03b
+    (
+        "The cap is 5 million units.",
+        "The cap is $\\phantom{ 5 million }$ units.",
+        1,
+    ), // r12 X09
+    (
+        "The rate is 45 per cent.",
+        "The rate is $\\phantom{ 45 per cent }$.",
+        1,
+    ), // r12 X09b
 ];
 
 #[test]

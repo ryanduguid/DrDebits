@@ -174,17 +174,25 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
-rewrites, failing closed. It does not read markup, and it never lets a rewrite
-edit a paragraph that holds markup characters, square brackets or a table. A
-paragraph (a run of lines between blank lines) that holds `<`, `>`, `[`, `]`, a
-character reference (`&nbsp;`, `&#160;`, or `&copy` and the other names a
-browser reads with no `;`), a line that opens a code fence or a table's
-delimiter row (a line of only `|`, `-`, `:`, spaces and tabs with at least one
-`-` and one `|`) must stay exactly as written, in the same place among the
-others: changing, adding, removing, splitting, joining or moving one blocks
-(exit 1) with one message. So a paragraph with a link, image, footnote, link
-definition, `[//]: #` comment or table is never edited, and a table is held
-whole. A text that holds `<style` or `<script`, in any case, is never edited:
+rewrites, failing closed. Its guarantee is about how GitHub renders
+GitHub-flavoured Markdown; other renderers (pandoc's attributes, YAML blocks
+and fenced divs among them), external stylesheets (`<link rel="stylesheet">`)
+and malformed HTML (a tag left open, such as `<div title="`) are outside it.
+A stylesheet link or open tag holds a `<`, so its own paragraph is held and
+cannot change; what is outside the guarantee is its effect on the other
+paragraphs, which a stylesheet can hide and an open tag can swallow, and which
+the check still reads as plain text. It does not read
+markup, and it never lets a rewrite edit a paragraph that holds markup
+characters, square brackets, braces, a backslash or a table. A paragraph (a
+run of lines between blank lines) that holds `<`, `>`, `[`, `]`, `\`, `{`,
+`}`, a character reference (`&nbsp;`, `&#160;`, or `&copy` and the other
+names a browser reads with no `;`), a line that opens a code fence or a
+table's delimiter row (a line of only `|`, `+`, `-`, `:` and whitespace with
+at least one `-` and one `|` or `+`) must stay exactly as written, in the same
+place among the others: changing, adding, removing, splitting, joining or
+moving one blocks (exit 1) with one message. So a paragraph with a link,
+image, footnote, link definition, `[//]: #` comment, maths (`$\phantom{5}$`)
+or table is never edited, and a table is held whole. A text that holds `<style` or `<script`, in any case, is never edited:
 any difference between the 2 texts blocks. The `&` in `R&D`, `P&L`, `M&A` or
 `AT&T` is text. A paragraph that opens with a space or tab can belong to a list
 or code block opened above it, so when it is held, each paragraph back to the
@@ -192,11 +200,12 @@ last that opens at the margin is held too. So an honest edit to such a
 paragraph blocks, for example rewording a quoted paragraph (`> The cap is $5
 million.`), a paragraph with `income < $18,200`, a link or a footnote mark, or
 one with a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
-million.`). Edit those paragraphs by hand; the check reads the rest. What
-follows applies to the other paragraphs. They are compared stretch by stretch
-between the held paragraphs, so a figure may not move past one; each stretch is
-read together with the held paragraph before it, so a figure that ends a held
-paragraph keeps the unit word that opens the next paragraph. The check reads
+million.`). Edit those paragraphs by hand; the check reads the rest. The
+other paragraphs are compared stretch by stretch between the held paragraphs,
+so a figure may not move past one. Each stretch is read together with the held
+paragraphs before and after it, so a figure that ends a paragraph keeps the
+unit word that opens the next, held or not, and what follows applies to the
+held paragraphs' own figures too. The check reads
 each dash and minus sign (`–`, `—`, `−` and Unicode's other dashes) as `-` and
 removes a break after an ASCII letter (a soft hyphen, a zero-width non-joiner
 and the line break after a hyphen that ends a line before a letter, so `thou-`
@@ -211,8 +220,8 @@ brackets and `($20,000` loses its `(`. A unit word after a figure is part of it,
 by one rule. The check takes the next word after the figure and skips, at its
 start, any quotation, emphasis or code mark, bracket, `~`, `|` and other ASCII
 punctuation but `%`; it then takes the word's run of ASCII letters, or one `%`,
-and ignores whatever follows the run (a dash, slash, bracket, pipe, link target
-or possessive). A hyphen inside the run joins its letters when they then make a
+and ignores whatever follows the run (a dash, slash, bracket, pipe or
+possessive). A hyphen inside the run joins its letters when they then make a
 listed word and the 2 parts are no 2-word unit, so `thou-sand` and `mi-llion`
 read as `thousand` and `million`, whilst `per-cent` stays 2 words. If the run,
 in any case, is on the closed lists below, it joins the figure written as that
@@ -220,7 +229,7 @@ run alone, so `**$5** million`, `$5 million—indexed` and
 `$5` with `million` on the next line are each `$5 million`. A 2-word unit's second word is read the same way,
 after a hyphen in the first (`per-cent`) or, when only marks follow the first
 word's letters, from the next word (`5 **per cent**`). Marks trimmed from the
-figure's end, and marks and link targets after a unit's letters, never part the
+figure's end, and marks after a unit's letters, never part the
 words; sentence punctuation (`$5, million`), or
 anything else after a unit's letters, ends the figure. Brackets follow one
 rule: a bracket at an edge is kept only when its partner is on the other side,
@@ -265,13 +274,15 @@ A Division, Subdivision, Part or Schedule, abbreviated, plural or in lower case
 (`Div 7A`, `divisions 40 and 43`, `Pt IVA`), compares by its word and id, so
 `Div 7A` keeps `Division 7A` but `Part IVB` does not keep `Part IVA`. The check
 does not read figures in words (`fifteen per cent`); a word or sign before a
-figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`),
+figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`)
+or which words are struck through (`~~The old cap of $5 million~~ The cap is $6
+million.` to `The old cap of $5 million ~~The cap is $6 million.~~`),
 currency codes (`AUD 1,000` to `USD 1,000`), a sign set apart by a space (`+
 7%` to `- 7%`), a month before the day
-(`October 31`) or a ruling series the authorities check does not read
-(`SMSFR 2008/1` to `SMSFD 2008/1`); a
+(`October 31`) or a ruling series or court the authorities check does not read
+(`SMSFR 2008/1` to `SMSFD 2008/1`, `(2019) 266 CLR 1` to `(2019) 266 FCR 1`); a
 unit that is not the very next word, as after another word (`90 business days`,
-`$5 full percentage points`, `5 \text{ million}`),
+`$5 full percentage points`),
 after sentence punctuation (`$5, million`) or after a `|` set apart by spaces
 in text with no table delimiter row (`| 5 | million |`); a word after a figure or unit outside the lists
 (`$300 per person`, `$5 million-dollar` to `million-euro`, `4.5% p.a.` to `4.5%
