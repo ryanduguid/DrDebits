@@ -2458,35 +2458,128 @@ static ANY_DASH: LazyLock<regex::Regex> =
 /// before it reads anything (see `readings`).
 static QUOTED: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:>[ \t]*)+").expect("pattern"));
+/// The `QUOTED` marks set apart by a blank or ending the line, so a `>` glued
+/// to the next character (`>$18,200`) stays text.
+static QUOTED_APART: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:>(?:[ \t]+|\r?$))+").expect("pattern"));
 /// A well-formed HTML tag: `<` or `</`, a name, then attributes after
 /// whitespace (`name`, `name=value`, `name="..."` or `name='...'`, a quoted
-/// value holding no `<`), an optional `/` and `>`. No match holds a second
-/// `<`, so each ends at or before the next `<`.
+/// value holding no `<`), an optional `/` and `>`. Inside a tag, a run of
+/// quote marks that opens a line is whitespace, so a tag split across quoted
+/// lines (`<span class="u"` then `> > >million`) is whole. No match holds a
+/// second `<`, so each ends at or before the next `<`.
 static MARKUP: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r#"</?[A-Za-z][A-Za-z0-9_.:-]*(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'|[^\s"'=<>`]+))?)*\s*/?>"#,
-    )
+    let gap = r"(?:\s|(?m:^)[ \t]*(?:>[ \t]*)+)";
+    regex::Regex::new(&format!(
+        r#"</?[A-Za-z][A-Za-z0-9_.:-]*(?:{gap}+[^\s"'<>/=]+(?:{gap}*={gap}*(?:"[^"<]*"|'[^'<]*'|[^\s"'=<>`]+))?)*{gap}*/?>"#
+    ))
     .expect("pattern")
 });
+/// A span a browser may read as a tag, comment or declaration, whatever it
+/// holds: `<` and a letter, `/`, `!` or `?`, to the next `>`.
+static LOOSE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"<[A-Za-z/!?][^>]*>").expect("pattern"));
+/// A character reference: `&#` and decimal digits, `&#x` and hex digits, or
+/// `&` and a name, with any `;` after it (see `referenced`).
+static REFERENCE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"&(?:#([0-9]+);?|#[xX]([0-9A-Fa-f]+);?|([A-Za-z][A-Za-z0-9]*;?))")
+        .expect("pattern")
+});
+/// The named character references the preserve check decodes, each white
+/// space or a number character, and whether a browser also reads it with no
+/// `;` (and before more letters, as in `&nbspper`).
+const NAMED: [(&str, char, bool); 35] = [
+    ("nbsp", '\u{a0}', true),
+    ("NonBreakingSpace", '\u{a0}', false),
+    ("ensp", '\u{2002}', false),
+    ("emsp", '\u{2003}', false),
+    ("emsp13", '\u{2004}', false),
+    ("emsp14", '\u{2005}', false),
+    ("numsp", '\u{2007}', false),
+    ("puncsp", '\u{2008}', false),
+    ("thinsp", '\u{2009}', false),
+    ("ThinSpace", '\u{2009}', false),
+    ("hairsp", '\u{200a}', false),
+    ("VeryThinSpace", '\u{200a}', false),
+    ("MediumSpace", '\u{205f}', false),
+    ("ThickSpace", '\u{205f}', false),
+    ("Tab", '\t', false),
+    ("NewLine", '\n', false),
+    ("half", '½', false),
+    ("frac12", '½', true),
+    ("frac13", '⅓', false),
+    ("frac14", '¼', true),
+    ("frac15", '⅕', false),
+    ("frac16", '⅙', false),
+    ("frac18", '⅛', false),
+    ("frac23", '⅔', false),
+    ("frac25", '⅖', false),
+    ("frac34", '¾', true),
+    ("frac35", '⅗', false),
+    ("frac38", '⅜', false),
+    ("frac45", '⅘', false),
+    ("frac56", '⅚', false),
+    ("frac58", '⅝', false),
+    ("frac78", '⅞', false),
+    ("sup1", '¹', true),
+    ("sup2", '²', true),
+    ("sup3", '³', true),
+];
 /// A break after an ASCII letter that the preserve check removes first, so
 /// the word reads whole: a soft hyphen, a zero-width non-joiner, `&shy;`,
 /// `&zwnj;` or `<wbr>`, and the line break after a hyphen that ends a line
-/// when the next line starts with a letter (`thou-` and `sand` read as
-/// `thou-sand`).
+/// when the next line, past any quote marks, starts with a letter (`thou-`
+/// and `sand` read as `thou-sand`).
 static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"([A-Za-z])(?:\x{AD}|\x{200C}|&shy;|&zwnj;|<wbr\s*/?>|(-)[ \t]*\r?\n[ \t]*([A-Za-z]))",
+        r"([A-Za-z])(?:\x{AD}|\x{200C}|&shy;|&zwnj;|<wbr\s*/?>|(-)[ \t]*\r?\n[ \t]*(?:>[ \t]*)*([A-Za-z]))",
     )
     .expect("pattern")
 });
 
-/// `text` with each `MARKUP` match removed, or made a space where it parts 2
+/// `text` with each character reference to white space read as a space and
+/// each to a number character read as that character (`&nbsp;`, `&#xA0;`,
+/// `&#189;`, `&frac12;`, as a browser reads them); any other reference stays
+/// as written.
+fn referenced(text: &str) -> String {
+    REFERENCE
+        .replace_all(text, |c: &regex::Captures| {
+            // A browser reads `&#128;` to `&#159;` as other characters.
+            let number = |digits: Option<regex::Match>, radix| {
+                digits
+                    .and_then(|d| u32::from_str_radix(d.as_str(), radix).ok())
+                    .filter(|n| !(0x80..=0x9f).contains(n))
+                    .and_then(char::from_u32)
+            };
+            let (found, rest) = match c.get(3).map(|m| m.as_str()) {
+                None => (number(c.get(1), 10).or_else(|| number(c.get(2), 16)), ""),
+                Some(body) => NAMED
+                    .iter()
+                    .filter(|&&(name, _, bare)| {
+                        body.strip_suffix(';') == Some(name) || (bare && body.starts_with(name))
+                    })
+                    .max_by_key(|(name, ..)| name.len())
+                    .map_or((None, ""), |&(name, found, _)| {
+                        let rest = &body[name.len()..];
+                        (Some(found), if rest == ";" { "" } else { rest })
+                    }),
+            };
+            match found {
+                Some(found) if found.is_whitespace() => format!(" {rest}"),
+                Some(found) if found.is_numeric() => format!("{found}{rest}"),
+                _ => c[0].to_string(),
+            }
+        })
+        .into_owned()
+}
+
+/// `text` with each `markup` match removed, or made a space where it parts 2
 /// letters or digits (`million<br>now`, `$1</td><td>2,000`), so a tag neither
 /// joins nor parts the words around it.
-fn unmarked(text: &str) -> String {
+fn unmarked(text: &str, markup: &regex::Regex) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for found in MARKUP.find_iter(text) {
+    for found in markup.find_iter(text) {
         out.push_str(&text[last..found.start()]);
         let before = out.chars().next_back();
         let after = text[found.end()..].chars().next();
@@ -2503,15 +2596,20 @@ fn unmarked(text: &str) -> String {
 }
 
 /// The readings of a text that the preserve check compares (see the module
-/// comment), each with every dash and minus sign read as `-` and its `QUOTED`
-/// marks and each `SOFT_BREAK` removed: (A) then each tag removed (see
+/// comment), each with its character references read (see `referenced`),
+/// every dash and minus sign read as `-` and each `SOFT_BREAK` removed, and
+/// but for E its `QUOTED` marks removed: (A) then each tag removed (see
 /// `unmarked`), so a figure and a unit parted only by tags read together;
 /// (B) with no tag removed, so every other `<` and `>` is text and a
 /// comparison stays with its figure (`income <threshold and tax >$18,200`);
 /// (C) as A, but with the tags removed before the `QUOTED` marks, for a tag
 /// whose `>` opens a line (`<span class="u"` then `>million`), which A reads
-/// as a quote mark.
-fn readings(text: &str) -> [String; 3] {
+/// as a quote mark; (D) with each `LOOSE` span removed, for a span a browser
+/// reads as a tag or comment but `MARKUP` does not (`<a href=x?q=a>`,
+/// `<!-- note -->`); (E) as B, but with only the `QUOTED_APART` marks
+/// removed, so a line that opens `>$18,200` keeps its `>`.
+fn readings(text: &str) -> [String; 5] {
+    let text = &referenced(text);
     let soft = |text: &str| {
         SOFT_BREAK
             .replace_all(&ANY_DASH.replace_all(text, "-"), "${1}${2}${3}")
@@ -2519,8 +2617,10 @@ fn readings(text: &str) -> [String; 3] {
     };
     let unquoted = |text: &str| soft(&QUOTED.replace_all(text, ""));
     let written = unquoted(text);
-    let tags_first = unquoted(&unmarked(&soft(text)));
-    [unmarked(&written), written, tags_first]
+    let tags_first = unquoted(&unmarked(&soft(text), &MARKUP));
+    let (tags, loose) = (unmarked(&written, &MARKUP), unmarked(&written, &LOOSE));
+    let apart = soft(&QUOTED_APART.replace_all(text, ""));
+    [tags, written, tags_first, loose, apart]
 }
 /// What the preserve check trims from the end of a word: sentence punctuation.
 const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
@@ -2921,10 +3021,19 @@ fn stated_citations(text: &str) -> Vec<(String, Option<Authority>)> {
 }
 
 /// What a citation compares by: its read form where the gate reads it, else
-/// its text as written.
-fn citation_key((written, read): &(String, Option<Authority>)) -> (bool, &str) {
-    read.as_ref()
-        .map_or((false, written.as_str()), |a| (true, a.0.as_str()))
+/// its text as written with the letters that open it in lower case, so
+/// `Section 8-1` at a sentence's start keeps `section 8-1`.
+fn citation_key((written, read): &(String, Option<Authority>)) -> (bool, String) {
+    read.as_ref().map_or_else(
+        || {
+            let word = written
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(written.len());
+            let (word, rest) = written.split_at(word);
+            (false, format!("{}{rest}", word.to_ascii_lowercase()))
+        },
+        |a| (true, a.0.clone()),
+    )
 }
 
 /// The items of `from` that `to` does not hold, by `key` and counting each as

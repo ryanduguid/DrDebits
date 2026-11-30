@@ -174,28 +174,39 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
-rewrites, failing closed. It reads each dash and minus sign (`–`, `—`, `−` and
-Unicode's other dashes) as `-` and removes the `>` marks that open a quoted
-line (before citations are read too, so a line that opens `>$18,200` loses its
-`>`) and a break after an ASCII letter (a soft hyphen, a zero-width
+rewrites, failing closed. It reads a character reference to white space as a
+space (`&nbsp;`, `&#160;`, `&#xA0;`, `&thinsp;` and HTML's other named
+spaces) and one to a number character as that character (`&#xBD;` and
+`&frac12;` are `½`), as a browser does; it does not decode any other
+reference (`&amp;`, `&hellip;`, `&#x25;`). It reads each dash and minus sign
+(`–`, `—`, `−` and Unicode's other dashes) as `-` and removes the `>` marks
+that open a quoted line (before citations are read too; reading E below keeps
+a `>` glued to the next character) and a break after an ASCII letter (a soft hyphen, a zero-width
 non-joiner, `&shy;`, `&zwnj;`, `<wbr>` and the line break after a hyphen that
-ends a line before a letter, so `thou-` then `sand` on the next line is
-`thou-sand`). A `<...>` span can be read more than one way: `<span
+ends a line before a letter, past any quote marks, so `thou-` then `sand` or
+`> sand` on the next line is `thou-sand`). A `<...>` span can be read more than one way: `<span
 class="u">` is a tag, but `income <threshold and tax >$18,200` is prose with
-2 comparisons. The check does not choose. It reads each text 3 ways and passes
+2 comparisons. The check does not choose. It reads each text 5 ways and passes
 only if the figures, units and signs agree between original and rewrite under
 every reading; a difference under any one blocks: (A) with each well-formed
 HTML tag removed, so a figure and a unit parted only by tags read together;
 (B) with every `<` and `>` kept as text, so a comparison stays with its figure;
 (C) as A, but with the tags removed before the quote marks, for a tag whose
-closing `>` opens a line, which A would read as a quote mark. A well-formed tag
-is `<` or `</`, a name, then only attributes set apart by whitespace (`name`,
-`name=value`, `name="..."` or `name='...'`, a quoted value holding no `<`), an
-optional `/` and `>`, whatever its name or attributes hold; it leaves a space
-where it parts 2 letters or digits (`million<br>now`, `$1</td><td>2,000`).
-Adding a reading can only turn a pass into a block, so the cost is false
-blocks, listed below, never a false pass. Text in `<del>` is read like any
-other, and an HTML comment is read as text. It then splits each text at
+closing `>` opens a line, which A would read as a quote mark; (D) with each
+span from `<` and a letter, `/`, `!` or `?` to the next `>` removed, for a
+span a browser reads as a tag, comment or declaration that is not well formed
+(`<a href=x?q=a>`, `<span title="a<b">`, `<!-- note -->`); (E) as B, but
+removing only the quote marks set apart by a blank or ending the line, so a
+line that opens `>$18,200` keeps its `>`. A well-formed tag is `<` or `</`, a
+name, then only attributes set apart by whitespace (`name`, `name=value`,
+`name="..."` or `name='...'`, a quoted value holding no `<`), an optional `/`
+and `>`, whatever its name or attributes hold; inside it, the quote marks that
+open a line are whitespace, so a tag split across quoted lines is whole. A
+removed tag leaves a space where it parts 2 letters or digits
+(`million<br>now`, `$1</td><td>2,000`). Adding a reading can only turn a pass
+into a block, so the cost is false blocks, listed below, never a false pass.
+Text in `<del>` is read like any other, and an HTML comment is read as text
+but in reading D. It then splits each text at
 whitespace, every Unicode space and no-break space included. A word that holds
 a digit or other number character of any script is a figure, compared exactly
 as written: nothing else inside it is removed, joined or read another way. Only its edges are trimmed,
@@ -212,7 +223,7 @@ listed word and the 2 parts are no 2-word unit, so `thou-sand` and `mi-llion`
 read as `thousand` and `million`, whilst `per-cent` stays 2 words. If the run,
 in any case, is on the closed lists below, it joins the figure written as that
 run alone, so `**$5** million`, `$5 [million](url)`, `$5 million—indexed`, a
-quoted `> $5` with `> million` on the next line and, in readings A and C, `$5
+quoted `> $5` with `> million` on the next line and, in readings A, C and D, `$5
 <span class="u">million</span>` are each `$5 million`. A 2-word unit's second word is read the same way,
 after a hyphen in the first (`per-cent`) or, when only marks follow the first
 word's letters, from the next word (`5 **per cent**`). Marks trimmed from the
@@ -238,9 +249,10 @@ letters start or end, a character other than printable ASCII, `€`, `£`, `¥`,
 `§` and curly quotation marks, such as a zero-width space or joiner, a combining
 mark or a letter of another script (a Cyrillic `і` in `million`), keeps that
 word as written in the figure, so it asks for review (exit 3) and blocks when
-changed; an HTML entity, autolink or LaTeX command there (`&nbsp;million`,
-`per&nbsp;cent`, `<https://x.test>million`, `\text{million}`) also keeps the
-word as written, so it blocks when changed. So `50 cents` and `50 dollars`, `31
+changed; a character reference the check does not decode, an autolink or a
+LaTeX command there (`&hellip;million`, `per&hellip;cent`,
+`<https://x.test>million`, `\text{million}`) also keeps the word as written, so
+that word blocks when changed. So `50 cents` and `50 dollars`, `31
 October` and `31 March`, `$300 per week` and `$300 per month`, `$500 CR` and
 `$500 DR`, `$5-million` and `$5-billion`, `.5%` and `5%`, `12A` and `12C`, and
 `10~15%` and `1015%` are different figures. Each figure in the original must
@@ -255,7 +267,9 @@ check reads, so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s
 8-1` of that Act but `s 8-1(1)` does not; one the rewrite drops or changes
 blocks, and one it adds asks for review (exit 3), and blocks too when it adds a
 figure (`TR 2021/1` adds `2021/1`). A citation the gate cannot read whole, such
-as `s 8-1 ITAA 1997` or `ss 8(3) and 8(4)`, asks for review even when unchanged.
+as `s 8-1 ITAA 1997` or `ss 8(3) and 8(4)`, asks for review even when unchanged;
+it compares as written but for the case of the letters that open it, so
+`Section 8-1` at a sentence's start keeps `section 8-1`.
 A Division, Subdivision, Part or Schedule, abbreviated, plural or in lower case
 (`Div 7A`, `divisions 40 and 43`, `Pt IVA`), compares by its word and id, so
 `Div 7A` keeps `Division 7A` but `Part IVB` does not keep `Part IVA`. The check
@@ -266,8 +280,7 @@ space (`+ 7%` to `- 7%`, `< $18,200` to `> $18,200`), a month before the day
 (`October 31`) or a ruling series or court the authorities check does not read
 (`SMSFR 2008/1` to `SMSFD 2008/1`, `[2019] FCA 123` to `[2019] FCAFC 123`); a
 unit that is not the very next word, as after another word (`90 business days`,
-`$5 full percentage points`, `$5 <!-- note -->million`, `$5 &ndash; million`,
-`5 \text{ million}`),
+`$5 full percentage points`, `$5 &ndash; million`, `5 \text{ million}`),
 after sentence punctuation (`$5, million`) or in
 the next table cell (`| 5 | million |`, and a debit or credit in a column of
 its own, `| 500 | DR |`); a word after a figure or unit outside the lists
@@ -275,8 +288,9 @@ its own, `| 500 | DR |`); a word after a figure or unit outside the lists
 p.m.`, `(1,200 AUD)` to `1,200 AUD`, as the brackets pair over listed units
 only); a unit word split by an apostrophe or one of the other characters above,
 which is read up to it (`$5 mi’llion` to `$5 bi’llion`), or by a tag, which
-parts it (`$5 <b>mi</b>llion`); a unit after a span that is no well-formed tag
-(`$5 <span title="a<b">million</span>`, `$5 <span <b>million</b>`); a second unit after a
+parts it (`$5 <b>mi</b>llion`); a unit after a word that a character
+reference the check does not decode joins to a unit (`$5 million&hellip;per
+year` to `per month`); a second unit after a
 link target with a title (`$5 [million](url "t") per year` to `per month`);
 square brackets around
 a figure and its unit (`[$500 million]` is `$500 million`); a bracket set apart
@@ -293,8 +307,15 @@ footnote mark (`$5 million.[^1]`), a tag that touches a figure or stands
 between a figure and its unit added, removed or changed (`<b>$5</b>` for
 `**$5**`, `<b>$5 million</b>` for `<i>$5 million</i>`, `$5 <span
 class="u">million</span>` for `$5 million`, `<td>$1,200</td><td>$500</td>` for
-the same cells set apart, and `$5 <b>` for `$5 <i>`, as `b` is also a unit
-word), as reading B takes each tag as text, a figure broken after a hyphen at a
+the same cells set apart, and `$5 <b>` for `$5 <i>` or `5 million
+<b>today</b>` for `5 million **today**`, as `b` is also a unit word), as
+reading B takes each tag as text, a tag holding a digit changed or removed
+anywhere (`<h2>Scope</h2>` for `<h3>Scope</h3>` or `Scope`, `<td
+colspan="2">in total</td>` for `in total`), as reading B reads the tag as a
+figure, a quoted line that opens with a `>` glued to a figure turned into
+prose (`>$5 million is the cap.` for `$5 million is the cap.`) and a line that
+opens `>$18,200` joined to the line before (`income` then `>$18,200` for
+`income >$18,200`), as reading E keeps that `>` and the others remove it, a figure broken after a hyphen at a
 line's end before a digit (`NAT-` then `1234` for `NAT-1234`), a numbered list
 turned into prose and a renumbered heading; `part I` in ordinary prose reads as `Part I`, and a listed
 word that is no unit joins its figure (`2026 Dr Smith`, `2026 may`). A

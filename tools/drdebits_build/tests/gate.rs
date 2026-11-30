@@ -4074,6 +4074,78 @@ fn a_citation_the_gate_cannot_read_whole_asks_for_review_even_when_unchanged() {
 }
 
 #[test]
+fn a_citation_the_gate_cannot_read_whole_compares_without_the_case_of_its_opening_word() {
+    for (original, rewrite, code) in [
+        (
+            "Lodge by 31 October 2026 (section 8-1 applies).",
+            "Section 8-1 applies; lodge by 31 October 2026.",
+            EXIT_REVIEW,
+        ),
+        ("See s 8-1 ITAA 1997.", "See S 8-1 ITAA 1997.", EXIT_REVIEW),
+        (
+            "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            "See Paragraph (A) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
+            EXIT_BLOCK,
+        ),
+    ] {
+        assert_eq!(
+            preserved(original, rewrite).verdict().1,
+            code,
+            "{original} -> {rewrite}"
+        );
+    }
+}
+
+/// A character reference to white space reads as a space and one to a number
+/// character as that character, as a browser reads them; any other stays as
+/// written.
+#[test]
+fn the_preserve_check_reads_character_references_to_spaces_and_numbers() {
+    for (original, rewrite, code) in [
+        (
+            "$5 million&nbsp;per year.",
+            "$5 million&nbsp;per month.",
+            EXIT_BLOCK,
+        ),
+        (
+            "$5 million&#160;a year.",
+            "$5 million&#xa0;a month.",
+            EXIT_BLOCK,
+        ),
+        (
+            "$5 million&nbspper year.",
+            "$5 million&nbspper month.",
+            EXIT_BLOCK,
+        ),
+        (
+            "$5 million&thinsp;per year.",
+            "$5 million per month.",
+            EXIT_BLOCK,
+        ),
+        (
+            "$5 million&nbsp;per year.",
+            "$5 million&#X2009;per year.",
+            EXIT_PASS,
+        ),
+        ("$5&nbsp;million", "$5 million", EXIT_PASS),
+        ("$5&#133;million", "$5 million", EXIT_BLOCK),
+        ("Take &#xBD; of it.", "Take &#xBC; of it.", EXIT_BLOCK),
+        ("Take &frac12; of it.", "Take &#189; of it.", EXIT_REVIEW),
+        ("Take &frac12x; of it.", "Take ½x; of it.", EXIT_REVIEW),
+        ("Take &#x35;0%.", "Take 50%.", EXIT_PASS),
+        ("Take 5&#x25; of it.", "Take 5% of it.", EXIT_BLOCK),
+        ("Take 5&#99999999999; of it.", "Take 5 of it.", EXIT_BLOCK),
+        ("5 &amp; 6", "5 &amp; 6", EXIT_PASS),
+    ] {
+        assert_eq!(
+            preserved(original, rewrite).verdict().1,
+            code,
+            "{original} -> {rewrite}"
+        );
+    }
+}
+
+#[test]
 fn the_preserve_check_names_a_changed_figure_as_written() {
     for (original, rewrite, dropped) in [
         (
@@ -4601,7 +4673,7 @@ const UNITS: [&str; 24] = [
 ];
 
 /// Marks a unit may be wrapped in, as an opening and a closing part.
-const WRAPS: [(&str, &str); 26] = [
+const WRAPS: [(&str, &str); 29] = [
     ("", ""),
     ("**", "**"),
     ("*", "*"),
@@ -4628,6 +4700,9 @@ const WRAPS: [(&str, &str); 26] = [
     ("<td colspan=2 align=right>", "</td>"),
     ("<cr>", "</cr>"),
     ("<i class=m>", "</i>"),
+    ("<span class=\"u\"\n> > >", "</span>"),
+    ("<a href=https://x.test/?q=a>", "</a>"),
+    ("&nbsp;", "&#xA0;"),
 ];
 
 /// Breaks the check reads past, for insertion between 2 letters of a unit.
@@ -4740,28 +4815,58 @@ fn the_preserve_help_names_each_exit_status() {
     }
 }
 
-/// The preserve check reads a text once, so a megabyte of prose dense with
-/// figures, citations and unknown digits must take under 2 s in a release
-/// build; a debug or coverage build gets 120 s.
+/// The preserve check reads a text in time linear in its length: a megabyte
+/// must take under 8 times as long as a quarter of it (4 times when linear,
+/// 16 when quadratic), each the best of 3 runs in a release build, so load on
+/// the machine slows both alike. A run must also end within 20 s in a release
+/// build and 120 s in a debug or coverage build, which runs each once.
 #[test]
 fn the_preserve_check_reads_a_megabyte_in_linear_time() {
-    let line = "Pay $1,100 (10% GST) by 31 October 2026 under s 8-1 of the Income Tax Assessment Act 1997, Divisions 40 and 43 and TR 2021/1; 17 17 17 \u{966}\u{967}.\n";
-    let text = line.repeat(1_000_000 / line.len() + 1);
-    let started = std::time::Instant::now();
-    let report = preserved(&text, &text);
-    let seconds = started.elapsed().as_secs_f64();
-    assert_eq!(report.blocks, Vec::<String>::new());
-    assert_eq!(report.reviews.len(), 1, "{:?}", report.reviews);
-    let bound = if cfg!(debug_assertions) { 120.0 } else { 2.0 };
-    assert!(seconds < bound, "{seconds} s");
-    println!("1 MB preserve check: {seconds:.3} s");
-    // Link-target openings with no `)` after a unit, each searched once.
-    let text = format!("$5 million{}", "](".repeat(500_000));
-    let started = std::time::Instant::now();
-    assert_eq!(preserved(&text, &text).blocks, Vec::<String>::new());
-    let seconds = started.elapsed().as_secs_f64();
-    assert!(seconds < bound, "{seconds} s");
-    println!("1 MB of link-target openings: {seconds:.3} s");
+    let (runs, bound) = if cfg!(debug_assertions) {
+        (1, 120.0)
+    } else {
+        (3, 20.0)
+    };
+    // The fastest of `runs` runs on a text checked against itself, and how
+    // many reviews it asks for.
+    let best = |text: &str| {
+        let (mut fastest, mut reviews) = (f64::INFINITY, 0);
+        for _ in 0..runs {
+            let started = std::time::Instant::now();
+            let report = preserved(text, text);
+            fastest = fastest.min(started.elapsed().as_secs_f64());
+            assert_eq!(report.blocks, Vec::<String>::new());
+            reviews = report.reviews.len();
+        }
+        (fastest, reviews)
+    };
+    // Prose dense with figures, citations and unknown digits (one review),
+    // link-target openings with no `)` after a unit, each searched once, and
+    // `<a ` with no `>`, which no tag closes: each a part repeated between a
+    // start and an end.
+    let texts = [
+        (
+            "prose",
+            "",
+            "Pay $1,100 (10% GST) by 31 October 2026 under s 8-1 of the Income Tax Assessment Act 1997, Divisions 40 and 43 and TR 2021/1; 17 17 17 \u{966}\u{967}.\n",
+            "",
+            1,
+        ),
+        ("link-target openings", "$5 million", "](", "", 0),
+        ("unclosed tags", "$5 ", "<a ", "million", 0),
+    ];
+    for (name, start, part, end, reviews) in texts {
+        let text = |bytes: usize| format!("{start}{}{end}", part.repeat(bytes / part.len() + 1));
+        let (quarter, _) = best(&text(250_000));
+        let (whole, asked) = best(&text(1_000_000));
+        assert_eq!(asked, reviews, "{name}");
+        assert!(whole < bound, "{name}: {whole} s");
+        assert!(
+            whole < 8.0 * quarter,
+            "{name}: {whole} s, a quarter {quarter} s"
+        );
+        println!("1 MB of {name}: {whole:.3} s, a quarter {quarter:.3} s");
+    }
 }
 
 /// Each original and rewrite from the reviews of the preserve check and its
@@ -6222,8 +6327,8 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 <!-- cap -->million.",
         "The cap is $5 <!-- cap -->billion.",
-        0,
-    ), // T08, stated: a comment is a word before the unit
+        1,
+    ), // T08
     (
         "The cap is $5 <font color=\"red\">million</font>.",
         "The cap is $5 <font color=\"red\">billion</font>.",
@@ -6998,7 +7103,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "Section 5 a person may rely on.",
         "A person may rely on section 5.",
-        1,
+        3,
     ), // O23
     ("There are 3 points to note.", "Note 3 points.", 0),        // O24
     (
@@ -7273,22 +7378,22 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "@@Tax applies where income is\n>$18,200.",
         "@@Tax applies where income is\n$18,200.",
-        0,
+        1,
     ), // A16
     (
         "The cap is $5 <!--note-->million.",
         "The cap is $5 <!--note-->billion.",
-        0,
+        1,
     ), // A17
     (
         "The cap is $5 <!-- x --> million.",
         "The cap is $5 <!-- x --> billion.",
-        0,
+        1,
     ), // A18
     (
         "The cap is $5 &nbsp; million.",
         "The cap is $5 &nbsp; billion.",
-        0,
+        1,
     ), // A19
     ("The cap is $5 mil\u{ad}lion.", "The cap is $5 million.", 0), // A20
     ("The cap is $5\u{ad}000.", "The cap is $5\u{ad}000.", 3), // A22
@@ -7639,6 +7744,165 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "@@> The cap is $5 <span class=\"u\"\n> >billion</span>.",
         1,
     ), // H06
+    // Round 9: a tag split across quoted lines, a span a browser reads as a
+    // tag but `MARKUP` does not, a line that opens `>$18,200`, and character
+    // references to white space and numbers.
+    (
+        "@@> > The cap is $5 <span class=\"u\"\n> > >million</span>.",
+        "@@> > The cap is $5 <span class=\"u\"\n> > >billion</span>.",
+        1,
+    ), // U15
+    (
+        "@@> The cap is $5 <span class=\"u\"\n> > million</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n> > billion</span>.",
+        1,
+    ), // U16
+    (
+        "@@> > The cap is $5 <span class=\"u\"\n> > > million</span>.",
+        "@@> > The cap is $5 <span class=\"u\"\n> > > billion</span>.",
+        1,
+    ), // U22
+    (
+        "@@>> The cap is $5 <span class=\"u\"\n>> >million</span>.",
+        "@@>> The cap is $5 <span class=\"u\"\n>> >billion</span>.",
+        1,
+    ), // U23
+    (
+        "@@> The cap is $5 <span class=\"u\"\n>> million</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n>> billion</span>.",
+        1,
+    ), // P09
+    (
+        "@@> The cap is $5 <span\n> class=\"u\"\n> >million</span>.",
+        "@@> The cap is $5 <span\n> class=\"u\"\n> >billion</span>.",
+        1,
+    ), // P11
+    (
+        "@@> > Paid $300 <span class=\"u\"\n> > >per week</span>.",
+        "@@> > Paid $300 <span class=\"u\"\n> > >per month</span>.",
+        1,
+    ), // P14
+    (
+        "@@> The cap is $5 <span class=\"u\"\n> > million</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n> > million</span> per year.",
+        1,
+    ), // P46
+    (
+        "The cap is $5 <a href=https://x.test/?q=a>million</a>.",
+        "The cap is $5 <a href=https://x.test/?q=a>billion</a>.",
+        1,
+    ), // U06
+    (
+        "The cap is $5 <a href=x?a=b&c=d>million</a>.",
+        "The cap is $5 <a href=x?a=b&c=d>billion</a>.",
+        1,
+    ), // P23
+    (
+        "The cap is $5 <a href=x?a=b>million</a> per year.",
+        "The cap is $5 <a href=x?a=b>million</a> per month.",
+        1,
+    ), // P43
+    (
+        "The cap is $5 <span class=\"u\"data-x=\"y\">million</span>.",
+        "The cap is $5 <span class=\"u\"data-x=\"y\">billion</span>.",
+        1,
+    ), // U05
+    (
+        "The cap is $5 <a href=\"x\"target=\"y\">million</a>.",
+        "The cap is $5 <a href=\"x\"target=\"y\">billion</a>.",
+        1,
+    ), // P22
+    (
+        "The cap is $5 <span class=\"a\" / >million.",
+        "The cap is $5 <span class=\"a\" / >billion.",
+        1,
+    ), // P17
+    (
+        "The cap is $5 <span title='it's'>million</span>.",
+        "The cap is $5 <span title='it's'>billion</span>.",
+        1,
+    ), // U25
+    (
+        "The cap is $5 <b<i>>million.",
+        "The cap is $5 <b<i>>billion.",
+        1,
+    ), // U02
+    (
+        "The cap is $5 <span title=\"a<b\">million</span>.",
+        "The cap is $5 <span title=\"a<b\">billion</span>.",
+        1,
+    ), // F03, a stated limit until round 9
+    (
+        "@@Tax applies where income\n>$18,200.",
+        "@@Tax applies where income\n$18,200.",
+        1,
+    ), // Q01
+    (
+        "@@Tax applies where income is\n   >$18,200.",
+        "@@Tax applies where income is\n   $18,200.",
+        1,
+    ), // Q05
+    (
+        "@@Tax applies where income is\n>=$18,200.",
+        "@@Tax applies where income is\n=$18,200.",
+        1,
+    ), // Q06
+    (
+        "@@Tax applies where income <b\n>$18,200.",
+        "@@Tax applies where income <b\n$18,200.",
+        1,
+    ), // Q08
+    (
+        "@@Where income <threshold and tax\n>$18,200, pay.",
+        "@@Where income <threshold and tax\n$18,200, pay.",
+        1,
+    ), // P38
+    (
+        "The cap is $5 million&nbsp;per year.",
+        "The cap is $5 million&nbsp;per month.",
+        1,
+    ), // P01
+    (
+        "The cap is $5 million&nbsp;a year.",
+        "The cap is $5 million&nbsp;a month.",
+        1,
+    ), // P02
+    (
+        "The cap is $5 <span>million</span>&nbsp;per year.",
+        "The cap is $5 <span>million</span>&nbsp;per month.",
+        1,
+    ), // P03
+    (
+        "The cap is $5 million&#160;per year.",
+        "The cap is $5 million&#xA0;per month.",
+        1,
+    ),
+    (
+        "The cap is $5 million&nbsp;per year.",
+        "The cap is $5 million per year.",
+        0,
+    ),
+    (
+        "Take &#xBD; of the income.",
+        "Take &#xBC; of the income.",
+        1,
+    ), // E07
+    // Stated costs: an unspaced quote mark glued to a figure, then unquoted;
+    // a tag holding a digit changed or removed anywhere; a tag after a unit.
+    ("@@>$5 million is the cap.", "@@$5 million is the cap.", 1), // P41
+    ("See <h2>Scope</h2> below.", "See <h3>Scope</h3> below.", 1), // K03
+    ("See <h2>Scope</h2> below.", "See Scope below.", 1),         // P04
+    (
+        "Paid 5 million <b>today</b>.",
+        "Paid 5 million **today**.",
+        1,
+    ), // N18
+    // A citation the gate cannot read whole, moved to a sentence's start.
+    (
+        "Lodge by 31 October 2026 (section 8-1 applies).",
+        "Section 8-1 applies; lodge by 31 October 2026.",
+        3,
+    ), // H04
 ];
 
 #[test]
