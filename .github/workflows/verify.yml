@@ -21,7 +21,7 @@ concurrency:
 # The builder's toolchain is pinned in rust-toolchain.toml.
 env:
   CARGO_TERM_COLOR: never
-  RUST_TOOLCHAIN: "1.99"
+  RUST_TOOLCHAIN: "1.100"
 
 jobs:
   changes:
