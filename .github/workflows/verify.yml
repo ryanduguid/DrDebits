@@ -162,7 +162,7 @@ jobs:
       - name: Verify committed outputs against sources
         run: cargo run --locked --release --quiet -- verify --root ../..
 
-      # The 1 MB preserve-check test asserts its 2 s bound only in a release
+      # The 1 MB preserve-check test asserts its 20 s bound only in a release
       # build; the coverage run above holds it to the 120 s debug bound.
       - name: Time the preserve check in a release build
         if: matrix.os == 'ubuntu-latest'

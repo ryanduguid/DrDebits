@@ -124,11 +124,11 @@
 //! never block. README.md specifies them under 'Gate each high-impact
 //! draft'; the parsers below document their edge cases.
 //!
-//! `--preserve-from` does not read markup. A paragraph that holds `<`, `>`, a
-//! character reference or a code fence must be the same, byte for byte and
-//! in the same order, in both texts (see `split`); figures are compared only
-//! in the plain text between such paragraphs, which holds none of the
-//! characters markup is made of, so nothing in it can be read 2 ways.
+//! `--preserve-from` does not read markup. A paragraph that holds `<`, `>`,
+//! `[`, `]`, a character reference, a code fence or a table must be the
+//! same, byte for byte and in the same order, in both texts (see `split`);
+//! figures are compared only in the plain text between such paragraphs. A
+//! text that holds `<style` or `<script` may not change at all.
 
 use std::sync::LazyLock;
 
@@ -2483,20 +2483,31 @@ static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 
 /// Whether a paragraph holds markup the preserve check does not read: `<`,
-/// `>`, a character reference (see `REFERENCE`) or a line that opens or
-/// closes a code fence, which can turn the paragraphs after it into code.
+/// `>`, `[`, `]` (links, images, footnotes, link definitions and `[//]: #`
+/// comments), a character reference (see `REFERENCE`), a line that opens or
+/// closes a code fence, which can turn the paragraphs after it into code, or
+/// a table's delimiter row (only `|`, `-`, `:`, spaces and tabs, with a `-`
+/// and a `|`), so a table is held whole.
 fn markup(paragraph: &str) -> bool {
-    paragraph.contains(['<', '>'])
+    paragraph.contains(['<', '>', '[', ']'])
         || REFERENCE.is_match(paragraph)
         || paragraph.lines().any(|line| {
-            let line = line.trim_start_matches([' ', '\t']);
-            line.starts_with("```") || line.starts_with("~~~")
+            let rest = line.trim_start_matches([' ', '\t']);
+            rest.starts_with("```")
+                || rest.starts_with("~~~")
+                || (line.contains('-')
+                    && line.contains('|')
+                    && line
+                        .chars()
+                        .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t')))
         })
 }
 
 /// A text, its line endings made LF, as the preserve check reads it: its
-/// frozen paragraphs in order, and the plain text before, between and after
-/// them. A paragraph is a run of lines that are not blank (spaces and tabs
+/// frozen paragraphs in order, and the stretches of plain text before,
+/// between and after them, each after the first read with the frozen
+/// paragraph before it, so a figure that ends that paragraph keeps the unit
+/// word after it. A paragraph is a run of lines that are not blank (spaces and tabs
 /// only); it is frozen when it holds markup (see `markup`). A paragraph that
 /// opens with a space or tab may continue a list or code block an earlier
 /// one opened, so when it is frozen, so is each paragraph back to the last
@@ -2526,7 +2537,7 @@ fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
     for (&(start, end), _) in spans.iter().zip(&frozen).filter(|(_, f)| **f) {
         kept.push(&text[start..end]);
         plain.push(&text[from..start]);
-        from = end;
+        from = start;
     }
     plain.push(&text[from..]);
     (kept, plain)
@@ -2952,9 +2963,11 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
         .collect()
 }
 
-/// Block a rewrite that changes, adds, removes or moves a frozen paragraph
-/// (see `split`), which the check does not read. Then, over each stretch of
-/// plain text between frozen paragraphs, block one that drops, changes or
+/// Block any change to a text that holds `<style` or `<script` in any case,
+/// as such an element can span plain paragraphs. Block a rewrite that
+/// changes, adds, removes or moves a frozen paragraph (see `split`), which
+/// the check does not read. Then, over each stretch of plain text between
+/// frozen paragraphs (see `split`), block one that drops, changes or
 /// adds a figure (see `figures`), counting repeats, or drops or changes a
 /// section of a named Act, a ruling id or a Division, Subdivision, Part or
 /// Schedule the original names; ask for review of each such citation it
@@ -2968,12 +2981,24 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
         "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun"
             .into(),
     );
+    let styled = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        text.contains("<style") || text.contains("<script")
+    };
+    if response != original && (styled(response) || styled(original)) {
+        report.blocks.push(
+            "preserve check: a text holds `<style` or `<script`, which can hide or change any paragraph, so the rewrite must leave the whole text exactly as it is; edit it by hand"
+                .into(),
+        );
+        report.record_error(ErrorClass::FactMismatch);
+        return;
+    }
     let lf = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
     let (response, original) = (lf(response), lf(original));
     let ((kept, plain), (rekept, replain)) = (split(&original), split(&response));
     if kept != rekept {
         report.blocks.push(
-            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, a character reference such as `&nbsp;` or a code fence, which the check does not read; leave those paragraphs as they are and edit them by hand"
+            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3121,9 +3146,10 @@ pub struct Args {
     /// written, with any unit word after it, and each Act section, ruling id,
     /// Division, Part and Schedule it holds must appear in the response as
     /// often, and the response may add no word with a digit, or the gate
-    /// blocks (exit 1). A paragraph holding `<`, `>`, a character reference
-    /// or a code fence is not read: it must be unchanged and in place, or the
-    /// gate blocks (exit 1). A citation the response adds, a citation the gate
+    /// blocks (exit 1). A paragraph holding `<`, `>`, `[`, `]`, a character
+    /// reference, a code fence or a table is not read: it must be unchanged
+    /// and in place, or the gate blocks (exit 1), and a text holding `<style`
+    /// or `<script` may not change at all. A citation the response adds, a citation the gate
     /// cannot read whole and a figure with a character it does not know ask
     /// for review (exit 3). A file it cannot read stops the gate (exit 2).
     /// Otherwise this check passes (exit 0, unless another check finds

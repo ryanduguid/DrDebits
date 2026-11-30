@@ -174,21 +174,29 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
-rewrites, failing closed. It does not read markup. A paragraph (a run of lines
-between blank lines) that holds `<`, `>`, a character reference (`&nbsp;`,
-`&#160;`, or `&copy` and the other names a browser reads with no `;`) or a line
-that opens a code fence must stay exactly as written, in the same place among
-the others: changing, adding, removing, splitting, joining or moving one blocks
-(exit 1) with one message. The `&` in `R&D`, `P&L`, `M&A` or `AT&T` is text. A
-paragraph that opens with a space or tab can belong to a list or code block
-opened above it, so when it holds markup, each paragraph back to the last that
-opens at the margin is held too. So an honest edit to such a paragraph blocks,
-for example rewording a quoted paragraph (`> The cap is $5 million.`), a
-paragraph with `income < $18,200`, or one with a tag or `&nbsp;` (`The cap is
-$5&nbsp;million.` to `The cap is $5 million.`). Edit those paragraphs by hand;
-the check reads the rest. What follows applies to the other paragraphs, which
-hold no markup, so each is read one way. They are compared stretch by stretch
-between the held paragraphs, so a figure may not move past one. The check reads
+rewrites, failing closed. It does not read markup, and it never lets a rewrite
+edit a paragraph that holds markup characters, square brackets or a table. A
+paragraph (a run of lines between blank lines) that holds `<`, `>`, `[`, `]`, a
+character reference (`&nbsp;`, `&#160;`, or `&copy` and the other names a
+browser reads with no `;`), a line that opens a code fence or a table's
+delimiter row (a line of only `|`, `-`, `:`, spaces and tabs with at least one
+`-` and one `|`) must stay exactly as written, in the same place among the
+others: changing, adding, removing, splitting, joining or moving one blocks
+(exit 1) with one message. So a paragraph with a link, image, footnote, link
+definition, `[//]: #` comment or table is never edited, and a table is held
+whole. A text that holds `<style` or `<script`, in any case, is never edited:
+any difference between the 2 texts blocks. The `&` in `R&D`, `P&L`, `M&A` or
+`AT&T` is text. A paragraph that opens with a space or tab can belong to a list
+or code block opened above it, so when it is held, each paragraph back to the
+last that opens at the margin is held too. So an honest edit to such a
+paragraph blocks, for example rewording a quoted paragraph (`> The cap is $5
+million.`), a paragraph with `income < $18,200`, a link or a footnote mark, or
+one with a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
+million.`). Edit those paragraphs by hand; the check reads the rest. What
+follows applies to the other paragraphs. They are compared stretch by stretch
+between the held paragraphs, so a figure may not move past one; each stretch is
+read together with the held paragraph before it, so a figure that ends a held
+paragraph keeps the unit word that opens the next paragraph. The check reads
 each dash and minus sign (`–`, `—`, `−` and Unicode's other dashes) as `-` and
 removes a break after an ASCII letter (a soft hyphen, a zero-width non-joiner
 and the line break after a hyphen that ends a line before a letter, so `thou-`
@@ -208,12 +216,12 @@ or possessive). A hyphen inside the run joins its letters when they then make a
 listed word and the 2 parts are no 2-word unit, so `thou-sand` and `mi-llion`
 read as `thousand` and `million`, whilst `per-cent` stays 2 words. If the run,
 in any case, is on the closed lists below, it joins the figure written as that
-run alone, so `**$5** million`, `$5 [million](url)`, `$5 million—indexed` and
+run alone, so `**$5** million`, `$5 million—indexed` and
 `$5` with `million` on the next line are each `$5 million`. A 2-word unit's second word is read the same way,
 after a hyphen in the first (`per-cent`) or, when only marks follow the first
 word's letters, from the next word (`5 **per cent**`). Marks trimmed from the
 figure's end, and marks and link targets after a unit's letters, never part the
-words (`$5 [million](url) a year`); sentence punctuation (`$5, million`), or
+words; sentence punctuation (`$5, million`), or
 anything else after a unit's letters, ends the figure. Brackets follow one
 rule: a bracket at an edge is kept only when its partner is on the other side,
 counted over the figure's word and, for `(` and `)`, over the figure with its
@@ -260,20 +268,16 @@ does not read figures in words (`fifteen per cent`); a word or sign before a
 figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`),
 currency codes (`AUD 1,000` to `USD 1,000`), a sign set apart by a space (`+
 7%` to `- 7%`), a month before the day
-(`October 31`) or a ruling series or court the authorities check does not read
-(`SMSFR 2008/1` to `SMSFD 2008/1`, `[2019] FCA 123` to `[2019] FCAFC 123`); a
+(`October 31`) or a ruling series the authorities check does not read
+(`SMSFR 2008/1` to `SMSFD 2008/1`); a
 unit that is not the very next word, as after another word (`90 business days`,
 `$5 full percentage points`, `5 \text{ million}`),
-after sentence punctuation (`$5, million`) or in
-the next table cell (`| 5 | million |`, and a debit or credit in a column of
-its own, `| 500 | DR |`); a word after a figure or unit outside the lists
+after sentence punctuation (`$5, million`) or after a `|` set apart by spaces
+in text with no table delimiter row (`| 5 | million |`); a word after a figure or unit outside the lists
 (`$300 per person`, `$5 million-dollar` to `million-euro`, `4.5% p.a.` to `4.5%
 p.m.`, `(1,200 AUD)` to `1,200 AUD`, as the brackets pair over listed units
 only); a unit word split by an apostrophe or one of the other characters above,
-which is read up to it (`$5 mi’llion` to `$5 bi’llion`); a second unit after a
-link target with a title (`$5 [million](url "t") per year` to `per month`);
-square brackets around
-a figure and its unit (`[$500 million]` is `$500 million`); a bracket set apart
+which is read up to it (`$5 mi’llion` to `$5 bi’llion`); a bracket set apart
 by a space (`( 500 )` to `500`); a mark at a figure's edge that means something
 (`5'` to `5"`, `5!` to `5`); numerals written as CJK characters (`五%` to
 `六%`); a Roman numeral outside a Division, Part or Schedule (`Chapter III`); or
