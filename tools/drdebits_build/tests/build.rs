@@ -170,6 +170,32 @@ fn write_outputs_lf_only() {
 }
 
 #[test]
+fn write_outputs_reports_an_output_directory_it_cannot_create() {
+    let (dir, root) = fixture();
+    std::fs::write(dir.path().join("out"), "a file, not a directory").unwrap();
+    let outdir = py(&dir.path().join("out"));
+    let s = builder::load_sources(&root).unwrap();
+    let result = builder::write_outputs(&root, &outdir, &s);
+    assert!(
+        matches!(&result, Err(Fail::Os(m)) if m.ends_with("out'")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn write_outputs_reports_an_output_file_it_cannot_write() {
+    let (dir, root) = fixture();
+    std::fs::create_dir_all(dir.path().join("out/drdebits.md")).unwrap();
+    let outdir = py(&dir.path().join("out"));
+    let s = builder::load_sources(&root).unwrap();
+    let result = builder::write_outputs(&root, &outdir, &s);
+    assert!(
+        matches!(&result, Err(Fail::Os(m)) if m.ends_with("drdebits.md'")),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn fragment_order_is_case_sensitive_string_sort() {
     // Fragments sort by name string on every platform.
     let (dir, root) = fixture();
