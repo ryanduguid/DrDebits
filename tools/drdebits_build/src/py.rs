@@ -433,9 +433,9 @@ pub fn parse_float(s: &str) -> Result<f64, String> {
     };
     let lower = body.to_ascii_lowercase();
     if matches!(lower.as_str(), "inf" | "infinity" | "nan") {
-        return format!("{sign}{lower}")
+        return Ok(format!("{sign}{lower}")
             .parse::<f64>()
-            .map_err(|_| invalid());
+            .expect("a signed inf, infinity or nan always parses"));
     }
     // Digits with single underscores between them, an optional fraction and
     // an optional exponent: the grammar float() accepts.

@@ -559,6 +559,28 @@ fn a_violation_is_shown_and_never_counted_as_passed() {
     assert!(out.contains("`violation` where the case rubric was met"));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unlistable_results_directory_is_an_os_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, root) = fixture();
+    let results_dir = dir.path().join(evals::RESULTS_DIR);
+    std::fs::create_dir_all(&results_dir).unwrap();
+    let sources = builder::load_sources(&root).unwrap();
+    std::fs::set_permissions(&results_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root ignores the mode, so there is nothing to observe there.
+    let listable = std::fs::read_dir(&results_dir).is_ok();
+    let result = evals::load_results(&root, &sources);
+    std::fs::set_permissions(&results_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if listable {
+        return;
+    }
+    assert!(
+        matches!(&result, Err(Fail::Os(m)) if m.starts_with("[Errno 13] ") && m.ends_with("results'")),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn verify_reports_an_unreadable_result_instead_of_crashing() {
     let (dir, root) = fixture();

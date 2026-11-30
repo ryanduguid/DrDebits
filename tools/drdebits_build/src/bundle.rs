@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::builder::sha256_hex;
-use crate::error::Fail;
+use crate::error::{Fail, fault};
 use crate::py::{self, OsStyle, PyPath};
 
 pub const REQUIRED: [&str; 8] = [
@@ -145,15 +145,19 @@ pub fn install(source: &PyPath, destination: &PyPath, manifest_sha256: &str) -> 
     for (relative, raw) in &files {
         let target = destination.join(relative);
         let parent = target.parent();
-        std::fs::create_dir_all(parent.fs())
+        fault("bundle: create a member directory")
+            .and_then(|()| std::fs::create_dir_all(parent.fs()))
             .map_err(|e| Fail::Os(py::oserror_str(&e, &parent.display(), OsStyle::Native)))?;
-        let mut stream = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(target.fs())
+        let mut stream = fault("bundle: open a member")
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target.fs())
+            })
             .map_err(|e| Fail::Os(py::oserror_str(&e, &target.display(), OsStyle::Errno)))?;
-        stream
-            .write_all(raw)
+        fault("bundle: write a member")
+            .and_then(|()| stream.write_all(raw))
             .map_err(|e| Fail::Os(py::oserror_str(&e, &target.display(), OsStyle::Errno)))?;
     }
     verified_files(destination, manifest_sha256)?;
@@ -202,5 +206,38 @@ mod tests {
         let root = PyPath::new(&dir.path().join("sub").join("..").to_string_lossy());
         let member = dir.path().join("member").to_string_lossy().into_owned();
         assert_eq!(read(&root, &member).unwrap(), b"bytes");
+    }
+
+    #[test]
+    fn a_member_copy_that_fails_is_an_os_error() {
+        for step in [
+            "bundle: create a member directory",
+            "bundle: open a member",
+            "bundle: write a member",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            let mut sums = String::new();
+            for relative in REQUIRED {
+                let path = source.join(relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, relative).unwrap();
+                sums.push_str(&format!(
+                    "{}  {relative}\n",
+                    sha256_hex(relative.as_bytes())
+                ));
+            }
+            std::fs::write(source.join("SHA256SUMS"), &sums).unwrap();
+            crate::error::arm_fault(step);
+            let result = install(
+                &PyPath::new(&source.to_string_lossy()),
+                &PyPath::new(&dir.path().join("installed").to_string_lossy()),
+                &sha256_hex(sums.as_bytes()),
+            );
+            assert!(
+                matches!(&result, Err(Fail::Os(m)) if m == "injected fault"),
+                "{step}: {result:?}"
+            );
+        }
     }
 }

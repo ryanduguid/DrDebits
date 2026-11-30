@@ -283,10 +283,7 @@ pub fn loads(text: &str) -> Result<Json, DecodeError> {
                             comma,
                         ));
                     }
-                    let next_key = read_key(&mut idx)?;
-                    if let Some(Frame::Object(_, key)) = stack.last_mut() {
-                        *key = next_key;
-                    }
+                    *key = read_key(&mut idx)?;
                     continue 'value;
                 }
             }
@@ -540,6 +537,10 @@ mod tests {
         assert_eq!(err("\"\\q\""), "Invalid \\escape: line 1 column 2 (char 1)");
         assert_eq!(
             err("\"\\u12\""),
+            "Invalid \\uXXXX escape: line 1 column 3 (char 2)"
+        );
+        assert_eq!(
+            err("\"\\u12G4\""),
             "Invalid \\uXXXX escape: line 1 column 3 (char 2)"
         );
         assert_eq!(

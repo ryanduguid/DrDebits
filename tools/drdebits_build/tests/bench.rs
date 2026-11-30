@@ -191,6 +191,65 @@ fn a_key_needs_its_source_and_derivation() {
 }
 
 #[test]
+fn a_malformed_benchmark_file_names_the_field_it_breaks() {
+    for (file, from, to, expected) in [
+        (
+            "keys.json",
+            "\"days\": 20",
+            "\"days\": -20",
+            "keys file PDS-001: days must be a whole number",
+        ),
+        (
+            "keys.json",
+            "\"s 6 of the Superannuation Guarantee (Administration) Act 1992\"",
+            "\"nonsense\"",
+            "keys file PDS-001: cannot read nonsense",
+        ),
+        (
+            "questions.json",
+            "\"id\": \"PDS-001\"",
+            "\"id\": 1",
+            "benchmarks/payday-div7a/questions.json: id must be text",
+        ),
+        (
+            "business-days.json",
+            "\"date\": \"2026-08-03\"",
+            "\"date\": \"3 August\"",
+            "benchmarks/payday-div7a/business-days.json: 3 August is not a date",
+        ),
+    ] {
+        let tree = copy();
+        edit(tree.path(), file, from, to);
+        let error = bench::check_keys(&py(tree.path()), TOPIC).unwrap_err();
+        assert_eq!(error, expected);
+    }
+}
+
+#[test]
+fn a_missing_engine_record_stops_the_check() {
+    let tree = copy();
+    std::fs::remove_file(tree.path().join(DIR).join("engine-check.json")).unwrap();
+    let error = bench::check_keys(&py(tree.path()), TOPIC).unwrap_err();
+    assert!(
+        error.starts_with("benchmarks/payday-div7a/engine-check.json: [Errno 2] "),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_command_needs_a_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_in(dir.path(), &["bench", "keys"], false);
+    assert_eq!(out.code, 2);
+    assert!(
+        out.stderr
+            .starts_with("bench: no DrDebits root found above "),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
 fn the_keys_answer_their_own_questions_with_the_right_authority() {
     let body = std::fs::read_to_string(repo_root().join(DIR).join("keys.json")).unwrap();
     let keys = pyjson::loads(&body).unwrap();
