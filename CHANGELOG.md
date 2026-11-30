@@ -14,13 +14,11 @@ release.
   a figure, counting repeats: a word holding a digit, compared as written with
   only its edges trimmed and with any listed unit word after it, read by one
   rule (its run of ASCII letters past any leading marks, whatever follows) once
-  references to spaces and number characters (`&nbsp;`, `&#xBD;`) are read and
-  quoted-line marks and soft breaks are removed. Where a `<...>` span may be a
-  tag or prose (`income <threshold and tax >$18,200`), it does not choose: it
-  reads each text 5 ways, among them with each well-formed tag removed, with
-  every `<` and `>` kept and with each span a browser may take as a tag
-  removed, and blocks on a difference under any. So `**$5**
-  million`, `$5 [million](url)`, `$5 <span class="u">million</span>`, `$5
+  soft breaks are removed. It does not read markup: a paragraph that holds
+  `<`, `>`, a character reference or a code fence must stay exactly as
+  written and in place, and any change to one blocks, so such paragraphs are
+  edited by hand; figures are compared in the paragraphs between. So `**$5**
+  million`, `$5 [million](url)`, `$5
   thou-` then `sand` on the next line and `$5 million—indexed` keep the unit,
   and `($1.5 million)` keeps its brackets. It also blocks
   a rewrite that drops or changes an Act section, ruling id, Division, Part or

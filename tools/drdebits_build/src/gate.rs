@@ -124,13 +124,11 @@
 //! never block. README.md specifies them under 'Gate each high-impact
 //! draft'; the parsers below document their edge cases.
 //!
-//! `--preserve-from` holds one invariant for markup: where a `<...>` span can
-//! be read in more than one way (a tag, or prose with a comparison), the
-//! check does not choose. It reads each text under every reading (see
-//! `readings`) and passes only if the figures, units and signs agree between
-//! original and rewrite under each one; a difference under any reading
-//! blocks. Adding a reading can only turn a pass into a
-//! block, so the cost of the invariant is false blocks, never a false pass.
+//! `--preserve-from` does not read markup. A paragraph that holds `<`, `>`, a
+//! character reference or a code fence must be the same, byte for byte and
+//! in the same order, in both texts (see `split`); figures are compared only
+//! in the plain text between such paragraphs, which holds none of the
+//! characters markup is made of, so nothing in it can be read 2 ways.
 
 use std::sync::LazyLock;
 
@@ -2454,173 +2452,84 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
 /// Each dash and minus sign, which the preserve check reads as `-`.
 static ANY_DASH: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"[\p{Pd}\x{2212}]").expect("pattern"));
-/// The `>` marks that open a quoted line, which the preserve check removes
-/// before it reads anything (see `readings`).
-static QUOTED: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:>[ \t]*)+").expect("pattern"));
-/// The `QUOTED` marks set apart by a blank or ending the line, so a `>` glued
-/// to the next character (`>$18,200`) stays text.
-static QUOTED_APART: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"(?m)^[ \t]*(?:>(?:[ \t]+|\r?$))+").expect("pattern"));
-/// A well-formed HTML tag: `<` or `</`, a name, then attributes after
-/// whitespace (`name`, `name=value`, `name="..."` or `name='...'`, a quoted
-/// value holding no `<`), an optional `/` and `>`. Inside a tag, a run of
-/// quote marks that opens a line is whitespace, so a tag split across quoted
-/// lines (`<span class="u"` then `> > >million`) is whole. No match holds a
-/// second `<`, so each ends at or before the next `<`.
-static MARKUP: LazyLock<regex::Regex> = LazyLock::new(|| {
-    let gap = r"(?:\s|(?m:^)[ \t]*(?:>[ \t]*)+)";
-    regex::Regex::new(&format!(
-        r#"</?[A-Za-z][A-Za-z0-9_.:-]*(?:{gap}+[^\s"'<>/=]+(?:{gap}*={gap}*(?:"[^"<]*"|'[^'<]*'|[^\s"'=<>`]+))?)*{gap}*/?>"#
-    ))
-    .expect("pattern")
-});
-/// A span a browser may read as a tag, comment or declaration, whatever it
-/// holds: `<` and a letter, `/`, `!` or `?`, to the next `>`.
-static LOOSE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"<[A-Za-z/!?][^>]*>").expect("pattern"));
-/// A character reference: `&#` and decimal digits, `&#x` and hex digits, or
-/// `&` and a name, with any `;` after it (see `referenced`).
+/// The named character references a browser reads with no `;` after them:
+/// the HTML standard's named character references that have no trailing `;`.
+const LEGACY_NAMES: [&str; 106] = [
+    "AElig", "AMP", "Aacute", "Acirc", "Agrave", "Aring", "Atilde", "Auml", "COPY", "Ccedil",
+    "ETH", "Eacute", "Ecirc", "Egrave", "Euml", "GT", "Iacute", "Icirc", "Igrave", "Iuml", "LT",
+    "Ntilde", "Oacute", "Ocirc", "Ograve", "Oslash", "Otilde", "Ouml", "QUOT", "REG", "THORN",
+    "Uacute", "Ucirc", "Ugrave", "Uuml", "Yacute", "aacute", "acirc", "acute", "aelig", "agrave",
+    "amp", "aring", "atilde", "auml", "brvbar", "ccedil", "cedil", "cent", "copy", "curren", "deg",
+    "divide", "eacute", "ecirc", "egrave", "eth", "euml", "frac12", "frac14", "frac34", "gt",
+    "iacute", "icirc", "iexcl", "igrave", "iquest", "iuml", "laquo", "lt", "macr", "micro",
+    "middot", "nbsp", "not", "ntilde", "oacute", "ocirc", "ograve", "ordf", "ordm", "oslash",
+    "otilde", "ouml", "para", "plusmn", "pound", "quot", "raquo", "reg", "sect", "shy", "sup1",
+    "sup2", "sup3", "szlig", "thorn", "times", "uacute", "ucirc", "ugrave", "uml", "uuml",
+    "yacute", "yen", "yuml",
+];
+/// A character reference: `&#`, `&` and letters or digits then `;`, or `&`
+/// and a name of `LEGACY_NAMES`. The `&` of `R&D`, `P&L` or `AT&T` is text.
 static REFERENCE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"&(?:#([0-9]+);?|#[xX]([0-9A-Fa-f]+);?|([A-Za-z][A-Za-z0-9]*;?))")
+    regex::Regex::new(&format!(r"&(?:#|[A-Za-z0-9]+;|{})", LEGACY_NAMES.join("|")))
         .expect("pattern")
 });
-/// The named character references the preserve check decodes, each white
-/// space or a number character, and whether a browser also reads it with no
-/// `;` (and before more letters, as in `&nbspper`).
-const NAMED: [(&str, char, bool); 35] = [
-    ("nbsp", '\u{a0}', true),
-    ("NonBreakingSpace", '\u{a0}', false),
-    ("ensp", '\u{2002}', false),
-    ("emsp", '\u{2003}', false),
-    ("emsp13", '\u{2004}', false),
-    ("emsp14", '\u{2005}', false),
-    ("numsp", '\u{2007}', false),
-    ("puncsp", '\u{2008}', false),
-    ("thinsp", '\u{2009}', false),
-    ("ThinSpace", '\u{2009}', false),
-    ("hairsp", '\u{200a}', false),
-    ("VeryThinSpace", '\u{200a}', false),
-    ("MediumSpace", '\u{205f}', false),
-    ("ThickSpace", '\u{205f}', false),
-    ("Tab", '\t', false),
-    ("NewLine", '\n', false),
-    ("half", '½', false),
-    ("frac12", '½', true),
-    ("frac13", '⅓', false),
-    ("frac14", '¼', true),
-    ("frac15", '⅕', false),
-    ("frac16", '⅙', false),
-    ("frac18", '⅛', false),
-    ("frac23", '⅔', false),
-    ("frac25", '⅖', false),
-    ("frac34", '¾', true),
-    ("frac35", '⅗', false),
-    ("frac38", '⅜', false),
-    ("frac45", '⅘', false),
-    ("frac56", '⅚', false),
-    ("frac58", '⅝', false),
-    ("frac78", '⅞', false),
-    ("sup1", '¹', true),
-    ("sup2", '²', true),
-    ("sup3", '³', true),
-];
 /// A break after an ASCII letter that the preserve check removes first, so
-/// the word reads whole: a soft hyphen, a zero-width non-joiner, `&shy;`,
-/// `&zwnj;` or `<wbr>`, and the line break after a hyphen that ends a line
-/// when the next line, past any quote marks, starts with a letter (`thou-`
-/// and `sand` read as `thou-sand`).
+/// the word reads whole: a soft hyphen, a zero-width non-joiner, and the line
+/// break after a hyphen that ends a line when the next line starts with a
+/// letter (`thou-` and `sand` read as `thou-sand`).
 static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"([A-Za-z])(?:\x{AD}|\x{200C}|&shy;|&zwnj;|<wbr\s*/?>|(-)[ \t]*\r?\n[ \t]*(?:>[ \t]*)*([A-Za-z]))",
-    )
-    .expect("pattern")
+    regex::Regex::new(r"([A-Za-z])(?:\x{AD}|\x{200C}|(-)[ \t]*\n[ \t]*([A-Za-z]))")
+        .expect("pattern")
 });
 
-/// `text` with each character reference to white space read as a space and
-/// each to a number character read as that character (`&nbsp;`, `&#xA0;`,
-/// `&#189;`, `&frac12;`, as a browser reads them); any other reference stays
-/// as written.
-fn referenced(text: &str) -> String {
-    REFERENCE
-        .replace_all(text, |c: &regex::Captures| {
-            // A browser reads `&#128;` to `&#159;` as other characters.
-            let number = |digits: Option<regex::Match>, radix| {
-                digits
-                    .and_then(|d| u32::from_str_radix(d.as_str(), radix).ok())
-                    .filter(|n| !(0x80..=0x9f).contains(n))
-                    .and_then(char::from_u32)
-            };
-            let (found, rest) = match c.get(3).map(|m| m.as_str()) {
-                None => (number(c.get(1), 10).or_else(|| number(c.get(2), 16)), ""),
-                Some(body) => NAMED
-                    .iter()
-                    .filter(|&&(name, _, bare)| {
-                        body.strip_suffix(';') == Some(name) || (bare && body.starts_with(name))
-                    })
-                    .max_by_key(|(name, ..)| name.len())
-                    .map_or((None, ""), |&(name, found, _)| {
-                        let rest = &body[name.len()..];
-                        (Some(found), if rest == ";" { "" } else { rest })
-                    }),
-            };
-            match found {
-                Some(found) if found.is_whitespace() => format!(" {rest}"),
-                Some(found) if found.is_numeric() => format!("{found}{rest}"),
-                _ => c[0].to_string(),
-            }
+/// Whether a paragraph holds markup the preserve check does not read: `<`,
+/// `>`, a character reference (see `REFERENCE`) or a line that opens or
+/// closes a code fence, which can turn the paragraphs after it into code.
+fn markup(paragraph: &str) -> bool {
+    paragraph.contains(['<', '>'])
+        || REFERENCE.is_match(paragraph)
+        || paragraph.lines().any(|line| {
+            let line = line.trim_start_matches([' ', '\t']);
+            line.starts_with("```") || line.starts_with("~~~")
         })
-        .into_owned()
 }
 
-/// `text` with each `markup` match removed, or made a space where it parts 2
-/// letters or digits (`million<br>now`, `$1</td><td>2,000`), so a tag neither
-/// joins nor parts the words around it.
-fn unmarked(text: &str, markup: &regex::Regex) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for found in markup.find_iter(text) {
-        out.push_str(&text[last..found.start()]);
-        let before = out.chars().next_back();
-        let after = text[found.end()..].chars().next();
-        if before
-            .zip(after)
-            .is_some_and(|(b, a)| b.is_alphanumeric() && a.is_alphanumeric())
-        {
-            out.push(' ');
+/// A text, its line endings made LF, as the preserve check reads it: its
+/// frozen paragraphs in order, and the plain text before, between and after
+/// them. A paragraph is a run of lines that are not blank (spaces and tabs
+/// only); it is frozen when it holds markup (see `markup`). A paragraph that
+/// opens with a space or tab may continue a list or code block an earlier
+/// one opened, so when it is frozen, so is each paragraph back to the last
+/// that opens at the margin.
+fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let (mut at, mut open) = (0, false);
+    for line in text.split_inclusive('\n') {
+        let end = at + line.trim_end_matches('\n').len();
+        if line.trim_matches([' ', '\t', '\n']).is_empty() {
+            open = false;
+        } else if let Some(span) = spans.last_mut().filter(|_| open) {
+            span.1 = end;
+        } else {
+            spans.push((at, end));
+            open = true;
         }
-        last = found.end();
+        at += line.len();
     }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// The readings of a text that the preserve check compares (see the module
-/// comment), each with its character references read (see `referenced`),
-/// every dash and minus sign read as `-` and each `SOFT_BREAK` removed, and
-/// but for E its `QUOTED` marks removed: (A) then each tag removed (see
-/// `unmarked`), so a figure and a unit parted only by tags read together;
-/// (B) with no tag removed, so every other `<` and `>` is text and a
-/// comparison stays with its figure (`income <threshold and tax >$18,200`);
-/// (C) as A, but with the tags removed before the `QUOTED` marks, for a tag
-/// whose `>` opens a line (`<span class="u"` then `>million`), which A reads
-/// as a quote mark; (D) with each `LOOSE` span removed, for a span a browser
-/// reads as a tag or comment but `MARKUP` does not (`<a href=x?q=a>`,
-/// `<!-- note -->`); (E) as B, but with only the `QUOTED_APART` marks
-/// removed, so a line that opens `>$18,200` keeps its `>`.
-fn readings(text: &str) -> [String; 5] {
-    let text = &referenced(text);
-    let soft = |text: &str| {
-        SOFT_BREAK
-            .replace_all(&ANY_DASH.replace_all(text, "-"), "${1}${2}${3}")
-            .into_owned()
-    };
-    let unquoted = |text: &str| soft(&QUOTED.replace_all(text, ""));
-    let written = unquoted(text);
-    let tags_first = unquoted(&unmarked(&soft(text), &MARKUP));
-    let (tags, loose) = (unmarked(&written, &MARKUP), unmarked(&written, &LOOSE));
-    let apart = soft(&QUOTED_APART.replace_all(text, ""));
-    [tags, written, tags_first, loose, apart]
+    let mut frozen: Vec<bool> = spans.iter().map(|&(s, e)| markup(&text[s..e])).collect();
+    let mut carry = false;
+    for (&(start, _), frozen) in spans.iter().zip(&mut frozen).rev() {
+        *frozen |= carry;
+        carry = *frozen && text[start..].starts_with([' ', '\t']);
+    }
+    let (mut kept, mut plain, mut from) = (Vec::new(), Vec::new(), 0);
+    for (&(start, end), _) in spans.iter().zip(&frozen).filter(|(_, f)| **f) {
+        kept.push(&text[start..end]);
+        plain.push(&text[from..start]);
+        from = end;
+    }
+    plain.push(&text[from..]);
+    (kept, plain)
 }
 /// What the preserve check trims from the end of a word: sentence punctuation.
 const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
@@ -2825,25 +2734,11 @@ fn marks_only(text: &str) -> bool {
     }
 }
 
-/// Whether `text` opens an HTML entity (`&nbsp;`, `&#37;`), an autolink
-/// (`<https:`) or a LaTeX command (`\text`), which the preserve check does not
-/// read.
+/// Whether `text` opens a LaTeX command (`\text`) or `&` and a letter, which
+/// the preserve check does not read.
 fn escape(text: &str) -> bool {
     let letter = |rest: &str| rest.starts_with(|c: char| c.is_ascii_alphabetic());
-    let scheme = |rest: &str| {
-        letter(rest)
-            && rest
-                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
-                .starts_with(':')
-    };
-    text.strip_prefix('\\').is_some_and(letter)
-        || text.strip_prefix('<').is_some_and(scheme)
-        || text.strip_prefix('&').is_some_and(|rest| {
-            letter(rest)
-                || rest
-                    .strip_prefix('#')
-                    .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric()))
-        })
+    text.strip_prefix(['\\', '&']).is_some_and(letter)
 }
 
 /// Whether `unit` is on `UNIT_WORDS`, in any case.
@@ -2864,8 +2759,8 @@ fn unit_part(word: &str) -> bool {
 /// (or one `%`), and what follows that run. A hyphen inside the run joins its
 /// letters when they then make a word of `UNIT_WORDS` and the 2 parts are not
 /// a 2-word unit (`thou-sand` is `thousand`, `per-cent` stays 2 words). `None`
-/// when a character the check does not know (see `known`) or an entity,
-/// autolink or LaTeX command (see `escape`) starts or ends the run.
+/// when a character the check does not know (see `known`), a LaTeX command
+/// or `&` and a letter (see `escape`) starts or ends the run.
 fn read(word: &str) -> Option<(String, &str)> {
     let skipped = |c: char| MARKS.contains(&c) || (c.is_ascii_punctuation() && c != '%');
     let mut rest = word;
@@ -2927,14 +2822,13 @@ fn unit_at<'a>(words: &[&'a str]) -> Option<(String, usize, Option<&'a str>)> {
     listed(&run).then_some((run, 1, Some(after)))
 }
 
-/// Each figure a reading of a text (see `readings`) writes, in order and as
+/// Each figure a plain text (see `split`) writes, in order and as
 /// often as it appears: a word, split at whitespace, that holds a number
 /// character of any script, as written once its edges are trimmed (see
 /// `edges`), then each unit word after it (see `unit_at`) whilst only marks
 /// lie between them (see `marks_only`), with `(` and `)` kept when they pair
 /// across the figure and its unit words (see `unpaired`). So `$5 million`,
-/// `**$5** million` and `$5 [million](url)` are one figure, `$5 million`, as
-/// is `$5 <span class="u">million</span>` once its tags are removed;
+/// `**$5** million` and `$5 [million](url)` are one figure, `$5 million`;
 /// `($1.5 million)` is another; and `$5, million` is `$5`.
 fn figures(text: &str) -> Vec<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -3058,69 +2952,75 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
         .collect()
 }
 
-/// Block a rewrite that drops, changes or adds a figure (see `figures`),
-/// counting repeats, or drops or changes a section of a named Act, a ruling
-/// id or a Division, Subdivision, Part or Schedule the original names; ask
-/// for review of each such citation it adds, of each citation either text
-/// holds that the gate cannot read whole (`s 8-1 ITAA 1997`), as the scanner
-/// may hold only a fragment of it, and of each figure with a character it
-/// does not know (see `known`). Citations compare by their normalised form,
-/// so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s 8-1` of
-/// that Act but `s 8-1(1)` does not. Figures compare under each of the
-/// `readings`, a change under any one blocking; citations are read with the
-/// `QUOTED` marks removed.
+/// Block a rewrite that changes, adds, removes or moves a frozen paragraph
+/// (see `split`), which the check does not read. Then, over each stretch of
+/// plain text between frozen paragraphs, block one that drops, changes or
+/// adds a figure (see `figures`), counting repeats, or drops or changes a
+/// section of a named Act, a ruling id or a Division, Subdivision, Part or
+/// Schedule the original names; ask for review of each such citation it
+/// adds, of each citation either text holds that the gate cannot read whole
+/// (`s 8-1 ITAA 1997`), as the scanner may hold only a fragment of it, and of
+/// each figure with a character it does not know (see `known`). Citations
+/// compare by their normalised form, so `section 8-1 of the Income Tax
+/// Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)` does not.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
-    let (texts, retexts) = (readings(original), readings(response));
-    // A reading that reads both texts as an earlier one does adds nothing.
-    let distinct: Vec<usize> = (0..texts.len())
-        .filter(|&i| (0..i).all(|j| texts[j] != texts[i] || retexts[j] != retexts[i]))
-        .collect();
-    let was: Vec<Vec<String>> = distinct.iter().map(|&i| figures(&texts[i])).collect();
-    let now: Vec<Vec<String>> = distinct.iter().map(|&i| figures(&retexts[i])).collect();
-    // What differs under any reading, each reading's figures after the first
-    // only where an earlier reading did not list them.
-    let differ = |from: &[Vec<String>], to: &[Vec<String>]| {
-        let mut listed = std::collections::HashSet::new();
-        let mut found: Vec<String> = Vec::new();
-        for (from, to) in from.iter().zip(to) {
-            let new: Vec<&String> = not_stated(from, to, String::as_str)
-                .into_iter()
-                .filter(|f| !listed.contains(f.as_str()))
-                .collect();
-            listed.extend(new.iter().map(|f| f.as_str()));
-            found.extend(new.into_iter().cloned());
-        }
-        found
+    report.notes.push(
+        "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun"
+            .into(),
+    );
+    let lf = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
+    let (response, original) = (lf(response), lf(original));
+    let ((kept, plain), (rekept, replain)) = (split(&original), split(&response));
+    if kept != rekept {
+        report.blocks.push(
+            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, a character reference such as `&nbsp;` or a code fence, which the check does not read; leave those paragraphs as they are and edit them by hand"
+                .into(),
+        );
+        report.record_error(ErrorClass::FactMismatch);
+        return;
+    }
+    compare(plain.into_iter().zip(replain), report);
+}
+
+/// The preserve check over plain text (see `check_preserved`), each pair an
+/// original and its rewrite compared on their own.
+fn compare<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>, report: &mut Report) {
+    let soft = |text: &str| {
+        SOFT_BREAK
+            .replace_all(&ANY_DASH.replace_all(text, "-"), "${1}${2}${3}")
+            .into_owned()
     };
-    let (response, original) = (
-        QUOTED.replace_all(response, ""),
-        QUOTED.replace_all(original, ""),
-    );
-    let (response, original) = (response.as_ref(), original.as_ref());
-    let (mut cited, mut recited) = (stated_citations(original), stated_citations(response));
+    let (mut dropped, mut added, mut named, mut unread) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (original, response) in pairs {
+        let (was, now) = (figures(&soft(original)), figures(&soft(response)));
+        let (mut cited, mut recited) = (stated_citations(original), stated_citations(response));
+        unread.extend(
+            cited
+                .iter()
+                .chain(&recited)
+                .filter(|(_, a)| a.is_none())
+                .map(|(w, _)| w)
+                .chain(was.iter().chain(&now).filter(|f| !known(f)))
+                .cloned(),
+        );
+        cited.extend(parts(original));
+        recited.extend(parts(response));
+        dropped.extend(not_stated(&was, &now, String::as_str).into_iter().cloned());
+        dropped.extend(
+            not_stated(&cited, &recited, citation_key)
+                .into_iter()
+                .map(|(w, _)| w.clone()),
+        );
+        added.extend(not_stated(&now, &was, String::as_str).into_iter().cloned());
+        named.extend(
+            not_stated(&recited, &cited, citation_key)
+                .into_iter()
+                .map(|(w, _)| w.clone()),
+        );
+    }
     let mut seen = std::collections::HashSet::new();
-    let unread: Vec<String> = cited
-        .iter()
-        .chain(&recited)
-        .filter(|(_, a)| a.is_none())
-        .map(|(w, _)| w)
-        .chain(was.iter().chain(&now).flatten().filter(|f| !known(f)))
-        .filter(|w| seen.insert(w.as_str()))
-        .cloned()
-        .collect();
-    cited.extend(parts(original));
-    recited.extend(parts(response));
-    let mut dropped = differ(&was, &now);
-    dropped.extend(
-        not_stated(&cited, &recited, citation_key)
-            .into_iter()
-            .map(|(w, _)| w.clone()),
-    );
-    let added = differ(&now, &was);
-    let named: Vec<String> = not_stated(&recited, &cited, citation_key)
-        .into_iter()
-        .map(|(w, _)| w.clone())
-        .collect();
+    unread.retain(|w| seen.insert(w.clone()));
     if !dropped.is_empty() {
         report.blocks.push(format!(
             "preserve check: the rewrite drops or changes {} from the original",
@@ -3149,10 +3049,6 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
         ));
         report.record_error(ErrorClass::RouteError);
     }
-    report.notes.push(
-        "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun"
-            .into(),
-    );
 }
 
 fn report_json(report: &Report) -> Json {
@@ -3225,7 +3121,9 @@ pub struct Args {
     /// written, with any unit word after it, and each Act section, ruling id,
     /// Division, Part and Schedule it holds must appear in the response as
     /// often, and the response may add no word with a digit, or the gate
-    /// blocks (exit 1). A citation the response adds, a citation the gate
+    /// blocks (exit 1). A paragraph holding `<`, `>`, a character reference
+    /// or a code fence is not read: it must be unchanged and in place, or the
+    /// gate blocks (exit 1). A citation the response adds, a citation the gate
     /// cannot read whole and a figure with a character it does not know ask
     /// for review (exit 3). A file it cannot read stops the gate (exit 2).
     /// Otherwise this check passes (exit 0, unless another check finds
@@ -3374,5 +3272,89 @@ mod tests {
             assert!(q(n, d).floor().equals(&q(floor, 1)), "{n}/{d}");
         }
         assert!(q(1, 3).less_than(&q(1, 2)) && !q(1, 2).less_than(&q(1, 2)));
+    }
+
+    /// Over 5,000 seeded pairs of texts with no `<`, `>`, character reference
+    /// or code fence, the preserve check finds what the plain comparison
+    /// finds on the whole texts, whatever their paragraphs and line endings.
+    #[test]
+    fn a_text_without_markup_is_compared_as_plain_prose() {
+        let words = [
+            "$5",
+            "million",
+            "per",
+            "year",
+            "10%",
+            "s",
+            "8-1",
+            "of",
+            "the",
+            "Income",
+            "Tax",
+            "Assessment",
+            "Act",
+            "1997",
+            "R&D",
+            "P&L",
+            "AT&T",
+            "thou-",
+            "sand",
+            "A$1,200",
+            "\u{2212}3",
+            "(250)",
+            "2026\u{2013}27",
+            "cap",
+            "\u{663}",
+            "Div",
+            "7A",
+            "\u{ad}",
+        ];
+        let gaps = [
+            " ",
+            "\n",
+            "\n\n",
+            "\r\n",
+            "\r\n\r\n",
+            "  \n \t\n",
+            "\t",
+            "\r",
+        ];
+        let mut seed = 0x5eed_340a_u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap()
+        };
+        for case in 0..5_000 {
+            let mut picked: Vec<&str> = (0..below(14)).map(|_| words[below(words.len())]).collect();
+            let [original, mut rewrite] = [(); 2].map(|_| {
+                let mut text = String::new();
+                for (i, word) in picked.iter().enumerate() {
+                    if i > 0 {
+                        text.push_str(gaps[below(gaps.len())]);
+                    }
+                    text.push_str(word);
+                }
+                text
+            });
+            if below(2) == 0 {
+                picked.push(words[below(words.len())]);
+                rewrite.push(' ');
+                rewrite.push_str(&picked.join(" "));
+            }
+            let (mut split, mut whole) = (Report::default(), Report::default());
+            check_preserved(&rewrite, &original, &mut split);
+            let lf = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
+            compare(
+                std::iter::once((lf(&original).as_str(), lf(&rewrite).as_str())),
+                &mut whole,
+            );
+            assert_eq!(
+                (split.blocks, split.reviews),
+                (whole.blocks, whole.reviews),
+                "{case}: {original:?} -> {rewrite:?}"
+            );
+        }
     }
 }

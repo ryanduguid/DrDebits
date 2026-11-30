@@ -4096,52 +4096,126 @@ fn a_citation_the_gate_cannot_read_whole_compares_without_the_case_of_its_openin
     }
 }
 
-/// A character reference to white space reads as a space and one to a number
-/// character as that character, as a browser reads them; any other stays as
-/// written.
+/// A paragraph that holds `<`, `>`, a character reference or a code fence is
+/// not read: changing, adding, removing or moving one blocks, and figures are
+/// compared only in the paragraphs between. The `&` of `R&D` is text.
 #[test]
-fn the_preserve_check_reads_character_references_to_spaces_and_numbers() {
+fn a_paragraph_with_markup_must_be_left_as_it_is() {
+    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, a character reference such as `&nbsp;` or a code fence, which the check does not read; leave those paragraphs as they are and edit them by hand";
     for (original, rewrite, code) in [
+        // What an honest editor might try: each blocks.
         (
-            "$5 million&nbsp;per year.",
-            "$5 million&nbsp;per month.",
+            "> The cap is $5 million.",
+            "> The cap is now $5 million.",
             EXIT_BLOCK,
         ),
         (
-            "$5 million&#160;a year.",
-            "$5 million&#xa0;a month.",
+            "Tax is nil where income < $18,200.",
+            "No tax is payable where income < $18,200.",
             EXIT_BLOCK,
         ),
         (
-            "$5 million&nbspper year.",
-            "$5 million&nbspper month.",
+            "The cap is $5&nbsp;million.",
+            "The cap is $5 million.",
+            EXIT_BLOCK,
+        ),
+        ("See <b>$5</b> here.", "See <b>$5</b> here.", EXIT_PASS),
+        (
+            "Pay $5.\n\nSee <b>it</b>.",
+            "Pay $5.\n\nSee <b>it</b>.\n\n<i>x</i>",
             EXIT_BLOCK,
         ),
         (
-            "$5 million&thinsp;per year.",
-            "$5 million per month.",
+            "Pay $5.\n\nSee <b>it</b>.",
+            "Pay $5.\nSee <b>it</b>.",
             EXIT_BLOCK,
         ),
         (
-            "$5 million&nbsp;per year.",
-            "$5 million&#X2009;per year.",
+            "Pay $5.\n\nSee <b>it</b>.",
+            "Pay $5.\r\n\r\nSee <b>it</b>.",
             EXIT_PASS,
         ),
-        ("$5&nbsp;million", "$5 million", EXIT_PASS),
-        ("$5&#133;million", "$5 million", EXIT_BLOCK),
-        ("Take &#xBD; of it.", "Take &#xBC; of it.", EXIT_BLOCK),
-        ("Take &frac12; of it.", "Take &#189; of it.", EXIT_REVIEW),
-        ("Take &frac12x; of it.", "Take ½x; of it.", EXIT_REVIEW),
-        ("Take &#x35;0%.", "Take 50%.", EXIT_PASS),
-        ("Take 5&#x25; of it.", "Take 5% of it.", EXIT_BLOCK),
-        ("Take 5&#99999999999; of it.", "Take 5 of it.", EXIT_BLOCK),
-        ("5 &amp; 6", "5 &amp; 6", EXIT_PASS),
+        // Legacy names a browser reads with no `;` count; other ampersands do not.
+        ("Fee &copy 5 million.", "Fee &copy 5 billion.", EXIT_BLOCK),
+        ("Fee &amp 5.", "Fee & 5.", EXIT_BLOCK),
+        ("Fee &#x35;0%.", "Fee 50%.", EXIT_BLOCK),
+        ("Fee &euro;5.", "Fee &euro;5.", EXIT_PASS),
+        (
+            "R&D, P&L, M&A and AT&T: $5 million.",
+            "R&D, P&L, M&A and AT&T: $5 billion.",
+            EXIT_BLOCK,
+        ),
+        (
+            "R&D, P&L, M&A and AT&T: $5 million.",
+            "AT&T, M&A, P&L and R&D: $5 million.",
+            EXIT_PASS,
+        ),
+        // The plain paragraphs around a frozen one are read: a change blocks,
+        // and a figure may not move across it.
+        (
+            "Cap $5 million.\n\n<b>x</b>\n\nFee $3.",
+            "Cap $5 billion.\n\n<b>x</b>\n\nFee $3.",
+            EXIT_BLOCK,
+        ),
+        (
+            "Cap $5 million.\n\n<b>x</b>\n\nFee $3.",
+            "The cap: $5 million.\n\n<b>x</b>\n\nThe fee: $3.",
+            EXIT_PASS,
+        ),
+        (
+            "<!--\n\nold $5 billion\n\n-->\n\nCap $5 million.",
+            "<!--\n\nCap $5 million\n\n-->\n\nold $5 billion",
+            EXIT_BLOCK,
+        ),
+        (
+            "$5\n\n<b>million</b>\n\n$3\n\n<b>thousand</b>",
+            "$5\n\n<b>thousand</b>\n\n$3\n\n<b>million</b>",
+            EXIT_BLOCK,
+        ),
+        // A code fence can turn markup into code, so its paragraph is frozen.
+        (
+            "```\n\n<span hidden>$5 billion</span>\n\n```",
+            "<span hidden>$5 billion</span>",
+            EXIT_BLOCK,
+        ),
+        (
+            "Fee $5.\n\n~~~\ncode\n~~~",
+            "Fee $5.\n\n~~~\ncode 2\n~~~",
+            EXIT_BLOCK,
+        ),
+        // An indented paragraph with markup freezes each one back to the
+        // margin, as a list item there decides whether it is code.
+        (
+            "Intro.\n\n    <span hidden>$5 billion</span>",
+            "- Intro.\n\n    <span hidden>$5 billion</span>",
+            EXIT_BLOCK,
+        ),
+        (
+            "Intro.\n\n  more\n\n    <b>x</b>",
+            "Intro.\n\n  more\n\n    <b>x</b>",
+            EXIT_PASS,
+        ),
+        (
+            "Intro.\n\n  more\n\n    <b>x</b>",
+            "Intro.\n\n  more text\n\n    <b>x</b>",
+            EXIT_BLOCK,
+        ),
+        (
+            "Cap $5.\n\nIntro.\n\n  <b>x</b>",
+            "Cap $5 thousand.\n\nIntro.\n\n  <b>x</b>",
+            EXIT_BLOCK,
+        ),
+        (
+            "Cap $5.\n\nIntro.\n\n  <b>x</b>",
+            "The cap: $5.\n\nIntro.\n\n  <b>x</b>",
+            EXIT_PASS,
+        ),
     ] {
-        assert_eq!(
-            preserved(original, rewrite).verdict().1,
-            code,
-            "{original} -> {rewrite}"
-        );
+        let report = preserved(original, rewrite);
+        assert_eq!(report.verdict().1, code, "{original:?} -> {rewrite:?}");
+        if report.blocks.iter().any(|b| b.contains("paragraph")) {
+            assert_eq!(report.blocks, [MARKUP_BLOCK], "{original:?} -> {rewrite:?}");
+        }
     }
 }
 
@@ -4177,7 +4251,7 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
             "A 2 basis-point rise.",
             "2 percentage-point",
         ),
-        // A unit word is its letters after any marks or tag, whatever
+        // A unit word is its letters after any marks, whatever
         // follows them, and marks between it and the figure do not part them.
         (
             "The cap is $1.5 million\u{2014}indexed.",
@@ -4193,16 +4267,6 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
             "The rate is 5 **per cent**.",
             "The rate is 5 **basis points**.",
             "5 per cent",
-        ),
-        (
-            "The cap is $5 <b>million</b>.",
-            "The cap is $5 <b>billion</b>.",
-            "$5 million",
-        ),
-        (
-            "The cap is $5 <million.",
-            "The cap is $5 <billion.",
-            "$5 million",
         ),
         (
             "The rate is 5 per-cent.",
@@ -4292,19 +4356,13 @@ fn the_preserve_check_trims_only_the_edges_of_a_figure() {
             "The cap is $5 million/indexed.",
         ),
         ("Use 30 June's balance.", "Use the 30 June balance."),
-        // Markup and soft breaks are removed before the figures are read.
+        // Soft breaks are removed before the figures are read.
         ("The cap is $5 million.", "The cap is $5 mil\u{ad}lion."),
-        ("The cap is $5 million.", "The cap is $5 mil&shy;lion."),
         ("The cap is $5 thousand.", "The cap is $5 thou-\nsand."),
-        ("Lodge by 14 September.", "> Lodge by 14\n> September."),
-        ("Under Schedule 4.", "> Under Schedule\n> 4."),
         (
             "The cap is $5 million a year.",
             "The cap is $5 [million](https://x.test/a) a year.",
         ),
-        // A tag added or removed between a figure and its unit blocks, as the
-        // reading that keeps tags as text no longer sees the unit (see
-        // `PRESERVE_CASES`, W44).
     ] {
         let report = preserved(original, rewrite);
         assert_eq!(
@@ -4334,7 +4392,6 @@ fn the_preserve_check_does_not_read_words_or_position() {
         ("See SMSFR 2008/1.", "See SMSFD 2008/1."),
         ("See [2019] FCA 123.", "See [2019] FCAFC 123."),
         ("The base rate + 7% applies.", "The base rate - 7% applies."),
-        ("Income < $18,200 is exempt.", "Income > $18,200 is exempt."),
         ("Lodge by October 31.", "Lodge by March 31."),
         ("Interest is 4.5% p.a.", "Interest is 4.5% p.m."),
         ("Under Chapter III.", "Under Chapter IV."),
@@ -4395,7 +4452,6 @@ fn the_preserve_check_does_not_read_words_or_position() {
             "The cap is $5 million.",
             "The cap is $5 million \u{2192} indexed.",
         ),
-        ("Pay 5 and 6.", "Pay 5 &amp; 6."),
     ] {
         assert_eq!(
             preserved(original, rewrite).verdict(),
@@ -4567,8 +4623,7 @@ const ANGLED: [&str; 7] = [
 /// passes against itself, and changing, deleting, inserting or transposing
 /// one character inside one of its figures never passes, even when the
 /// figure stands between words that open and close a tag (`ANGLED`) and a
-/// `>` is glued to it, which one reading takes as a tag's end and another as
-/// a comparison, so the change must block under either. A dash changed to
+/// `>` is glued to it, which freezes the paragraph. A dash changed to
 /// another dash is no change, as the check reads every dash as `-`.
 #[test]
 fn changing_any_character_inside_a_figure_never_passes() {
@@ -4800,6 +4855,90 @@ fn changing_the_unit_after_a_figure_never_passes() {
     }
 }
 
+/// Words that make a paragraph markup, as the preserve check freezes it.
+const MARKUP_WORDS: [&str; 9] = [
+    "<b>",
+    "</span>",
+    "income <",
+    "> 5",
+    "&nbsp;",
+    "&#160;",
+    "&copy",
+    "<!-- 5 -->",
+    "&euro;",
+];
+
+/// A seeded text of paragraphs, some plain and some with markup (`MARKUP_WORDS`
+/// or a code fence), some opening with a space; and which paragraphs hold markup.
+fn paragraphs_of(seeded: &mut Seeded) -> (Vec<String>, Vec<usize>) {
+    let (mut paragraphs, mut marked) = (Vec::new(), Vec::new());
+    for at in 0..(1 + seeded.below(6)) {
+        let mut pieces: Vec<String> = Vec::new();
+        for _ in 0..(1 + seeded.below(4)) {
+            pieces.push(seeded.figure());
+            pieces.push(seeded.pick(&FILLER).to_string());
+        }
+        if seeded.below(2) == 0 {
+            let word = seeded.pick(&MARKUP_WORDS).to_string();
+            pieces.insert(seeded.below(pieces.len() + 1), word);
+            marked.push(at);
+        }
+        let mut text = pieces.join(seeded.pick(&[" ", "\n"])).replace('~', " ");
+        if marked.last() != Some(&at) && seeded.below(8) == 0 {
+            text = format!("```\n{text}\n```");
+            marked.push(at);
+        }
+        if seeded.below(6) == 0 {
+            text.insert(0, ' ');
+        }
+        paragraphs.push(text);
+    }
+    (paragraphs, marked)
+}
+
+/// The rule's 2 properties, over 5,000 seeded texts of paragraphs: a text
+/// passes against itself, and changing, deleting or inserting any one
+/// character inside a paragraph with markup never passes.
+#[test]
+fn identical_texts_pass_and_any_change_inside_a_markup_paragraph_blocks() {
+    let mut seeded = Seeded(0x5eed_340b);
+    let ascii: Vec<char> = (b' '..=b'~').map(char::from).chain(['\n', '\t']).collect();
+    for case in 0..5_000 {
+        let (paragraphs, marked) = paragraphs_of(&mut seeded);
+        let gap = seeded.pick(&["\n\n", "\n \n", "\n\n\n"]);
+        let original = paragraphs.join(gap);
+        let kept = preserved(&original, &original);
+        assert_eq!(kept.verdict(), ("PASS", EXIT_PASS), "{case}: {original:?}");
+        let Some(&at) = marked.get(seeded.below(marked.len().max(1))) else {
+            continue;
+        };
+        let chars: Vec<char> = paragraphs[at].chars().collect();
+        let (i, c) = (seeded.below(chars.len()), ascii[seeded.below(ascii.len())]);
+        let mut mutated = Vec::new();
+        if c != chars[i] {
+            let mut changed = chars.clone();
+            changed[i] = c;
+            mutated.push(("changed", changed));
+        }
+        let mut deleted = chars.clone();
+        deleted.remove(i);
+        mutated.push(("deleted", deleted));
+        let mut inserted = chars.clone();
+        inserted.insert(1 + seeded.below(chars.len() - 1), c);
+        mutated.push(("inserted", inserted));
+        for (what, paragraph) in mutated {
+            let mut rewrite = paragraphs.clone();
+            rewrite[at] = paragraph.into_iter().collect();
+            let rewrite = rewrite.join(gap);
+            assert_eq!(
+                preserved(&original, &rewrite).verdict(),
+                ("BLOCK", EXIT_BLOCK),
+                "{case} {what}: {original:?} -> {rewrite:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_preserve_help_names_each_exit_status() {
     let dir = tempfile::tempdir().unwrap();
@@ -4840,10 +4979,9 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
         }
         (fastest, reviews)
     };
-    // Prose dense with figures, citations and unknown digits (one review),
-    // link-target openings with no `)` after a unit, each searched once, and
-    // `<a ` with no `>`, which no tag closes: each a part repeated between a
-    // start and an end.
+    // Prose dense with figures, citations and unknown digits (one review) and
+    // link-target openings with no `)` after a unit, each searched once: each
+    // a part repeated between a start and an end.
     let texts = [
         (
             "prose",
@@ -4853,7 +4991,6 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
             1,
         ),
         ("link-target openings", "$5 million", "](", "", 0),
-        ("unclosed tags", "$5 ", "<a ", "million", 0),
     ];
     for (name, start, part, end, reviews) in texts {
         let text = |bytes: usize| format!("{start}{}{end}", part.repeat(bytes / part.len() + 1));
@@ -5398,7 +5535,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ), // A22
     ("Indexed at CPI+2%.", "Indexed at CPI-2%.", 1), // A23
     ("Net is $100 + $50.", "Net is $100 - $50.", 0), // A24
-    ("Income is < $18,200.", "Income is > $18,200.", 0), // A25
+    ("Income is < $18,200.", "Income is > $18,200.", 1), // A25
     ("The boat is 5 m long.", "The boat is 5 million long.", 1), // A26
     ("Division 7A applies.", "Division 7B applies.", 1), // A27b
     ("See Chapter III.", "See Chapter IV.", 0), // A27c
@@ -6479,7 +6616,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 &ndash; million.",
         "The cap is $5 &ndash; billion.",
-        0,
+        1,
     ), // E11, stated: the entity is a word before the unit
     (
         "The cap is $5 \\text{million}.",
@@ -6503,12 +6640,13 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "A loss of ($1.5 million).",
         1,
     ), // N15
-    // Rewrites that keep each figure and unit.
+    // Rewrites that keep each figure and unit; one that edits a paragraph with
+    // markup blocks.
     ("The cap is $5 thou-\nsand.", "The cap is $5 thousand.", 0),
     (
         "@@> The cap is $5\n> million.",
         "@@- The cap is $5 million.",
-        0,
+        1,
     ),
     (
         "The cap is $5 <span class=\"hl\">million</span> a year.",
@@ -6602,7 +6740,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 <sup>a</sup> million.",
         "The cap is $5 <sup>a</sup> billion.",
-        0,
+        1,
     ), // T23
     (
         "The cap is $5[^1] million.",
@@ -7029,7 +7167,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("The cap is $5 million.", "The cap is **$5 million**.", 0), // O01
     ("The cap is $5 million.", "The cap, $5 million, applies.", 0), // O02
     ("The cap is $5 million.", "The cap ($5 million) applies.", 1), // O03
-    ("The cap is $5 million.", "> The cap is $5 million.", 0),   // O04
+    ("The cap is $5 million.", "> The cap is $5 million.", 1),   // O04
     (
         "The cap is $5 million.",
         "The cap is $5 million; it is indexed.",
@@ -7261,7 +7399,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 < b>million</b>.",
         "The cap is $5 < b>billion</b>.",
-        0,
+        1,
     ), // L38
     // Round 6 review (r6c.txt).
     (
@@ -7373,7 +7511,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 <b>mi</b>llion.",
         "The cap is $5 <b>bi</b>llion.",
-        0,
+        1,
     ), // A15
     (
         "@@Tax applies where income is\n>$18,200.",
@@ -7530,7 +7668,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "Paid $300 <i class=week>now</i>.",
         "Paid $300 <i class=month>now</i>.",
-        0,
+        1,
     ), // W14
     (
         "Income &lt;threshold of $18,200 and tax &gt;0.",
@@ -7589,7 +7727,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "Paid $300 <abbr title=\"per week\">pw</abbr>.",
         "Paid $300 <abbr title=\"per month\">pw</abbr>.",
-        0,
+        1,
     ), // W29
     (
         "The cap is $5 <B>million</B>.",
@@ -7640,12 +7778,12 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The <a href=\"https://x.test/a\">cap</a> is $5 million.",
         "The cap is $5 million.",
-        0,
+        1,
     ), // W41
     (
         "The cap is $5 million<br>now.",
         "The cap is $5 million now.",
-        0,
+        1,
     ), // W42
     (
         "The cap is <b>$5</b> million.",
@@ -7745,8 +7883,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         1,
     ), // H06
     // Round 9: a tag split across quoted lines, a span a browser reads as a
-    // tag but `MARKUP` does not, a line that opens `>$18,200`, and character
-    // references to white space and numbers.
+    // tag, a line that opens `>$18,200`, and character references.
     (
         "@@> > The cap is $5 <span class=\"u\"\n> > >million</span>.",
         "@@> > The cap is $5 <span class=\"u\"\n> > >billion</span>.",
@@ -7880,15 +8017,14 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 million&nbsp;per year.",
         "The cap is $5 million per year.",
-        0,
+        1,
     ),
     (
         "Take &#xBD; of the income.",
         "Take &#xBC; of the income.",
         1,
     ), // E07
-    // Stated costs: an unspaced quote mark glued to a figure, then unquoted;
-    // a tag holding a digit changed or removed anywhere; a tag after a unit.
+    // Stated costs: each edits a paragraph with markup.
     ("@@>$5 million is the cap.", "@@$5 million is the cap.", 1), // P41
     ("See <h2>Scope</h2> below.", "See <h3>Scope</h3> below.", 1), // K03
     ("See <h2>Scope</h2> below.", "See Scope below.", 1),         // P04
@@ -7903,6 +8039,271 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "Section 8-1 applies; lodge by 31 October 2026.",
         3,
     ), // H04
+    // Round 10, M1.
+    (
+        "@@> The cap is $5 <span class=\"u\"\n> >million per\n> year</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n> >billion per\n> year</span>.",
+        1,
+    ), // B02
+    (
+        "@@> The cap is $5 <span class=\"u\"\n> >million.\n> It applies from now.",
+        "@@> The cap is $5 <span class=\"u\"\n> >billion.\n> It applies from now.",
+        1,
+    ), // B06
+    (
+        "@@> The cap is $5 <span class=\"u\"\n> >million\n> per year</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n> >\n> per year</span>.",
+        1,
+    ), // B07
+    (
+        "@@> The cap is $5 <span class=\"u\"\n>million per\n> year</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n>billion per\n> year</span>.",
+        1,
+    ), // R01
+    (
+        "@@> The cap is $5 <i\n>million per\n> year</i>.",
+        "@@> The cap is $5 <i\n>billion per\n> year</i>.",
+        1,
+    ), // R11
+    (
+        "@@> The cap is $5 <span class=\"u\"\n> >million, indexed\n> each year</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n> >billion, indexed\n> each year</span>.",
+        1,
+    ), // R15
+    (
+        "@@> The cap is $5 <br\n> >million and the rate\n> is 5%.",
+        "@@> The cap is $5 <br\n> >billion and the rate\n> is 5%.",
+        1,
+    ), // R16
+    (
+        "@@> Paid $300 <span class=\"u\"\n> >per week for the\n> first year</span>.",
+        "@@> Paid $300 <span class=\"u\"\n> >per month for the\n> first year</span>.",
+        1,
+    ), // R17
+    (
+        "@@>The cap is $5 <span class=\"u\"\n>>million per\n>year</span>.",
+        "@@>The cap is $5 <span class=\"u\"\n>>billion per\n>year</span>.",
+        1,
+    ), // R20
+    (
+        "@@> The cap is $5 <span class=\"u\"\n>   >million per\n> year</span>.",
+        "@@> The cap is $5 <span class=\"u\"\n>   >billion per\n> year</span>.",
+        1,
+    ), // T15
+    (
+        "@@> The cap is $5 <span class=\"u\"\u{d}\n> >million per\u{d}\n> year</span>.",
+        "@@> The cap is $5 <span class=\"u\"\u{d}\n> >billion per\u{d}\n> year</span>.",
+        1,
+    ), // T16
+    (
+        "@@> > The cap is $5 <span class=\"u\"\n> > >million\n> > per year</span>.",
+        "@@> > The cap is $5 <span class=\"u\"\n> > >billion\n> > per year</span>.",
+        1,
+    ), // B03
+    (
+        "@@> The cap is $5 <span\n> class=\"u\"\n> > million\n> per year</span>.",
+        "@@> The cap is $5 <span\n> class=\"u\"\n> > billion\n> per year</span>.",
+        1,
+    ), // B05
+    (
+        "@@> The cap is $5 <span\n> class=\"u\"\n> >million\n> per year</span>.",
+        "@@> The cap is $5 <span\n> class=\"u\"\n> >billion\n> per year</span>.",
+        1,
+    ), // B09
+    (
+        "@@> > The cap is $5 <span class=\"u\"\n> > >million per\n> > year</span>.",
+        "@@> > The cap is $5 <span class=\"u\"\n> > >billion per\n> > year</span>.",
+        1,
+    ), // W15
+    (
+        "@@> The cap is $5 <span\n> class=\"u\"\n>million\n> per year</span>.",
+        "@@> The cap is $5 <span\n> class=\"u\"\n>billion\n> per year</span>.",
+        1,
+    ), // W02
+    (
+        "@@> The cap is $5 <span\n> class=\"u\"\n>million per\n> year</span>.",
+        "@@> The cap is $5 <span\n> class=\"u\"\n>billion per\n> year</span>.",
+        1,
+    ), // R02
+    (
+        "@@The cap is $5 <span class=\"u\"\n> > >million\n> > per year</span>.",
+        "@@The cap is $5 <span class=\"u\"\n> > >billion\n> > per year</span>.",
+        1,
+    ), // R03
+    // Round 10, M2.
+    (
+        "@@The cap is $5 <span class=u-\n>million</span>.",
+        "@@The cap is $5 <span class=u-\n>billion</span>.",
+        1,
+    ), // C01
+    (
+        "@@> The cap is $5 <span data-u-\n> >million</span>.",
+        "@@> The cap is $5 <span data-u-\n> >billion</span>.",
+        1,
+    ), // C02
+    (
+        "@@The cap is $5 <span class=\"u\" data-\n>million</span>.",
+        "@@The cap is $5 <span class=\"u\" data-\n>billion</span>.",
+        1,
+    ), // C03
+    (
+        "@@> The cap is $5 <span class=u-\n> million</span>.",
+        "@@> The cap is $5 <span class=u-\n> billion</span>.",
+        1,
+    ), // R04
+    (
+        "@@The threshold applies to income\u{2014}\n>US$18,200 for now.",
+        "@@The threshold applies to income\u{2014}\nUS$18,200 for now.",
+        1,
+    ), // C05
+    (
+        "@@Tax applies where income is non-\n>A$18,200.",
+        "@@Tax applies where income is non-\nA$18,200.",
+        1,
+    ), // C04
+    // Round 10, M3.
+    (
+        "@@> The cap is $5 <a href=https://x.test/?q=a\n> >million</a>.",
+        "@@> The cap is $5 <a href=https://x.test/?q=a\n> >billion</a>.",
+        1,
+    ), // A01
+    (
+        "@@> > The cap is $5 <a href=https://x.test/?q=a\n> > >million</a>.",
+        "@@> > The cap is $5 <a href=https://x.test/?q=a\n> > >billion</a>.",
+        1,
+    ), // A02
+    (
+        "@@The cap is $5 <a href=https://x.test/?q=a\n>million</a>.",
+        "@@The cap is $5 <a href=https://x.test/?q=a\n>billion</a>.",
+        1,
+    ), // A03
+    (
+        "@@> The cap is $5 <span class=\"u\"data-x=\"y\"\n> >million</span>.",
+        "@@> The cap is $5 <span class=\"u\"data-x=\"y\"\n> >billion</span>.",
+        1,
+    ), // A04
+    (
+        "@@Paid $300 <a href=https://x.test/?q=a\n>per week</a>.",
+        "@@Paid $300 <a href=https://x.test/?q=a\n>per month</a>.",
+        1,
+    ), // A05
+    (
+        "@@The cap is $5 <a href=https://x.test/?q=a\n>million</a>.",
+        "@@The cap is $5 <a href=https://x.test/?q=a\n></a>.",
+        1,
+    ), // A06
+    (
+        "@@> The cap is $5 <a href=x?q=a\n> title=\"t\"\n> >million</a>.",
+        "@@> The cap is $5 <a href=x?q=a\n> title=\"t\"\n> >billion</a>.",
+        1,
+    ), // T12
+    (
+        "@@> The cap is $5 <a href=x?q=a\n> title=\"t\"\n> >million\n> per year</a>.",
+        "@@> The cap is $5 <a href=x?q=a\n> title=\"t\"\n> >billion\n> per year</a>.",
+        1,
+    ), // T13
+    (
+        "@@> The cap is $5 <a href=x?q=a\n> >million per\n> year</a>.",
+        "@@> The cap is $5 <a href=x?q=a\n> >billion per\n> year</a>.",
+        1,
+    ), // W08
+    (
+        "The cap is $5 <a href=x?q=a title=\"a>b\">million</a>.",
+        "The cap is $5 <a href=x?q=a title=\"a>b\">billion</a>.",
+        1,
+    ), // D01
+    (
+        "The cap is $5 <span class=\"u\"data-x=\"a>c\">million</span>.",
+        "The cap is $5 <span class=\"u\"data-x=\"a>c\">billion</span>.",
+        1,
+    ), // D04
+    (
+        "The cap is $5 <img alt=\"a > c\" src=x?a=c>million.",
+        "The cap is $5 <img alt=\"a > c\" src=x?a=c>billion.",
+        1,
+    ), // D06
+    (
+        "The cap is $5 <span title=\"a<b>c\">million</span>.",
+        "The cap is $5 <span title=\"a<b>c\">billion</span>.",
+        1,
+    ), // D07
+    (
+        "The cap is $5 <a href=x?q=a title='a > c'>million</a> a year.",
+        "The cap is $5 <a href=x?q=a title='a > c'>million</a> a month.",
+        1,
+    ), // D11
+    (
+        "The cap is $5 <a href=\"x\"title=\"a > c\">million</a>.",
+        "The cap is $5 <a href=\"x\"title=\"a > c\">billion</a>.",
+        1,
+    ), // R13
+    (
+        "The cap is $5 <!-- a > c -->million.",
+        "The cap is $5 <!-- a > c -->billion.",
+        1,
+    ), // D02
+    (
+        "The cap is $5 <!-- see p > q --> million.",
+        "The cap is $5 <!-- see p > q --> billion.",
+        1,
+    ), // D03
+    (
+        "Paid $300 <!-- rate -> weekly -->per week.",
+        "Paid $300 <!-- rate -> weekly -->per month.",
+        1,
+    ), // D05
+    (
+        "@@> > The cap is $5 <!-- a > c\n> > -->million.",
+        "@@> > The cap is $5 <!-- a > c\n> > -->billion.",
+        1,
+    ), // R07
+    // Round 10, S1.
+    (
+        "The fee is 5&euro; per year.",
+        "The fee is 5&euro; per month.",
+        1,
+    ), // S01
+    (
+        "The fee is 50&cent; a day.",
+        "The fee is 50&cent; a week.",
+        1,
+    ), // S02
+    (
+        "The fee is 5&percnt; per annum.",
+        "The fee is 5&percnt; per month.",
+        1,
+    ), // S03
+    (
+        "The fee is 5&#37; per year.",
+        "The fee is 5&#37; per month.",
+        1,
+    ), // S07
+    (
+        "The fee is 5&#x25; per year.",
+        "The fee is 5&#x25; per month.",
+        1,
+    ), // E29
+    (
+        "The fee is 5&euro; per year, or 50&cent; a day.",
+        "The fee is 5&euro; per month, or 50&cent; a day.",
+        1,
+    ), // W12
+    (
+        "The fee is 5&#x25;&nbsp;per year.",
+        "The fee is 5&#x25;&nbsp;per month.",
+        1,
+    ), // V13
+    // Round 10, S2.
+    (
+        "The change is &minus;&nbsp;5%.",
+        "The change is +&nbsp;5%.",
+        1,
+    ), // E06
+    (
+        "The cap is &euro;&nbsp;5 million.",
+        "The cap is &pound;&nbsp;5 million.",
+        1,
+    ), // E07
 ];
 
 #[test]
