@@ -16,7 +16,8 @@ release.
   rule (its run of ASCII letters past any leading marks, whatever follows) once
   soft breaks are removed. It does not read markup: a paragraph that holds
   `<`, `>`, `[`, `]`, `\`, `{`, `}`, `$` maths, a character reference, a code
-  fence or a table must stay exactly as written and in place, and any change
+  fence or a table, and the run of indented paragraphs it sits in, must stay
+  exactly as written and in place, and any change
   to one blocks, so such paragraphs are edited by hand; a text that holds
   `<style`, `<script`, `<pre`, `$$` or a maths or Mermaid fence may not change at all; figures are compared in the paragraphs
   between, each stretch read with the held paragraphs on both sides. The

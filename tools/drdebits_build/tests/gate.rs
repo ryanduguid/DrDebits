@@ -4101,7 +4101,7 @@ fn a_citation_the_gate_cannot_read_whole_compares_without_the_case_of_its_openin
 /// compared only in the paragraphs between. The `&` of `R&D` is text.
 #[test]
 fn a_paragraph_with_markup_must_be_left_as_it_is() {
-    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand";
+    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, or a paragraph that indentation joins to one, which the check does not read; leave those paragraphs as they are and edit them by hand";
     for (original, rewrite, code) in [
         // What an honest editor might try: each blocks.
         (
@@ -8731,6 +8731,89 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "@@\n<pre lang=\"mermaid\">\npie title Fees\n\n%% \"Floor 2 million\" : 2\n\n\"Cap 5 million\" : 5\n\n</pre>",
         1,
     ), // r14 H02b
+    // Round 15: indenting a paragraph after a held one moves it into the
+    // footnote, list item or `<details>` that one opened, so a held paragraph
+    // holds each indented one after it, up to the next at the margin.
+    (
+        "@@\n[^1]: Note.\n\nThe cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.",
+        1,
+    ), // r15 FN01
+    (
+        "@@\nThe fee applies[^1].\n\n[^1]: Note.\n\nThe cap is 5 million units.",
+        "@@\nThe fee applies[^1].\n\n[^1]: Note.\n\n    The cap is 5 million units.",
+        1,
+    ), // r15 FN02
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 6 million units.\n\nThe cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.\n\nThe cap is 6 million units.",
+        1,
+    ), // r15 FS01
+    (
+        "@@\n- <details><summary>More</summary>\n\nThe cap is 5 million units.\n\n</details>",
+        "@@\n- <details><summary>More</summary>\n\n  The cap is 5 million units.\n\n</details>",
+        1,
+    ), // r15 D01
+    (
+        "@@\n[^1]: Note.\n\n    The fee.\n\nThe cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n    The fee.\n\n    The cap is 5 million units.",
+        1,
+    ), // r15 C01
+    (
+        "@@\n- <details><summary>More</summary>\n\n  The fee.\n\nThe cap is 5 million units.",
+        "@@\n- <details><summary>More</summary>\n\n  The fee.\n\n  The cap is 5 million units.",
+        1,
+    ), // r15 C02
+    (
+        "@@\n[^1]: Note.\n\nThe cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n    The fee is set.\nThe cap is 5 million units.",
+        1,
+    ), // r15 L01
+    (
+        "@@\n- <details><summary>More</summary>\n\nThe cap is 5 million units.",
+        "@@\n- <details><summary>More</summary>\n\n  The fee is set.\nThe cap is 5 million units.",
+        1,
+    ), // r15 L02
+    (
+        "@@\n[^1]: Note.\n\nThe cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n\tThe cap is 5 million units.",
+        1,
+    ), // r15 T01
+    (
+        "@@\n- Fees.\n\n  <details><summary>More</summary>\n\nThe cap is 5 million units.",
+        "@@\n- Fees.\n\n  <details><summary>More</summary>\n\n  The cap is 5 million units.",
+        1,
+    ), // r15 LI01
+    (
+        "@@\n- <details><summary>More</summary>\n\nThe cap is 5 million units.",
+        "@@\n- <details><summary>More</summary>\n\n  - The cap is 5 million units.",
+        1,
+    ), // r15 N01
+    (
+        "@@\n1. <details><summary>More</summary>\n\nThe cap is 5 million units.",
+        "@@\n1. <details><summary>More</summary>\n\n   The cap is 5 million units.",
+        1,
+    ), // r15 O01
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n\nThe cap is 5 million units.",
+        1,
+    ), // r15 U01
+    (
+        "@@\n- [Fee](x)\n\n  The cap is 5 million units.",
+        "@@\n- [Fee](x)\n\n  The cap stays at 5 million units.",
+        1,
+    ), // r15 S01 (an honest edit, the stated cost)
+    (
+        "@@\n[^1]: Note.\n\nThe fee.\n\n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n\nThe fee applies.\n\n    The cap is 5 million units.",
+        0,
+    ), // r15 P01 (after a plain paragraph at the margin it is code)
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 6 million units.\n\nThe cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n    The cap is 6 million units.\n\nThe cap is 5 million units.",
+        0,
+    ), // r15 P02
 ];
 
 #[test]

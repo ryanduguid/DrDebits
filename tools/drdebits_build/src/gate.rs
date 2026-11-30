@@ -2517,9 +2517,11 @@ fn markup(paragraph: &str) -> bool {
 /// sides, so a figure that ends a paragraph keeps the unit word that opens
 /// the next. A paragraph is a run of lines that are not blank (spaces and tabs
 /// only); it is frozen when it holds markup (see `markup`). A paragraph that
-/// opens with a space or tab may continue a list or code block an earlier
-/// one opened, so when it is frozen, so is each paragraph back to the last
-/// that opens at the margin.
+/// opens with a space or tab may continue a list item, footnote, code block
+/// or `<details>` an earlier one opened, so a paragraph at the margin and the
+/// run of such paragraphs after it are frozen together when any one of them
+/// is: indenting or unindenting a paragraph after a frozen one, directly or
+/// past indented ones, changes the frozen paragraphs.
 fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let (mut at, mut open) = (0, false);
@@ -2536,10 +2538,15 @@ fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
         at += line.len();
     }
     let mut frozen: Vec<bool> = spans.iter().map(|&(s, e)| markup(&text[s..e])).collect();
+    let indented = |&(start, _): &(usize, usize)| text[start..].starts_with([' ', '\t']);
     let mut carry = false;
-    for (&(start, _), frozen) in spans.iter().zip(&mut frozen).rev() {
+    for (span, frozen) in spans.iter().zip(&mut frozen).rev() {
         *frozen |= carry;
-        carry = *frozen && text[start..].starts_with([' ', '\t']);
+        carry = *frozen && indented(span);
+    }
+    for (span, frozen) in spans.iter().zip(&mut frozen) {
+        *frozen |= carry && indented(span);
+        carry = *frozen;
     }
     let (mut kept, mut plain, mut from) = (Vec::new(), Vec::new(), 0);
     for (&(start, end), _) in spans.iter().zip(&frozen).filter(|(_, f)| **f) {
@@ -3016,7 +3023,7 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     let ((kept, plain), (rekept, replain)) = (split(&original), split(&response));
     if kept != rekept {
         report.blocks.push(
-            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand"
+            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, or a paragraph that indentation joins to one, which the check does not read; leave those paragraphs as they are and edit them by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);

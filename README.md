@@ -204,10 +204,18 @@ such an element, maths block or diagram can span paragraphs, and a diagram
 hides each line that opens with `%%`. A plain `<pre>` block is held this way
 too. The `&` in `R&D`, `P&L`, `M&A` or
 `AT&T` is text. A paragraph that opens with a space or tab can belong to a list
-or code block opened above it, so when it is held, each paragraph back to the
-last that opens at the margin is held too. So an honest edit to such a
-paragraph blocks, for example rewording a quoted paragraph (`> The cap is $5
-million.`), a paragraph with `income < $18,200`, a link or a footnote mark,
+item, footnote, code block or `<details>` opened above it, so a paragraph at
+the margin and the run of such paragraphs after it are held together when any
+one of them is: a held indented paragraph holds each paragraph back to the
+last that opens at the margin, and a held paragraph holds each indented one
+after it up to the next that opens at the margin. Indenting or unindenting a
+paragraph after a held one, directly or past indented ones, therefore blocks,
+as it can move the paragraph into or out of a footnote (which GitHub drops
+when nothing refers to it, and otherwise shows at the page's end) or a
+collapsed `<details>`. So an honest edit to such a paragraph blocks, for
+example rewording an indented paragraph under a list item with a link,
+rewording a quoted paragraph (`> The cap is $5 million.`), a paragraph with
+`income < $18,200`, a link or a footnote mark,
 one with a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
 million.`), or one with a `$` before a space, letter or bracket or at a
 line's end (`$ 5`, `$x`, `$(1.5 million)`). Edit those paragraphs by hand;
