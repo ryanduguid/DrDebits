@@ -344,6 +344,12 @@ fn only_the_listed_hosts_and_page_are_manual() {
             "https://www.ato.gov.au/law/view/document?docid=OTHER",
             false,
         ),
+        ("https://www.cyber.gov.au/ism", true),
+        (
+            "https://www.cyber.gov.au/publication/agentic-ai-harnesses",
+            true,
+        ),
+        ("https://www.cyber.gov.au/publication/other", false),
         ("https://tpb.gov.au.example.com/guidance", false),
         ("https://example.com/www.tpb.gov.au", false),
     ] {
