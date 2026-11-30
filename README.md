@@ -183,24 +183,32 @@ cannot change; what is outside the guarantee is its effect on the other
 paragraphs, which a stylesheet can hide and an open tag can swallow, and which
 the check still reads as plain text. It does not read
 markup, and it never lets a rewrite edit a paragraph that holds markup
-characters, square brackets, braces, a backslash or a table. A paragraph (a
-run of lines between blank lines) that holds `<`, `>`, `[`, `]`, `\`, `{`,
-`}`, a character reference (`&nbsp;`, `&#160;`, or `&copy` and the other
-names a browser reads with no `;`), a line that opens a code fence or a
-table's delimiter row (a line of only `|`, `+`, `-`, `:` and whitespace with
-at least one `-` and one `|` or `+`) must stay exactly as written, in the same
-place among the others: changing, adding, removing, splitting, joining or
-moving one blocks (exit 1) with one message. So a paragraph with a link,
-image, footnote, link definition, `[//]: #` comment, maths (`$\phantom{5}$`)
-or table is never edited, and a table is held whole. A text that holds `<style` or `<script`, in any case, is never edited:
-any difference between the 2 texts blocks. The `&` in `R&D`, `P&L`, `M&A` or
+characters, square brackets, braces, a backslash, `$` maths or a table. A
+paragraph (a run of lines between blank lines) that holds `<`, `>`, `[`, `]`,
+`\`, `{`, `}`, a `$` not followed at once by an ASCII digit, a character
+reference (`&nbsp;`, `&#160;`, or `&copy` and the other names a browser reads
+with no `;`), a line that opens a code fence or a table's delimiter row (a
+line of only `|`, `+`, `-`, `:` and whitespace with at least one `-` and one
+`|`, `+` or `:`) must stay exactly as written, in the same place among the
+others: changing, adding, removing, splitting, joining or moving one blocks
+(exit 1) with one message. GitHub draws `$...$` as maths only when the
+closing `$` is not followed by an ASCII letter or digit, so every such span
+holds a `$` not followed by a digit. So a paragraph with a link, image,
+footnote, link definition, `[//]: #` comment, `$` maths (`$a+b$`) or table is
+never edited, and a table is held whole. A plain dollar amount (`$5 million`,
+`$5-$6`) does not hold a paragraph. A text that holds `<style`, `<script`,
+`$$` or a maths fence (```` ``` ```` or `~~~`, then any spaces or tabs, then
+`math`), in any case and in either text, is never edited: any difference
+between the 2 texts blocks, as such an element or maths block can span
+paragraphs. The `&` in `R&D`, `P&L`, `M&A` or
 `AT&T` is text. A paragraph that opens with a space or tab can belong to a list
 or code block opened above it, so when it is held, each paragraph back to the
 last that opens at the margin is held too. So an honest edit to such a
 paragraph blocks, for example rewording a quoted paragraph (`> The cap is $5
-million.`), a paragraph with `income < $18,200`, a link or a footnote mark, or
+million.`), a paragraph with `income < $18,200`, a link or a footnote mark,
 one with a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
-million.`). Edit those paragraphs by hand; the check reads the rest. The
+million.`), or one with a `$` before a space, letter or bracket or at a
+line's end (`$ 5`, `$x`, `$(1.5 million)`). Edit those paragraphs by hand; the check reads the rest. The
 other paragraphs are compared stretch by stretch between the held paragraphs,
 so a figure may not move past one. Each stretch is read together with the held
 paragraphs before and after it, so a figure that ends a paragraph keeps the

@@ -125,11 +125,11 @@
 //! draft'; the parsers below document their edge cases.
 //!
 //! `--preserve-from` does not read markup. A paragraph that holds `<`, `>`,
-//! `[`, `]`, `\`, `{`, `}`, a character reference, a code fence or a table
+//! `[`, `]`, `\`, `{`, `}`, `$` maths, a character reference, a code fence or a table
 //! must be the same, byte for byte and in the same order, in both texts (see
 //! `split`); figures are compared in the stretches between such paragraphs,
-//! each read with the paragraphs on both sides. A text that holds `<style`
-//! or `<script` may not change at all.
+//! each read with the paragraphs on both sides. A text that holds `<style`,
+//! `<script`, `$$` or a maths fence may not change at all.
 
 use std::sync::LazyLock;
 
@@ -2485,20 +2485,26 @@ static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
 
 /// Whether a paragraph holds markup the preserve check does not read: `<`,
 /// `>`, `[`, `]` (links, images, footnotes, link definitions and `[//]: #`
-/// comments), `\`, `{`, `}` (maths such as `$\phantom{5}$`), a character
-/// reference (see `REFERENCE`), a line that opens or closes a code fence,
-/// which can turn the paragraphs after it into code, or a table's delimiter
-/// row (only `|`, `+`, `-`, `:` and whitespace, with a `-` and a `|` or `+`),
-/// so a table is held whole.
+/// comments), `\`, `{`, `}` (maths such as `$\phantom{5}$`), a `$` not
+/// followed at once by an ASCII digit (GitHub ends `$` maths only at a `$`
+/// that no ASCII letter or digit follows, so every maths span holds one), a
+/// character reference (see `REFERENCE`), a line that opens or closes a code
+/// fence, which can turn the paragraphs after it into code, or a table's
+/// delimiter row (only `|`, `+`, `-`, `:` and whitespace, with a `-` and a
+/// `|`, `+` or `:`), so a table is held whole.
 fn markup(paragraph: &str) -> bool {
     paragraph.contains(['<', '>', '[', ']', '\\', '{', '}'])
+        || paragraph
+            .split('$')
+            .skip(1)
+            .any(|after| !after.starts_with(|c: char| c.is_ascii_digit()))
         || REFERENCE.is_match(paragraph)
         || paragraph.lines().any(|line| {
             let rest = line.trim_start_matches([' ', '\t']);
             rest.starts_with("```")
                 || rest.starts_with("~~~")
                 || (line.contains('-')
-                    && line.contains(['|', '+'])
+                    && line.contains(['|', '+', ':'])
                     && line
                         .chars()
                         .all(|c| c.is_whitespace() || matches!(c, '|' | '+' | '-' | ':')))
@@ -2965,8 +2971,9 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
         .collect()
 }
 
-/// Block any change to a text that holds `<style` or `<script` in any case,
-/// as such an element can span plain paragraphs. Block a rewrite that
+/// Block any change to a text that holds `<style`, `<script`, `$$` or a
+/// maths fence (```` ``` ```` or `~~~`, then spaces or tabs, then `math`), in
+/// any case, as such an element or maths block can span plain paragraphs. Block a rewrite that
 /// changes, adds, removes or moves a frozen paragraph (see `split`), which
 /// the check does not read. Then, over each stretch of plain text between
 /// frozen paragraphs (see `split`), block one that drops, changes or
@@ -2985,11 +2992,18 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     );
     let styled = |text: &str| {
         let text = text.to_ascii_lowercase();
-        text.contains("<style") || text.contains("<script")
+        text.contains("<style")
+            || text.contains("<script")
+            || text.contains("$$")
+            || ["```", "~~~"].iter().any(|fence| {
+                text.split(fence)
+                    .skip(1)
+                    .any(|after| after.trim_start_matches([' ', '\t']).starts_with("math"))
+            })
     };
     if response != original && (styled(response) || styled(original)) {
         report.blocks.push(
-            "preserve check: a text holds `<style` or `<script`, which can hide or change any paragraph, so the rewrite must leave the whole text exactly as it is; edit it by hand"
+            "preserve check: a text holds `<style`, `<script`, `$$` or a maths fence, which can hide or change any paragraph, so the rewrite must leave the whole text exactly as it is; edit it by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3000,7 +3014,7 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     let ((kept, plain), (rekept, replain)) = (split(&original), split(&response));
     if kept != rekept {
         report.blocks.push(
-            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand"
+            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3149,9 +3163,9 @@ pub struct Args {
     /// Division, Part and Schedule it holds must appear in the response as
     /// often, and the response may add no word with a digit, or the gate
     /// blocks (exit 1). A paragraph holding `<`, `>`, `[`, `]`, `\`, `{`,
-    /// `}`, a character reference, a code fence or a table is not read: it must be unchanged
-    /// and in place, or the gate blocks (exit 1), and a text holding `<style`
-    /// or `<script` may not change at all. A citation the response adds, a citation the gate
+    /// `}`, `$` maths, a character reference, a code fence or a table is not read: it must be unchanged
+    /// and in place, or the gate blocks (exit 1), and a text holding `<style`,
+    /// `<script`, `$$` or a maths fence may not change at all. A citation the response adds, a citation the gate
     /// cannot read whole and a figure with a character it does not know ask
     /// for review (exit 3). A file it cannot read stops the gate (exit 2).
     /// Otherwise this check passes (exit 0, unless another check finds

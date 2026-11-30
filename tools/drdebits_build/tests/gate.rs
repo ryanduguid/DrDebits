@@ -4101,7 +4101,7 @@ fn a_citation_the_gate_cannot_read_whole_compares_without_the_case_of_its_openin
 /// compared only in the paragraphs between. The `&` of `R&D` is text.
 #[test]
 fn a_paragraph_with_markup_must_be_left_as_it_is() {
-    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand";
+    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, which the check does not read; leave those paragraphs as they are and edit them by hand";
     for (original, rewrite, code) in [
         // What an honest editor might try: each blocks.
         (
@@ -4258,6 +4258,34 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
             "The cap is $\\phantom{ 5 million }$ units.",
             EXIT_BLOCK,
         ),
+        // A delimiter row with a colon and no pipe, and `$` maths: a `$` not
+        // followed by a digit; a percentage between amounts is text.
+        ("Cap: $5 million", "Item\n:-\nCap | $5 million", EXIT_BLOCK),
+        (
+            "The cap is 5 million units.",
+            "The cap is $n % 5 million units.$",
+            EXIT_BLOCK,
+        ),
+        (
+            "The sum is $a+b$ and the cap is 5 million.",
+            "The sum is $a-b$ and the cap is 5 million.",
+            EXIT_BLOCK,
+        ),
+        (
+            "A loss of $(1.5 million).",
+            "A loss of $(1.5 million.",
+            EXIT_BLOCK,
+        ),
+        (
+            "$5 million, up 10% from $4 million.",
+            "$5 million, up 10% from $4 million in all.",
+            EXIT_PASS,
+        ),
+        (
+            "The cap is $5 million and the floor is $2 million.",
+            "The cap was $5 million and the floor was $2 million.",
+            EXIT_PASS,
+        ),
         // Each stretch is read with the held paragraphs on both sides: first,
         // last and 2 in a row, a unit read forward and back.
         (
@@ -4358,11 +4386,6 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
             "A loss of ($1.5 million).",
             "A loss of $1.5 million.",
             "($1.5 million)",
-        ),
-        (
-            "A loss of $(1.5 million).",
-            "A loss of $(1.5 million.",
-            "$(1.5 million)",
         ),
         // A period after `per` or `a`, and the debit and credit markers.
         (
@@ -8560,6 +8583,106 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "The rate is $\\phantom{ 45 per cent }$.",
         1,
     ), // r12 X09b
+    // Round 13: a delimiter row with a colon and no pipe, and `$` maths.
+    ("@@\nCap: $5 million", "@@\nItem\n:-\nCap | $5 million", 1), // r13 B01
+    (
+        "@@\nCap: $5 million",
+        "@@\n| Item |\n:-:\n| Cap | $5 million |",
+        1,
+    ), // r13 B02
+    ("@@\nCap: $5 million", "@@\nItem\n-:\nCap | $5 million", 1), // r13 B03
+    (
+        "@@\nCap: $5 million",
+        "@@\n| Item |\n---\n| Cap | $5 million |",
+        0,
+    ), // r13 B04
+    ("@@\nCap: $5 million", "@@\nItem\n:-:\nCap | $5 million", 1), // r13 B10
+    (
+        "The cap is 5 million units.",
+        "The cap is $n % 5 million units.$",
+        1,
+    ), // r13 C01
+    (
+        "The rate is 45 per cent.",
+        "The rate is $r % 45 per cent$.",
+        1,
+    ), // r13 C02
+    (
+        "@@\nThe cap is 5 million units.",
+        "@@\n$$\nn % The cap is 5 million units.\n$$",
+        1,
+    ), // r13 C03
+    (
+        "The cap is $5 million a year.",
+        "The cap is $c % $5 million a year.$",
+        1,
+    ), // r13 C04
+    (
+        "The sum is $a+b$ and the cap is 5 million.",
+        "The sum is $a-b$ and the cap is 5 million.",
+        1,
+    ), // r13 C05
+    (
+        "The cap is 5 million units.",
+        "The cap is $5 % million units.$",
+        1,
+    ), // r13 G02
+    (
+        "Fee $5 flat and $7 hidden after.",
+        "Fee $5 flat and $7 % hidden$ after.",
+        1,
+    ), // r13 G03
+    (
+        "$5 million, up 10% from $4 million",
+        "$5 million, up 10% from $4 million in total",
+        0,
+    ), // r13 G04
+    ("Cap 5m and x", "Cap $5m$ and x", 1),                        // r13 G05
+    ("Fee 5 hidden after.", "Fee $5 % hidden$\u{663} after.", 1), // r13 G07
+    ("Cap 5 hidden after.", "Cap $`5 % hidden`$ after.", 1),      // r13 G11
+    ("Cost $5 and $6 hidden", "Cost $5 and $6 % hidden$", 1),     // r13 G13
+    (
+        "The cap is $5 million and the floor is $2 million.",
+        "The cap was $5 million and the floor was $2 million.",
+        0,
+    ), // r13 P01
+    (
+        "It costs $5-$6 or ($7)-($8), about $9/$10.",
+        "It cost $5-$6 or ($7)-($8), about $9/$10.",
+        0,
+    ), // r13 P02
+    // A maths block can span blank lines, so a text with `$$` or a maths
+    // fence may not change at all.
+    (
+        "@@\n```math\nx\n\nThe cap is 5 million.\n\ny\n```",
+        "@@\n```math\nx\n\n% The cap is 5 million.\n\ny\n```",
+        1,
+    ), // r13 F01
+    (
+        "@@\n```math\nx\n\n10 % note: 5 million\n\ny\n```",
+        "@@\n```math\nx\n\n10 % note:\n5 million\n\ny\n```",
+        1,
+    ), // r13 F02
+    (
+        "@@\n~~~ math\nx\n\nThe cap is 5 million.\n\ny\n~~~",
+        "@@\n~~~ math\nx\n\nThe cap was 5 million.\n\ny\n~~~",
+        1,
+    ), // r13 F03
+    (
+        "@@\n```MATH\nx\n\nThe cap is 5 million.\n\ny\n```",
+        "@@\n```MATH\nx\n\nThe cap was 5 million.\n\ny\n```",
+        1,
+    ), // r13 F04 (GitHub draws no maths here: a stated false block)
+    (
+        "@@\n$$\nx\n$$\n\nThe cap is 5 million.",
+        "@@\n$$\nx\n$$\n\nThe cap was 5 million.",
+        1,
+    ), // r13 D01
+    (
+        "@@\nThe cap is 5 million.",
+        "@@\nThe cap is 5 million.\n\n$$\nx\n$$",
+        1,
+    ), // r13 D02
 ];
 
 #[test]

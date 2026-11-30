@@ -15,10 +15,10 @@ release.
   only its edges trimmed and with any listed unit word after it, read by one
   rule (its run of ASCII letters past any leading marks, whatever follows) once
   soft breaks are removed. It does not read markup: a paragraph that holds
-  `<`, `>`, `[`, `]`, `\`, `{`, `}`, a character reference, a code fence or a
-  table must stay exactly as written and in place, and any change to one
-  blocks, so such paragraphs are edited by hand; a text that holds `<style` or
-  `<script` may not change at all; figures are compared in the paragraphs
+  `<`, `>`, `[`, `]`, `\`, `{`, `}`, `$` maths, a character reference, a code
+  fence or a table must stay exactly as written and in place, and any change
+  to one blocks, so such paragraphs are edited by hand; a text that holds
+  `<style`, `<script`, `$$` or a maths fence may not change at all; figures are compared in the paragraphs
   between, each stretch read with the held paragraphs on both sides. The
   guarantee is about how GitHub renders GitHub-flavoured Markdown. So `**$5**
   million`, `$5
