@@ -17,7 +17,7 @@ jobs:
   scan:
     permissions:
       contents: write # The reusable workflow edits the release notes in a separate job.
-    uses: ryanduguid/release-policy/.github/workflows/virustotal-release.yml@d7039efe6d8c441f1f213c674902909e80535599
+    uses: ryanduguid/release-policy/.github/workflows/virustotal-release.yml@c804e3f9ddfbb9ca86963680ea52d1f97ce6c4be
     with:
       tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
     secrets:
