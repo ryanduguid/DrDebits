@@ -40,4 +40,4 @@ jobs:
       contents: read
       pull-requests: read
       statuses: write
-    uses: ryanduguid/release-policy/.github/workflows/attribution-policy.yml@d7039efe6d8c441f1f213c674902909e80535599
+    uses: ryanduguid/release-policy/.github/workflows/attribution-policy.yml@c804e3f9ddfbb9ca86963680ea52d1f97ce6c4be

@@ -219,6 +219,16 @@ enum NodeValue {
     Mapping(Vec<(usize, usize)>),
 }
 
+impl NodeValue {
+    /// A mapping's key and value node ids.
+    fn pairs_mut(&mut self) -> Option<&mut Vec<(usize, usize)>> {
+        match self {
+            NodeValue::Mapping(pairs) => Some(pairs),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Node {
     tag: String,
@@ -2536,12 +2546,12 @@ impl Loader {
                     },
                     start.anchor,
                 );
+                // Children compose after the node, so an alias inside can name it.
+                let mut items = Vec::new();
                 while !self.check_event(&[EventKind::SequenceEnd])? {
-                    let child = self.compose_node()?;
-                    if let NodeValue::Sequence(items) = &mut self.nodes[id].value {
-                        items.push(child);
-                    }
+                    items.push(self.compose_node()?);
                 }
+                self.nodes[id].value = NodeValue::Sequence(items);
                 self.get_event()?;
                 id
             }
@@ -2564,13 +2574,12 @@ impl Loader {
                     },
                     start.anchor,
                 );
+                let mut pairs = Vec::new();
                 while !self.check_event(&[EventKind::MappingEnd])? {
                     let key = self.compose_node()?;
-                    let value = self.compose_node()?;
-                    if let NodeValue::Mapping(pairs) = &mut self.nodes[id].value {
-                        pairs.push((key, value));
-                    }
+                    pairs.push((key, self.compose_node()?));
                 }
+                self.nodes[id].value = NodeValue::Mapping(pairs);
                 self.get_event()?;
                 id
             }
@@ -2979,7 +2988,7 @@ impl Loader {
         let mut merge: Vec<(usize, usize)> = Vec::new();
         let mut index = 0;
         loop {
-            let NodeValue::Mapping(pairs) = &self.nodes[node].value else {
+            let Some(pairs) = self.nodes[node].value.pairs_mut() else {
                 return Ok(());
             };
             if index >= pairs.len() {
@@ -2988,15 +2997,16 @@ impl Loader {
             let (key, value) = pairs[index];
             let key_tag = self.nodes[key].tag.clone();
             if key_tag == "tag:yaml.org,2002:merge" {
-                if let NodeValue::Mapping(pairs) = &mut self.nodes[node].value {
-                    pairs.remove(index);
-                }
+                self.nodes[node]
+                    .value
+                    .pairs_mut()
+                    .expect("a node that is not a mapping returned above")
+                    .remove(index);
                 match self.nodes[value].value.clone() {
                     NodeValue::Mapping(_) => {
                         self.flatten_mapping(value)?;
-                        if let NodeValue::Mapping(sub) = &self.nodes[value].value {
-                            merge.extend(sub.iter().copied());
-                        }
+                        let sub = self.nodes[value].value.pairs_mut();
+                        merge.extend(sub.expect("flattening keeps a mapping a mapping").iter());
                     }
                     NodeValue::Sequence(subnodes) => {
                         let mut submerge = Vec::new();
@@ -3013,9 +3023,8 @@ impl Loader {
                                 ));
                             }
                             self.flatten_mapping(sub)?;
-                            if let NodeValue::Mapping(pairs) = &self.nodes[sub].value {
-                                submerge.push(pairs.clone());
-                            }
+                            let pairs = self.nodes[sub].value.pairs_mut();
+                            submerge.push(pairs.expect("checked as a mapping above").clone());
                         }
                         for pairs in submerge.into_iter().rev() {
                             merge.extend(pairs);
@@ -3430,5 +3439,67 @@ mod tests {
         assert!(pair(1).py_eq(&pair(1)));
         assert!(!pair(1).py_eq(&pair(2)));
         assert!(!one.py_eq(&pair(1)));
+    }
+
+    #[test]
+    fn an_int_python_cannot_print_fails_inside_a_pair_a_set_or_a_duplicate_key() {
+        // A hexadecimal int has no digit limit; its repr has 4300.
+        let huge = format!("0x1{}", "0".repeat(3600));
+        let limit = "Exceeds the limit (4300 digits) for integer string conversion";
+        for text in [
+            format!("!!pairs [{{a: {huge}}}]\n"),
+            format!("!!set\n? {huge}\n"),
+        ] {
+            let error = load(&text).unwrap().repr().unwrap_err();
+            assert!(error.starts_with(limit), "{text}: {error}");
+        }
+        // An implicit key stops at 1024 characters, so both keys are explicit.
+        let r = load(&format!("? {huge}\n: 1\n? {huge}\n: 2\n"));
+        let expected = format!("ValueError: {limit}");
+        assert!(
+            matches!(&r, Err(Error::Internal(m)) if m.starts_with(&expected)),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_whole_day_offset_prints_without_seconds() {
+        // The parser keeps offsets under a day; the repr still follows timedelta's.
+        let dt = DateTime {
+            date: Date::fromisoformat("2026-01-01").unwrap(),
+            hour: 0,
+            minute: 0,
+            second: 0,
+            microsecond: 0,
+            tz: Some(Tz::Offset(-86_400)),
+        };
+        assert_eq!(
+            Value::DateTime(dt).repr().unwrap(),
+            "datetime.datetime(2026, 1, 1, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(days=-1)))"
+        );
+    }
+
+    #[test]
+    fn a_marked_error_prints_only_the_parts_it_has() {
+        let loader = Loader::new("a\n").unwrap();
+        let mark = loader.get_mark();
+        assert_eq!(
+            loader.marked(Some("while testing"), Some(mark), None, None),
+            Error::Yaml(format!("while testing\n{}", loader.mark_str(mark)))
+        );
+    }
+
+    #[test]
+    fn block_scalars_keep_blank_lines() {
+        // yaml.safe_load with PyYAML 6.0.3.
+        assert_eq!(
+            load(">\n  a\n\n  b\n").unwrap().repr().unwrap(),
+            "'a\\nb\\n'"
+        );
+        // A shorter blank line after a longer one leaves the detected indent alone.
+        assert_eq!(
+            load("|\n  \n \n  x\n").unwrap().repr().unwrap(),
+            "'\\n\\nx\\n'"
+        );
     }
 }

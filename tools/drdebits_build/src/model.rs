@@ -904,4 +904,11 @@ mod tests {
         assert_eq!(tuple_repr(&["id", "title"]), "('id', 'title')");
         assert_eq!(tuple_repr(&[]), "()");
     }
+
+    #[test]
+    fn setting_an_undeclared_field_changes_nothing() {
+        let mut row = Row::new(&[("id", "A-001")]);
+        row.set("title", "ignored");
+        assert_eq!(row.fields, vec![("id".to_string(), "A-001".to_string())]);
+    }
 }

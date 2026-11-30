@@ -44,16 +44,23 @@ const DEAD_HTTP_STATUSES: [u16; 2] = [404, 410];
 // 43211724201 and 43315310696 (issue 134), each attempt allowed 20 seconds,
 // and answered a residential connection 200 within a second on 13 November
 // 2026. An unreachable link here is listed for checking by hand instead of
-// making the check incomplete; a dead answer still fails.
+// making the check incomplete; a dead answer still fails. Three pages of the
+// Australian Signals Directorate's cyber.gov.au timed out from the runners on
+// 30 November 2026 (run 46399355578, issue 134) and answered 200 within a
+// second from a residential connection; they are listed by URL, so a new
+// cyber.gov.au link still fails the check when it times out.
 const MANUAL_HOSTS: [&str; 4] = [
     "www.tpb.gov.au",
     "www.austrac.gov.au",
     "www.oaic.gov.au",
     "www.ag.gov.au",
 ];
-const MANUAL_URLS: [&str; 2] = [
+const MANUAL_URLS: [&str; 5] = [
     "https://www.ato.gov.au/law/view/document?docid=PSR%2FPS20125%2FNAT%2FATO%2F00001",
     "https://www.ato.gov.au/about-ato/ato-advice-and-guidance/how-our-advice-and-guidance-protects-you",
+    "https://www.cyber.gov.au/ism",
+    "https://www.cyber.gov.au/publication/careful-adoption-of-agentic-ai-services",
+    "https://www.cyber.gov.au/publication/agentic-ai-harnesses",
 ];
 
 const MAX_REPEATS: usize = 4;

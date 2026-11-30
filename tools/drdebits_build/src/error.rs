@@ -48,6 +48,34 @@ impl Fail {
 }
 
 #[cfg(test)]
+thread_local! {
+    static FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make the I/O step named `step` fail on this thread, for a unit test of an
+/// error only a race or a full disk could otherwise cause.
+#[cfg(test)]
+pub(crate) fn arm_fault(step: &'static str) {
+    FAULT.with(|f| f.set(Some(step)));
+}
+
+/// Run before an I/O step: fails once where a unit test armed that step.
+#[cfg(test)]
+pub(crate) fn fault(step: &str) -> std::io::Result<()> {
+    if FAULT.with(|f| f.get()) == Some(step) {
+        FAULT.with(|f| f.set(None));
+        return Err(std::io::Error::other("injected fault"));
+    }
+    Ok(())
+}
+
+/// Release and integration-test builds carry no fault hook.
+#[cfg(not(test))]
+pub(crate) fn fault(_step: &str) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
