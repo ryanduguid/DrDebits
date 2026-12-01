@@ -4120,9 +4120,16 @@ fn a_citation_the_gate_cannot_read_whole_compares_without_the_case_of_its_openin
 /// A paragraph that holds `<`, `>`, a character reference or a code fence is
 /// not read: changing, adding, removing or moving one blocks, and figures are
 /// compared only in the paragraphs between. The `&` of `R&D` is text.
+const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph outside plain prose (letters, ASCII digits, spaces, line breaks, `.`, `,`, `;`, `:`, `'`, `\"`, `(`, `)`, `-`, `/`, `%`, `&` and `$` before a digit, opening with a letter, digit, `(` or `$` before a digit, with no character reference, underline, delimiter row or ordered-list marker), which the check does not read; leave those paragraphs as they are and edit them by hand";
+const FROZEN_TEXT_BLOCK: &str = "preserve check: a text holds a line opening with whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or a footnote definition, which can carry, hide or move other blocks, so the rewrite must leave the whole text exactly as it is; edit it by hand";
+
+/// A paragraph outside plain prose (see `PLAIN`, `REFERENCE` and
+/// `LINE_TRIGGER`) is not read: changing, adding, removing or moving one
+/// blocks, and figures are compared only in the plain stretches between
+/// them. A text holding a `FROZEN_TEXT` trigger may not change at all. The
+/// `&` of `R&D` is plain prose.
 #[test]
 fn a_paragraph_with_markup_must_be_left_as_it_is() {
-    const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, or a paragraph that indentation joins to one, which the check does not read; leave those paragraphs as they are and edit them by hand";
     for (original, rewrite, code) in [
         // What an honest editor might try: each blocks.
         (
@@ -4174,13 +4181,13 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
         // The plain paragraphs around a frozen one are read: a change blocks,
         // and a figure may not move across it.
         (
-            "Cap $5 million.\n\n<b>x</b>\n\nFee $3.",
-            "Cap $5 billion.\n\n<b>x</b>\n\nFee $3.",
+            "Cap $5 million.\n\n**x**\n\nFee $3.",
+            "Cap $5 billion.\n\n**x**\n\nFee $3.",
             EXIT_BLOCK,
         ),
         (
-            "Cap $5 million.\n\n<b>x</b>\n\nFee $3.",
-            "The cap: $5 million.\n\n<b>x</b>\n\nThe fee: $3.",
+            "Cap $5 million.\n\n**x**\n\nFee $3.",
+            "The cap: $5 million.\n\n**x**\n\nThe fee: $3.",
             EXIT_PASS,
         ),
         (
@@ -4189,11 +4196,11 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
             EXIT_BLOCK,
         ),
         (
-            "$5\n\n<b>million</b>\n\n$3\n\n<b>thousand</b>",
-            "$5\n\n<b>thousand</b>\n\n$3\n\n<b>million</b>",
+            "$5\n\n**million**\n\n$3\n\n**thousand**",
+            "$5\n\n**thousand**\n\n$3\n\n**million**",
             EXIT_BLOCK,
         ),
-        // A code fence can turn markup into code, so its paragraph is frozen.
+        // A code fence or leading whitespace freezes the whole text.
         (
             "```\n\n<span hidden>$5 billion</span>\n\n```",
             "<span hidden>$5 billion</span>",
@@ -4204,8 +4211,6 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
             "Fee $5.\n\n~~~\ncode 2\n~~~",
             EXIT_BLOCK,
         ),
-        // An indented paragraph with markup freezes each one back to the
-        // margin, as a list item there decides whether it is code.
         (
             "Intro.\n\n    <span hidden>$5 billion</span>",
             "- Intro.\n\n    <span hidden>$5 billion</span>",
@@ -4227,8 +4232,8 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
             EXIT_BLOCK,
         ),
         (
-            "Cap $5.\n\nIntro.\n\n  <b>x</b>",
-            "The cap: $5.\n\nIntro.\n\n  <b>x</b>",
+            "Cap $5.\n\nIntro.\n\n[x](https://x.test/a)",
+            "The cap: $5.\n\nIntro.\n\n[x](https://x.test/a)",
             EXIT_PASS,
         ),
         // Square brackets and a table's delimiter row freeze a paragraph too.
@@ -4307,39 +4312,159 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
             "The cap was $5 million and the floor was $2 million.",
             EXIT_PASS,
         ),
-        // Each stretch is read with the held paragraphs on both sides: first,
+        // Each stretch is read with the frozen paragraphs on both sides: first,
         // last and 2 in a row, a unit read forward and back.
         (
-            "<b>Cap</b> $5\n\nmillion a year.\n\nFloor $2 flat.",
-            "<b>Cap</b> $5\n\nbillion a year.\n\nFloor $2 flat.",
+            "**Cap** $5\n\nmillion a year.\n\nFloor $2 flat.",
+            "**Cap** $5\n\nbillion a year.\n\nFloor $2 flat.",
             EXIT_BLOCK,
         ),
         (
-            "Fee $5 flat.\n\nCap $7\n\nmillion <b>a year</b>",
-            "Cap $7 flat.\n\nFee $5\n\nmillion <b>a year</b>",
+            "Fee $5 flat.\n\nCap $7\n\nmillion **a year**",
+            "Cap $7 flat.\n\nFee $5\n\nmillion **a year**",
             EXIT_BLOCK,
         ),
         (
-            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
-            "Cap $7 flat.\n\nFee $5\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
+            "Fee $5 flat.\n\nCap $7\n\nmillion **x**\n\n_y_ $9\n\nthousand a year.",
+            "Cap $7 flat.\n\nFee $5\n\nmillion **x**\n\n_y_ $9\n\nthousand a year.",
             EXIT_BLOCK,
         ),
         (
-            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
-            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nmillion a year.",
+            "Fee $5 flat.\n\nCap $7\n\nmillion **x**\n\n_y_ $9\n\nthousand a year.",
+            "Fee $5 flat.\n\nCap $7\n\nmillion **x**\n\n_y_ $9\n\nmillion a year.",
             EXIT_BLOCK,
         ),
         (
-            "Fee $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year.",
-            "The fee is $5 flat.\n\nCap $7\n\nmillion <b>x</b>\n\n<i>y</i> $9\n\nthousand a year from now.",
+            "Fee $5 flat.\n\nCap $7\n\nmillion **x**\n\n_y_ $9\n\nthousand a year.",
+            "The fee is $5 flat.\n\nCap $7\n\nmillion **x**\n\n_y_ $9\n\nthousand a year from now.",
             EXIT_PASS,
         ),
     ] {
         let report = preserved(original, rewrite);
         assert_eq!(report.verdict().1, code, "{original:?} -> {rewrite:?}");
-        if report.blocks.iter().any(|b| b.contains("paragraph")) {
+        if report.blocks.iter().any(|b| b.contains("plain prose")) {
             assert_eq!(report.blocks, [MARKUP_BLOCK], "{original:?} -> {rewrite:?}");
+        } else if report.blocks.iter().any(|b| b.contains("whole text")) {
+            assert_eq!(
+                report.blocks,
+                [FROZEN_TEXT_BLOCK],
+                "{original:?} -> {rewrite:?}"
+            );
         }
+    }
+}
+
+#[test]
+fn the_allowlist_blocks_whole_text_triggers_and_markdown_line_markers() {
+    // Whole-text freeze triggers (`FROZEN_TEXT`): 1-3 space footnote separators
+    // (WS02-WS05), 4-space/tab/blank separators (WS06, WS07, BL01), indentation,
+    // fences, HTML tags/comments/autolinks, non-digit `$` and footnote defs.
+    for (original, rewrite) in [
+        (
+            "[^1]: Note.\n  \n    The cap is 5 million units.",
+            "[^1]: Note.\n\n    The cap is 5 million units.",
+        ), // WS02
+        (
+            "The fee applies[^1].\n\n[^1]: Note.\n  \n    The cap is 5 million units.\n\nAfter.",
+            "The fee applies[^1].\n\n[^1]: Note.\n\n    The cap is 5 million units.\n\nAfter.",
+        ), // WS03
+        (
+            "[^1]: Note.\n\n    The cap is 6 million units.\n  \n    The cap is 5 million units.",
+            "[^1]: Note.\n  \n    The cap is 6 million units.\n\n    The cap is 5 million units.",
+        ), // WS04
+        (
+            "[^1]: Note.\n\n    The cap is 5 million units.",
+            "[^1]: Note.\n \n    The cap is 5 million units.",
+        ), // WS05
+        (
+            "[^1]: Note.\n\n    The cap is 5 million units.",
+            "[^1]: Note.\n    \n    The cap is 5 million units.",
+        ), // WS06
+        (
+            "[^1]: Note.\n\n    The cap is 5 million units.",
+            "[^1]: Note.\n\t\n    The cap is 5 million units.",
+        ), // WS07
+        (
+            "[^1]: Note.\n\n    The cap is 5 million units.",
+            "[^1]: Note.\n\n\n    The cap is 5 million units.",
+        ), // BL01
+        ("Pay $5.", "Pay $5.\n "),
+        ("Pay $5.", "Pay $5.\n\u{a0}More."),
+        ("Pay $5.", "Pay $5.\n\u{c}More."),
+        ("Pay $5.", "Pay $5.\n\n<https://x.test/a>"),
+        ("Pay $5.", "Pay $"),
+        ("Pay $5.", "Pay $5.\n\n````math\nx\n````"),
+        ("Pay $5.", "Pay $5.\n\n~~~mermaid\npie\n~~~"),
+        ("Pay $5.", "Pay $5.\n\n<pre lang=\"math\">\nx\n</pre>"),
+    ] {
+        assert_eq!(
+            preserved(original, original).verdict(),
+            ("PASS", EXIT_PASS),
+            "unchanged: {original:?}"
+        );
+        let report = preserved(original, rewrite);
+        assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK), "{rewrite:?}");
+        assert_eq!(report.blocks, [FROZEN_TEXT_BLOCK], "{rewrite:?}");
+    }
+
+    // Paragraph-level allowlist boundaries (`PLAIN` and `LINE_TRIGGER`).
+    for (original, rewrite) in [
+        ("The cap is $5 million.", "The cap is $5 million.\n---"),
+        ("The cap is $5 million.", "The cap is $5 million.\n--"),
+        ("Net is 5 - 6.", "Net is 5\n-\n6."),
+        ("Item.", "Item\n- - -"),
+        ("Item 5.", "Item 5\n:-"),
+        ("Item\n:-\nCap $5.", "Item\n:-\nCap $5 billion."),
+        ("1. Pay $5.\n500. Pay $6.", "1. Pay $5.\nPay 500, $6."),
+        ("5. Pay $5.\n9. Pay $6.", "9. Pay $5.\n5. Pay $6."),
+        ("1. Pay $5.\n500.", "1. Pay $5.\nPay 500."),
+        ("- The cap is $5 million.", "- The cap stays at $5 million."),
+        ("The cap is $5 million.", "The cap is **$5 million**."),
+        ("The cap is $5 million.", "The cap is _$5 million_."),
+        ("The cap is $5 million.", "The cap is ~~$5 million~~."),
+        ("The cap is $5 million.", "The cap is $5 million = total."),
+        ("The cap is $5 million.", "The cap is $5 million!"),
+        (
+            "The cap is $5 million.",
+            "The cap is $5 million\u{2014}now.",
+        ),
+        ("The 2024\u{2013}25 year.", "The 2024-25 year."),
+        (
+            "The cap is $5 mi\u{2019}llion.",
+            "The cap is $5 bi\u{2019}llion.",
+        ),
+        ("Due 30\u{a0}June.", "Due 30 June."),
+    ] {
+        let report = preserved(original, rewrite);
+        assert_eq!(
+            report.verdict(),
+            ("BLOCK", EXIT_BLOCK),
+            "{original:?} -> {rewrite:?}"
+        );
+        assert_eq!(report.blocks, [MARKUP_BLOCK], "{original:?} -> {rewrite:?}");
+    }
+
+    // Plain-prose paragraphs that stay editable, including line-2 bullets in a
+    // plain paragraph (`Ethical and regulatory flags\n- ...`) and opening `$5`.
+    for (original, rewrite) in [
+        (
+            "Ethical and regulatory flags\n- The cap is $5 million.",
+            "Ethical and regulatory flags\n- The cap stays at $5 million.",
+        ),
+        ("1000000000. Pay $5.", "1000000000. You must pay $5."),
+        ("The loss is\n-5.", "It is a loss of\n-5."),
+        (
+            "$5 million is the annual cap.",
+            "$5 million is the cap each year.",
+        ),
+    ] {
+        let report = preserved(original, rewrite);
+        assert_eq!(
+            report.verdict(),
+            ("PASS", EXIT_PASS),
+            "{original:?} -> {rewrite:?}: {:?}",
+            report.blocks
+        );
     }
 }
 
@@ -4355,7 +4480,7 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
         ("Under Pt IVA.", "Under Part IV.", "Part IVA"),
         ("A loss of -$250.", "A loss of $250.", "-$250"),
         ("The cap is $3 mil.", "The cap is $3 bil.", "$3 mil"),
-        ("Pay $500*12.", "Pay $1001*2.", "$500*12"),
+        ("Pay $500/12.", "Pay $1001/2.", "$500/12"),
         (
             "Lodge by 31 October 2026.",
             "Lodge by 31 March 2026.",
@@ -4368,7 +4493,7 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
             "It is a $5-billion grant.",
             "$5-million",
         ),
-        ("| Net | (1,200) |", "| Net | 1,200 |", "(1,200)"),
+        ("Net (1,200).", "Net 1,200.", "(1,200)"),
         ("Pay 50 cents.", "Pay 50 dollars.", "50 cents"),
         (
             "A 2 percentage-point rise.",
@@ -4378,18 +4503,18 @@ fn the_preserve_check_names_a_changed_figure_as_written() {
         // A unit word is its letters after any marks, whatever
         // follows them, and marks between it and the figure do not part them.
         (
-            "The cap is $1.5 million\u{2014}indexed.",
-            "The cap is $1.5 billion\u{2014}indexed.",
+            "The cap is $1.5 million/indexed.",
+            "The cap is $1.5 billion/indexed.",
             "$1.5 million",
         ),
         (
-            "The cap is **$5** million.",
-            "The cap is **$5** billion.",
+            "The cap is \"$5\" million.",
+            "The cap is \"$5\" billion.",
             "$5 million",
         ),
         (
-            "The rate is 5 **per cent**.",
-            "The rate is 5 **basis points**.",
+            "The rate is 5 \"per cent\".",
+            "The rate is 5 \"basis points\".",
             "5 per cent",
         ),
         (
@@ -4458,21 +4583,17 @@ fn the_preserve_check_trims_only_the_edges_of_a_figure() {
             "Total $1,100, including GST of $100.",
         ),
         ("TOTAL DUE $500.", "Total due $500."),
-        ("The rate is \"10%\".", "The rate is **10%**, as before."),
+        ("The rate is \"10%\".", "The rate is '10%', as before."),
         ("The cap is $1.5\nmillion.", "The cap is $1.5 million."),
-        ("The change is \u{2212}5%.", "The change is -5%."),
-        ("The 2024\u{2013}25 year.", "The 2024-25 year."),
-        ("Lodge by 31\u{a0}October.", "Lodge by 31 October."),
         ("See (TR 2021/1).", "See TR 2021/1."),
         ("In 2026 100 staff left.", "In 2026, 100 staff left."),
-        ("The cap is **$5 million**.", "The cap is **$5** million."),
+        ("The cap is \"$5 million\".", "The cap is \"$5\" million."),
         (
             "The cap is $5 million, indexed.",
             "The cap is $5 million/indexed.",
         ),
         ("Use 30 June's balance.", "Use the 30 June balance."),
         // Soft breaks are removed before the figures are read.
-        ("The cap is $5 million.", "The cap is $5 mil\u{ad}lion."),
         ("The cap is $5 thousand.", "The cap is $5 thou-\nsand."),
     ] {
         let report = preserved(original, rewrite);
@@ -4501,7 +4622,6 @@ fn the_preserve_check_does_not_read_words_or_position() {
         ("Pay AUD 1,000.", "Pay USD 1,000."),
         ("You may deduct $500.", "You may not deduct $500."),
         ("See SMSFR 2008/1.", "See SMSFD 2008/1."),
-        ("The base rate + 7% applies.", "The base rate - 7% applies."),
         ("Lodge by October 31.", "Lodge by March 31."),
         ("Interest is 4.5% p.a.", "Interest is 4.5% p.m."),
         ("Under Chapter III.", "Under Chapter IV."),
@@ -4511,11 +4631,9 @@ fn the_preserve_check_does_not_read_words_or_position() {
         ),
         ("The share is one-third.", "The share is one-quarter."),
         // A unit word only when it is the very next word, with nothing but
-        // marks between: not after another word, sentence punctuation or a
-        // table pipe set apart by spaces.
+        // marks between: not after another word or sentence punctuation.
         ("Wait 90 business days.", "Wait 90 business years."),
         ("The cap is $5, million.", "The cap is $5, billion."),
-        ("| 5 | million |", "| 5 | billion |"),
         (
             "The cap is $5 million-dollar.",
             "The cap is $5 million-euro.",
@@ -4525,15 +4643,11 @@ fn the_preserve_check_does_not_read_words_or_position() {
             "The fee is $300 per household.",
         ),
         ("Meet at 5 a.m.", "Meet at 5 p.m."),
-        ("| 500 | DR |", "| 500 | CR |"),
         ("A loss of (1,200 AUD).", "A loss of 1,200 AUD."),
-        (
-            "The cap is $5 mi\u{2019}llion.",
-            "The cap is $5 bi\u{2019}llion.",
-        ),
+        ("The cap is $5 mi'llion.", "The cap is $5 bi'llion."),
         ("The result was ( 500 ).", "The result was 500."),
         ("It is 5' long.", "It is 5\" long."),
-        ("Wait 5!", "Wait 5."),
+        ("Wait 5:", "Wait 5."),
         ("The rate is \u{4e94}%.", "The rate is \u{516d}%."),
     ] {
         assert_eq!(
@@ -4630,7 +4744,7 @@ impl Seeded {
             2 => format!("{lead}{}.{}", digits(self, 1), digits(self, 2)),
             3 => format!("{lead}-{}", digits(self, 2)),
             4 => format!("20{}/{}", digits(self, 2), digits(self, 2)),
-            _ => format!("{lead}{}–{}", digits(self, 1), digits(self, 2)),
+            _ => format!("{lead}{}-{}", digits(self, 1), digits(self, 2)),
         };
         let currency = self.pick(&["", "", "$", "A$"]);
         let unit = self.pick(&["", "", "%", "~per~cent", "~million", "~basis~points"]);
@@ -4646,11 +4760,11 @@ fn text_of(pieces: &[String], seeded: &mut Seeded) -> String {
     let mut text = String::new();
     for piece in pieces {
         if !text.is_empty() {
-            text.push_str(seeded.pick(&[" ", "\n", "  ", " \n  ", "\n\n"]));
+            text.push_str(seeded.pick(&[" ", "\n", "  ", "\n\n"]));
         }
         for part in piece.split('~').enumerate() {
             if part.0 > 0 {
-                text.push_str(seeded.pick(&[" ", "\n", "\t"]));
+                text.push_str(seeded.pick(&[" ", "\n"]));
             }
             text.push_str(part.1);
         }
@@ -5449,7 +5563,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "A fee of $500 — 15 per cent of the total.",
         "A fee of $500, 15 per cent of the total.",
-        0,
+        1,
     ),
     ("The fee is $**1,000**.", "The fee is $**1,500**.", 1),
     (
@@ -5509,14 +5623,14 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("The rate is 0.5%.", "The rate is .5%.", 1),
     ("Pay $1,000,000.", "Pay $1 million.", 1),
     ("Pay $1,000,000.", "Pay $1000000.", 1),
-    ("The 2024–25 year.", "The 2024-25 year.", 0),
+    ("The 2024–25 year.", "The 2024-25 year.", 1),
     ("The 2024–25 year.", "The 2024–2025 year.", 1),
     ("Interest is 7.5% a year.", "Interest is 7.50% a year.", 1),
     ("The cap is $27,500.", "The cap is $27,500.00.", 1),
     ("Lodge by 31 October.", "Lodge by 31 Oct.", 1),
     ("Lodge by 31 October.", "Lodge by 30 October.", 1),
     ("The change is \u{2212}5%.", "The change is 5%.", 1),
-    ("The change is \u{2212}5%.", "The change is -5%.", 0),
+    ("The change is \u{2212}5%.", "The change is -5%.", 1),
     ("A refund of ($250).", "A refund of $(250).", 1),
     ("Pay $250.", "Pay \u{20ac}250.", 1),
     ("Pay \u{a3}250.", "Pay $250.", 1),
@@ -5640,10 +5754,10 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The rate is the base rate + 7%.",
         "The rate is the base rate - 7%.",
-        0,
+        1,
     ), // A22
     ("Indexed at CPI+2%.", "Indexed at CPI-2%.", 1), // A23
-    ("Net is $100 + $50.", "Net is $100 - $50.", 0), // A24
+    ("Net is $100 + $50.", "Net is $100 - $50.", 1), // A24
     ("Income is < $18,200.", "Income is > $18,200.", 1), // A25
     ("The boat is 5 m long.", "The boat is 5 million long.", 1), // A26
     ("Division 7A applies.", "Division 7B applies.", 1), // A27b
@@ -5694,7 +5808,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "The cap is $5&nbsp;billion.",
         1,
     ), // A38
-    ("In 2026\u{a0}100 staff left.", "In 2026 100 staff left.", 0), // A39a
+    ("In 2026\u{a0}100 staff left.", "In 2026 100 staff left.", 1), // A39a
     ("Rows 3\u{a0}250 apply.", "Rows 3250 apply.", 1), // A39b
     ("The rate is 10 pct.", "The rate is 10 bps.", 1), // A41
     ("A ratio of 3:1.", "A ratio of 1:3.", 1),  // A42
@@ -5761,7 +5875,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $30,000 for the 2025-26 income year, the rate is 15 per cent and the limit is $1.5 million under section 8-1 of the Income Tax Assessment Act 1997.",
         "The cap is $30,000 for the\n  2025-26 income year, the rate is 15 per\n  cent and the limit is $1.5\n  million under section 8-1 of the\n  Income Tax Assessment Act 1997.",
-        0,
+        1,
     ), // L01
     (
         "@@- The cap is $30,000.\n- The rate is 15%.\n- The limit is $1.5 million.",
@@ -5776,7 +5890,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "@@1. The cap is $30,000.\n2. The rate is 15%.\n3. The limit is $1.5 million.",
         "@@1. The rate is 15%.\n2. The limit is $1.5 million.\n3. The cap is $30,000.",
-        0,
+        1,
     ), // L04
     ("The rate is 10 per cent.", "The rate is 10%.", 1), // L05
     ("It starts on 1 July 2026.", "It starts on 1 July, 2026.", 0), // L07
@@ -5789,7 +5903,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "Pay $1,100 by 30 June 2026.",
         "Pay **$1,100** by _30 June 2026_.",
-        0,
+        1,
     ), // L10
     (
         "Total $1,100 (GST $100).",
@@ -5801,7 +5915,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Pay $500–$600.", "Pay $500 to $600.", 1),          // L14
     ("Due 30 June 2026.", "Due 30 Jun 2026.", 1),        // L16
     ("Pay $20,000.", "Pay $20000.", 1),                  // L17
-    ("The 2025–26 year.", "The 2025-26 year.", 0),       // L18
+    ("The 2025–26 year.", "The 2025-26 year.", 1),       // L18
     ("The cap is $500.", "A $500 cap applies.", 0),      // L19
     ("A $5,000 limit applies.", "A limit of $5,000 applies.", 0), // L20
     ("For my part I agree; pay $500.", "I agree; pay $500.", 1), // L21
@@ -5820,8 +5934,8 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("The boat is 5 m long.", "The boat is 5 metres long.", 1), // L26
     ("Pay US$1,000.", "Pay US $1,000.", 1),              // L27
     ("The rate is 10 percent.", "The rate is 10 per cent.", 1), // L28
-    ("| Threshold | $18,200 |", "The threshold is $18,200.", 0), // L29
-    ("Due 30\u{a0}June\u{a0}2026.", "Due 30 June 2026.", 0), // L30
+    ("| Threshold | $18,200 |", "The threshold is $18,200.", 1), // L29
+    ("Due 30\u{a0}June\u{a0}2026.", "Due 30 June 2026.", 1), // L30
     ("Pay $20\u{a0}000.", "Pay $20,000.", 1),            // L31
     ("It starts on 1 July 2026.", "It starts on 1/7/2026.", 1), // L32
     ("The rate is 10–15%.", "The rate is 10 to 15%.", 1), // L33
@@ -5836,7 +5950,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "See TD 2019/14 and TR 2021/1.",
         0,
     ), // L36
-    ("The loss is -$250.", "The loss is −$250.", 0),     // L37
+    ("The loss is -$250.", "The loss is −$250.", 1),     // L37
     ("The loss is ($250).", "The loss is -$250.", 1),    // L38
     ("Pay $500 – $600.", "Pay $500–$600.", 1),           // L39
     (
@@ -6091,7 +6205,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ), // B22
     ("Net result: (1,200", "Net result: 1,200", 0),          // B23
     ("Net (1,200\u{a0}thousand)", "Net 1,200\u{a0}thousand", 1), // B24
-    ("The value is 5! in total.", "The value is 5 in total.", 0), // D01
+    ("The value is 5! in total.", "The value is 5 in total.", 1), // D01
     ("The beam is 5' long.", "The beam is 5\" long.", 0),    // D02
     ("A factor of .5 applies.", "A factor of 5 applies.", 1), // D08
     ("A ratio of 3:1 applies.", "A ratio of 3: 1 applies.", 1), // D13
@@ -6125,13 +6239,13 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("The rate is _5%_.", "The rate is _6%_.", 1),           // D41
     ("Rates: 5%;6%.", "Rates: 5%;7%.", 1),                   // D42
     ("Pay \u{201c}$500\u{201d}.", "Pay \u{201c}$600\u{201d}.", 1), // D43
-    ("The rate is 10\u{2013}15%.", "The rate is 10-15%.", 0), // E01
+    ("The rate is 10\u{2013}15%.", "The rate is 10-15%.", 1), // E01
     ("Pay $10 \u{2013} $5 now.", "Pay $10 \u{2013}$5 now.", 1), // E02
     ("The rate is \u{2013}5%.", "The rate is \u{2013} 5%.", 1), // E03
-    ("The 2024\u{2013}25 year.", "The 2024\u{2212}25 year.", 0), // E04
+    ("The 2024\u{2013}25 year.", "The 2024\u{2212}25 year.", 1), // E04
     ("The range is 10\u{ad}15.", "The range is 10\u{ad}15.", 3), // E05
     ("The range is 10\u{ad}15.", "The range is 1015.", 1),   // E05b
-    ("The range is 5\u{2010}6.", "The range is 5-6.", 0),    // E06
+    ("The range is 5\u{2010}6.", "The range is 5-6.", 1),    // E06
     ("The range is 10~15.", "The range is 10-15.", 1),       // E09
     ("The change is \u{2796}5.", "The change is 5.", 1),     // E11
     ("The change is \u{2d7}5.", "The change is 5.", 1),      // E11b
@@ -6304,7 +6418,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Pay 1\u{a0}200 now.", "Pay 1200 now.", 1),             // G19
     ("Pay 1\u{202f}200 now.", "Pay 1200 now.", 1),           // G19b
     ("Pay 1\u{2009}200 now.", "Pay 1200 now.", 1),           // G19c
-    ("Pay 1\u{a0}200 now.", "Pay 1 200 now.", 0),            // G19d
+    ("Pay 1\u{a0}200 now.", "Pay 1 200 now.", 1),            // G19d
     ("Pay 1\u{2060}200 now.", "Pay 1\u{2060}200 now.", 3),   // G20
     ("Pay 1\u{2060}200 now.", "Pay 1200 now.", 1),           // G20b
     ("Pay \u{20ac}5 now.", "Pay \u{20ac}5 now.", 0),         // G24
@@ -6494,7 +6608,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "@@    Net result   (   500)\n    Tax          (    20)",
         "@@    Net result       500\n    Tax              20",
-        0,
+        1,
     ), // X03b
     (
         "The cap is $5 million.",
@@ -6514,7 +6628,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is **$5 million**.",
         "The cap is **$5** million.",
-        0,
+        1,
     ), // X06d
     ("Lodge by 31st October.", "Lodge by 31st March.", 1),   // X10
     (
@@ -6762,7 +6876,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "The cap is $5 million a year.",
         1,
     ),
-    ("The cap is $5 mi\u{ad}llion.", "The cap is $5 million.", 0), // Z07
+    ("The cap is $5 mi\u{ad}llion.", "The cap is $5 million.", 1), // Z07
     (
         "The cap is $5 &nbsp;million.",
         "The cap is $5 &nbsp;million.",
@@ -6777,7 +6891,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 mi\u{2019}llion.",
         "The cap is $5 bi\u{2019}llion.",
-        0,
+        1,
     ), // Z22
     ("A loss of (1,200 AUD).", "A loss of 1,200 AUD.", 0), // N08
     (
@@ -6869,7 +6983,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 ** million **.",
         "The cap is $5 ** billion **.",
-        0,
+        1,
     ), // T27
     (
         "The cap is `$5` `million`.",
@@ -7009,7 +7123,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The rate is 5 pe\u{200b}r cent.",
         "The rate is 5 pe\u{200b}r month.",
-        3,
+        1,
     ), // Z20
     (
         "The rate is 5 per cen\u{200b}t.",
@@ -7019,7 +7133,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 mi\u{20ac}llion.",
         "The cap is $5 bi\u{20ac}llion.",
-        0,
+        1,
     ), // Z23
     ("The cap is $5 mi'llion.", "The cap is $5 bi'llion.", 0),   // Z24
     ("A loss of ($1.5 million).", "A loss of $1.5 million.", 1), // N01
@@ -7273,7 +7387,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Paid $300 Per Week.", "Paid $300 Per Month.", 1),          // D22
     ("Paid $300 PER WEEK.", "Paid $300 PER MONTH.", 1),          // D23
     ("Paid $300 a\nweek.", "Paid $300 a\nmonth.", 1),            // D24
-    ("The cap is $5 million.", "The cap is **$5 million**.", 0), // O01
+    ("The cap is $5 million.", "The cap is **$5 million**.", 1), // O01
     ("The cap is $5 million.", "The cap, $5 million, applies.", 0), // O02
     ("The cap is $5 million.", "The cap ($5 million) applies.", 1), // O03
     ("The cap is $5 million.", "> The cap is $5 million.", 1),   // O04
@@ -7291,7 +7405,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 million.",
         "The cap is $5 million\u{2014}indexed.",
-        0,
+        1,
     ), // O08
     (
         "The cap is $5 million.",
@@ -7378,7 +7492,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The cap is $5 million.",
         "The cap is $5 million \u{2013} indexed.",
-        0,
+        1,
     ), // O31
     (
         "The cap is $5 million.",
@@ -7386,7 +7500,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         1,
     ), // O32
     ("Buy 5 at $2 each.", "Buy 5 \u{d7} $2.", 1),                // O33
-    ("The 2025-26 year.", "The 2025\u{2011}26 year.", 0),        // O34
+    ("The 2025-26 year.", "The 2025\u{2011}26 year.", 1),        // O34
     (
         "It was $5 million in 2025.",
         "In 2025 it was $5 million.",
@@ -7642,7 +7756,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "The cap is $5 &nbsp; billion.",
         1,
     ), // A19
-    ("The cap is $5 mil\u{ad}lion.", "The cap is $5 million.", 0), // A20
+    ("The cap is $5 mil\u{ad}lion.", "The cap is $5 million.", 1), // A20
     ("The cap is $5\u{ad}000.", "The cap is $5\u{ad}000.", 3), // A22
     (
         "The cap is $5 \u{ad}million.",
@@ -7657,7 +7771,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "@@The cap is high\u{2014}\n$5 million.",
         "@@The cap is high \u{2014} $5 million.",
-        0,
+        1,
     ), // A25
     (
         "It costs $5 [million](https://x.test/a \"t\") per year.",
@@ -8615,7 +8729,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "@@\nCap: $5 million",
         "@@\n| Item |\n---\n| Cap | $5 million |",
-        0,
+        1,
     ), // r13 B04
     ("@@\nCap: $5 million", "@@\nItem\n:-:\nCap | $5 million", 1), // r13 B10
     (
@@ -8828,13 +8942,96 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "@@\n[^1]: Note.\n\nThe fee.\n\n    The cap is 5 million units.",
         "@@\n[^1]: Note.\n\nThe fee applies.\n\n    The cap is 5 million units.",
-        0,
-    ), // r15 P01 (after a plain paragraph at the margin it is code)
+        1,
+    ), // r15 P01 (allowlist freezes texts with footnote defs or leading whitespace)
     (
         "@@\n[^1]: Note.\n\n    The cap is 6 million units.\n\nThe cap is 5 million units.",
         "@@\n[^1]: Note.\n\n    The cap is 6 million units.\n\nThe cap is 5 million units.",
         0,
     ), // r15 P02
+    // Round 16 & allowlist inversion: WS02-WS05 (1-3 spaces inside/after
+    // footnote) and all other `FROZEN_TEXT` / line-trigger boundaries block.
+    (
+        "@@\n[^1]: Note.\n  \n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.",
+        1,
+    ), // r16 WS02
+    (
+        "@@\nThe fee applies[^1].\n\n[^1]: Note.\n  \n    The cap is 5 million units.\n\nAfter.",
+        "@@\nThe fee applies[^1].\n\n[^1]: Note.\n\n    The cap is 5 million units.\n\nAfter.",
+        1,
+    ), // r16 WS03
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 6 million units.\n  \n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n  \n    The cap is 6 million units.\n\n    The cap is 5 million units.",
+        1,
+    ), // r16 WS04
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n \n    The cap is 5 million units.",
+        1,
+    ), // r16 WS05
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n    \n    The cap is 5 million units.",
+        1,
+    ), // r16 WS06 (stated allowlist cost)
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n\t\n    The cap is 5 million units.",
+        1,
+    ), // r16 WS07 (stated allowlist cost)
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n\n    The cap is 5 million units.",
+        1,
+    ), // r16 BL01 (stated allowlist cost)
+    (
+        "@@\n[^1]: Note.\n\n    The cap is 6 million units.\n\n    The floor is 5 million units.",
+        "@@\n[^1]: Note.\n\n    The floor is 5 million units.\n\n    The cap is 6 million units.",
+        1,
+    ), // r16 SW01
+    (
+        "@@\nThe fee <details><summary>More</summary>\n\nThe cap is 5 million units.\n\n</details>\n\nThe cap is 6 million units.",
+        "@@\nThe fee <details><summary>More</summary>\n\nThe cap is 6 million units.\n\n</details>\n\nThe cap is 5 million units.",
+        1,
+    ), // r16 ID01
+    (
+        "@@\n- <table><tr><td><details><summary>More</summary>\n\nThe cap is 5 million units.",
+        "@@\n- <table><tr><td><details><summary>More</summary>\n\n  The cap is 5 million units.",
+        1,
+    ), // r16 TB01
+    (
+        "@@\n- Fees.\n\n  - <details><summary>More</summary>\n\n  The cap is 5 million units.",
+        "@@\n- Fees.\n\n  - <details><summary>More</summary>\n\n    The cap is 5 million units.",
+        1,
+    ), // r16 NE01
+    (
+        "@@\n[^1]: Note.\n\nThe cap is 5 million units.",
+        "@@\n[^1]: Note.\n\n  \tThe cap is 5 million units.",
+        1,
+    ), // r16 TS01
+    (
+        "@@\n<!--\n\nThe cap is 5 million units.\n\n-->\n\nThe cap is 6 million units.",
+        "@@\n<!--\n\nThe cap is 6 million units.\n\n-->\n\nThe cap is 5 million units.",
+        1,
+    ), // r16 CM01
+    (
+        "@@\nThe cap is 5 million units.\n---",
+        "@@\nThe cap is 5 million units.",
+        1,
+    ), // setext underline
+    ("@@\nNet is 5\n-\n6.", "@@\nNet is 5 - 6.", 1), // single-dash setext underline drops dash
+    (
+        "@@\n1. Pay $5.\n500. Pay $6.",
+        "@@\n1. Pay $5.\nPay 500, $6.",
+        1,
+    ), // ordered-list marker hides 500
+    (
+        "@@\n5. Pay $5.\n9. Pay $6.",
+        "@@\n9. Pay $5.\n5. Pay $6.",
+        1,
+    ), // ordered-list reorder alters visible numbers
 ];
 
 #[test]

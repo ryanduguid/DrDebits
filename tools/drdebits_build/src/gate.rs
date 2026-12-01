@@ -124,12 +124,14 @@
 //! never block. README.md specifies them under 'Gate each high-impact
 //! draft'; the parsers below document their edge cases.
 //!
-//! `--preserve-from` does not read markup. A paragraph that holds `<`, `>`,
-//! `[`, `]`, `\`, `{`, `}`, `$` maths, a character reference, a code fence or a table
-//! must be the same, byte for byte and in the same order, in both texts (see
-//! `split`); figures are compared in the stretches between such paragraphs,
-//! each read with the paragraphs on both sides. A text that holds `<style`,
-//! `<script`, `<pre`, `$$` or a maths or Mermaid fence may not change at all.
+//! `--preserve-from` allows edits only inside plain-prose paragraphs that hold
+//! no character reference, underline, delimiter row or ordered-list marker
+//! (see `PLAIN` and `LINE_TRIGGER`); every other paragraph must be byte for byte
+//! and in the same order in both texts (see `split`). Figures are compared in
+//! the stretches between such paragraphs, each read with the paragraphs on
+//! both sides. A text that holds a line opening with whitespace, a code fence,
+//! an HTML tag, comment or autolink, `$` maths or a footnote definition may not
+//! change at all (see `FROZEN_TEXT`).
 
 use std::sync::LazyLock;
 
@@ -2483,32 +2485,36 @@ static SOFT_BREAK: LazyLock<regex::Regex> = LazyLock::new(|| {
         .expect("pattern")
 });
 
-/// Whether a paragraph holds markup the preserve check does not read: `<`,
-/// `>`, `[`, `]` (links, images, footnotes, link definitions and `[//]: #`
-/// comments), `\`, `{`, `}` (maths such as `$\phantom{5}$`), a `$` not
-/// followed at once by an ASCII digit (GitHub ends `$` maths only at a `$`
-/// that no ASCII letter or digit follows, so every maths span holds one), a
-/// character reference (see `REFERENCE`), a line that opens or closes a code
-/// fence, which can turn the paragraphs after it into code, or a table's
-/// delimiter row (only `|`, `+`, `-`, `:` and whitespace, with a `-` and a
-/// `|`, `+` or `:`), so a table is held whole.
-fn markup(paragraph: &str) -> bool {
-    paragraph.contains(['<', '>', '[', ']', '\\', '{', '}'])
-        || paragraph
-            .split('$')
-            .skip(1)
-            .any(|after| !after.starts_with(|c: char| c.is_ascii_digit()))
-        || REFERENCE.is_match(paragraph)
-        || paragraph.lines().any(|line| {
-            let rest = line.trim_start_matches([' ', '\t']);
-            rest.starts_with("```")
-                || rest.starts_with("~~~")
-                || (line.contains('-')
-                    && line.contains(['|', '+', ':'])
-                    && line
-                        .chars()
-                        .all(|c| c.is_whitespace() || matches!(c, '|' | '+' | '-' | ':')))
-        })
+/// Plain prose, the only paragraph a rewrite may edit: it opens with a letter,
+/// an ASCII digit, `(` or a `$` followed at once by an ASCII digit, and holds
+/// only letters, ASCII digits, spaces, line breaks, `.`, `,`, `;`, `:`, `'`,
+/// `"`, `(`, `)`, `-`, `/`, `%`, `&` and a `$` followed at once by an ASCII
+/// digit. Every other paragraph is frozen.
+static PLAIN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r#"^(?:[\p{L}0-9(]|\$[0-9])(?:[\p{L}0-9 \n.,;:'"()/%&-]|\$[0-9])*$"#)
+        .expect("pattern")
+});
+/// Lines inside a paragraph that alter GitHub block structure or hide their
+/// marker: an ordered-list item (`1. `, `500.`), a setext heading underline
+/// or thematic break (`-`, `--`, `---`, `- - -`) or a colon table delimiter
+/// row (`:-`, `-:`, `:-:`).
+static LINE_TRIGGER: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^(?:[0-9]{1,9}[.)](?: |$)|[: ]*-+[-: ]*$)").expect("pattern")
+});
+/// What freezes a whole text: a line that opens with whitespace (a space,
+/// tab, no-break space or form feed, and a line of only such characters), a
+/// code fence, an HTML tag, comment or autolink, a `$` not followed at once
+/// by an ASCII digit (GitHub ends `$` maths only at a `$` that no ASCII
+/// letter or digit follows, so every maths span and block holds one) or a
+/// footnote definition. Each can carry, hide or move paragraphs beyond its
+/// own.
+static FROZEN_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^[\s&&[^\n]]|```|~~~|<[A-Za-z/!?]|\$(?:[^0-9]|\z)|\[\^[^\]]*\]:")
+        .expect("pattern")
+});
+
+fn plain(paragraph: &str) -> bool {
+    PLAIN.is_match(paragraph) && !REFERENCE.is_match(paragraph) && !LINE_TRIGGER.is_match(paragraph)
 }
 
 /// A text, its line endings made LF, as the preserve check reads it: its
@@ -2516,12 +2522,9 @@ fn markup(paragraph: &str) -> bool {
 /// between and after them, each read with the frozen paragraphs on both
 /// sides, so a figure that ends a paragraph keeps the unit word that opens
 /// the next. A paragraph is a run of lines that are not blank (spaces and tabs
-/// only); it is frozen when it holds markup (see `markup`). A paragraph that
-/// opens with a space or tab may continue a list item, footnote, code block
-/// or `<details>` an earlier one opened, so a paragraph at the margin and the
-/// run of such paragraphs after it are frozen together when any one of them
-/// is: indenting or unindenting a paragraph after a frozen one, directly or
-/// past indented ones, changes the frozen paragraphs.
+/// only); it is frozen unless it is plain prose (see `PLAIN`) with no
+/// character reference (see `REFERENCE`) or structural line trigger (see
+/// `LINE_TRIGGER`).
 fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let (mut at, mut open) = (0, false);
@@ -2537,25 +2540,14 @@ fn split(text: &str) -> (Vec<&str>, Vec<&str>) {
         }
         at += line.len();
     }
-    let mut frozen: Vec<bool> = spans.iter().map(|&(s, e)| markup(&text[s..e])).collect();
-    let indented = |&(start, _): &(usize, usize)| text[start..].starts_with([' ', '\t']);
-    let mut carry = false;
-    for (span, frozen) in spans.iter().zip(&mut frozen).rev() {
-        *frozen |= carry;
-        carry = *frozen && indented(span);
-    }
-    for (span, frozen) in spans.iter().zip(&mut frozen) {
-        *frozen |= carry && indented(span);
-        carry = *frozen;
-    }
-    let (mut kept, mut plain, mut from) = (Vec::new(), Vec::new(), 0);
-    for (&(start, end), _) in spans.iter().zip(&frozen).filter(|(_, f)| **f) {
+    let (mut kept, mut plain_runs, mut from) = (Vec::new(), Vec::new(), 0);
+    for &(start, end) in spans.iter().filter(|&&(s, e)| !plain(&text[s..e])) {
         kept.push(&text[start..end]);
-        plain.push(&text[from..end]);
+        plain_runs.push(&text[from..end]);
         from = start;
     }
-    plain.push(&text[from..]);
-    (kept, plain)
+    plain_runs.push(&text[from..]);
+    (kept, plain_runs)
 }
 /// What the preserve check trims from the end of a word: sentence punctuation.
 const SENTENCE_END: [char; 6] = ['.', ',', ';', ':', '!', '?'];
@@ -2978,52 +2970,41 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
         .collect()
 }
 
-/// A maths or Mermaid fence in lowercased text: a run of 3 or more backticks
-/// or tildes, then spaces or tabs, then `math` or `mermaid`.
-static DRAWN_FENCE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"(?:`{3,}|~{3,})[ \t]*(?:math|mermaid)").expect("pattern"));
-
-/// Block any change to a text that holds `<style`, `<script`, `<pre`, `$$`
-/// or a maths or Mermaid fence (see `DRAWN_FENCE`), in any case, as such an
-/// element, maths block or diagram can span plain paragraphs, and a diagram
-/// hides each line that opens with `%%`. Block a rewrite that
-/// changes, adds, removes or moves a frozen paragraph (see `split`), which
-/// the check does not read. Then, over each stretch of plain text between
-/// frozen paragraphs (see `split`), block one that drops, changes or
-/// adds a figure (see `figures`), counting repeats, or drops or changes a
-/// section of a named Act, a ruling id or a Division, Subdivision, Part or
-/// Schedule the original names; ask for review of each such citation it
-/// adds, of each citation either text holds that the gate cannot read whole
-/// (`s 8-1 ITAA 1997`), as the scanner may hold only a fragment of it, and of
-/// each figure with a character it does not know (see `known`). Citations
-/// compare by their normalised form, so `section 8-1 of the Income Tax
-/// Assessment Act 1997` keeps `s 8-1` of that Act but `s 8-1(1)` does not.
+/// Block any change to a text that matches `FROZEN_TEXT` (a line opening with
+/// whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or a
+/// footnote definition), as each can carry, hide or move text beyond its own
+/// paragraph. Block a rewrite that changes, adds, removes or moves a frozen
+/// paragraph (see `split`), which the check does not read. Then, over each
+/// stretch of plain text between frozen paragraphs (see `split`), block one
+/// that drops, changes or adds a figure (see `figures`), counting repeats, or
+/// drops or changes a section of a named Act, a ruling id or a Division,
+/// Subdivision, Part or Schedule the original names; ask for review of each
+/// such citation it adds, of each citation either text holds that the gate
+/// cannot read whole (`s 8-1 ITAA 1997`), as the scanner may hold only a
+/// fragment of it, and of each figure with a character it does not know (see
+/// `known`). Citations compare by their normalised form, so `section 8-1 of
+/// the Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but
+/// `s 8-1(1)` does not.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     report.notes.push(
         "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun"
             .into(),
     );
-    let styled = |text: &str| {
-        let text = text.to_ascii_lowercase();
-        ["<style", "<script", "<pre", "$$"]
-            .iter()
-            .any(|tag| text.contains(tag))
-            || DRAWN_FENCE.is_match(&text)
-    };
-    if response != original && (styled(response) || styled(original)) {
+    let lf = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
+    let (response, original) = (lf(response), lf(original));
+    if response != original && (FROZEN_TEXT.is_match(&response) || FROZEN_TEXT.is_match(&original))
+    {
         report.blocks.push(
-            "preserve check: a text holds `<style`, `<script`, `<pre`, `$$` or a maths or Mermaid fence, which can hide or change any paragraph, so the rewrite must leave the whole text exactly as it is; edit it by hand"
+            "preserve check: a text holds a line opening with whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or a footnote definition, which can carry, hide or move other blocks, so the rewrite must leave the whole text exactly as it is; edit it by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
         return;
     }
-    let lf = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
-    let (response, original) = (lf(response), lf(original));
     let ((kept, plain), (rekept, replain)) = (split(&original), split(&response));
     if kept != rekept {
         report.blocks.push(
-            "preserve check: the rewrite changes, adds, removes or moves a paragraph that holds `<`, `>`, `[`, `]`, `\\`, `{`, `}`, `$` maths, a character reference such as `&nbsp;`, a code fence or a table, or a paragraph that indentation joins to one, which the check does not read; leave those paragraphs as they are and edit them by hand"
+            "preserve check: the rewrite changes, adds, removes or moves a paragraph outside plain prose (letters, ASCII digits, spaces, line breaks, `.`, `,`, `;`, `:`, `'`, `\"`, `(`, `)`, `-`, `/`, `%`, `&` and `$` before a digit, opening with a letter, digit, `(` or `$` before a digit, with no character reference, underline, delimiter row or ordered-list marker), which the check does not read; leave those paragraphs as they are and edit them by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3171,14 +3152,15 @@ pub struct Args {
     /// written, with any unit word after it, and each Act section, ruling id,
     /// Division, Part and Schedule it holds must appear in the response as
     /// often, and the response may add no word with a digit, or the gate
-    /// blocks (exit 1). A paragraph holding `<`, `>`, `[`, `]`, `\`, `{`,
-    /// `}`, `$` maths, a character reference, a code fence or a table is not read: it must be unchanged
-    /// and in place, or the gate blocks (exit 1), and a text holding `<style`,
-    /// `<script`, `<pre`, `$$` or a maths or Mermaid fence may not change at all. A citation the response adds, a citation the gate
-    /// cannot read whole and a figure with a character it does not know ask
-    /// for review (exit 3). A file it cannot read stops the gate (exit 2).
-    /// Otherwise this check passes (exit 0, unless another check finds
-    /// something).
+    /// blocks (exit 1). Only plain-prose paragraphs without character
+    /// references or Markdown line triggers may change; every other paragraph
+    /// must stay unchanged and in place, and a text holding a line opening with
+    /// whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or
+    /// a footnote definition may not change at all, or the gate blocks
+    /// (exit 1). A citation the response adds, a citation the gate cannot read
+    /// whole and a figure with a character it does not know ask for review
+    /// (exit 3). A file it cannot read stops the gate (exit 2). Otherwise this
+    /// check passes (exit 0, unless another check finds something).
     #[arg(long = "preserve-from")]
     preserve_from: Option<String>,
 }
@@ -3325,9 +3307,10 @@ mod tests {
         assert!(q(1, 3).less_than(&q(1, 2)) && !q(1, 2).less_than(&q(1, 2)));
     }
 
-    /// Over 5,000 seeded pairs of texts with no `<`, `>`, character reference
-    /// or code fence, the preserve check finds what the plain comparison
-    /// finds on the whole texts, whatever their paragraphs and line endings.
+    /// Over 5,000 seeded pairs of plain-prose texts matching `PLAIN` with no
+    /// leading whitespace or line triggers, the preserve check finds what the
+    /// plain comparison finds on the whole texts, whatever their paragraphs and
+    /// line endings.
     #[test]
     fn a_text_without_markup_is_compared_as_plain_prose() {
         let words = [
@@ -3351,25 +3334,13 @@ mod tests {
             "thou-",
             "sand",
             "A$1,200",
-            "\u{2212}3",
             "(250)",
-            "2026\u{2013}27",
+            "2026-27",
             "cap",
-            "\u{663}",
             "Div",
             "7A",
-            "\u{ad}",
         ];
-        let gaps = [
-            " ",
-            "\n",
-            "\n\n",
-            "\r\n",
-            "\r\n\r\n",
-            "  \n \t\n",
-            "\t",
-            "\r",
-        ];
+        let gaps = [" ", "\n", "\n\n", "\r\n", "\r\n\r\n", "\r"];
         let mut seed = 0x5eed_340a_u64;
         let mut below = |n: usize| {
             seed ^= seed << 13;
@@ -3391,7 +3362,9 @@ mod tests {
             });
             if below(2) == 0 {
                 picked.push(words[below(words.len())]);
-                rewrite.push(' ');
+                if !rewrite.is_empty() {
+                    rewrite.push(' ');
+                }
                 rewrite.push_str(&picked.join(" "));
             }
             let (mut split, mut whole) = (Report::default(), Report::default());
