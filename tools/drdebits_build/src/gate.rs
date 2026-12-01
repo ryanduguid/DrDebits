@@ -125,13 +125,13 @@
 //! draft'; the parsers below document their edge cases.
 //!
 //! `--preserve-from` allows edits only inside plain-prose paragraphs that hold
-//! no character reference, underline, delimiter row or ordered-list marker
-//! (see `PLAIN` and `LINE_TRIGGER`); every other paragraph must be byte for byte
-//! and in the same order in both texts (see `split`). Figures are compared in
-//! the stretches between such paragraphs, each read with the paragraphs on
-//! both sides. A text that holds a line opening with whitespace, a code fence,
-//! an HTML tag, comment or autolink, `$` maths or a footnote definition may not
-//! change at all (see `FROZEN_TEXT`).
+//! no character reference, underline or delimiter row (see `PLAIN` and
+//! `LINE_TRIGGER`); every other paragraph must be byte for byte and in the same
+//! order in both texts (see `split`). Figures are compared in the stretches
+//! between such paragraphs, each read with the paragraphs on both sides. A
+//! text that holds a line opening with whitespace, an ordered-list marker, a
+//! code fence, an HTML tag, comment or autolink, `$` maths or a footnote
+//! definition may not change at all (see `FROZEN_TEXT`).
 
 use std::sync::LazyLock;
 
@@ -2090,6 +2090,23 @@ const AFTER_WORD: &str = r"\.?\s*";
 const PART: &str = r"\([0-9A-Za-z]+\)";
 /// A list separator, including a comma followed by a conjunction.
 const SEPARATOR: &str = r"(?:,\s*(?:(?i:and|or)\b\s*)?|(?i:and|or)\b\s*)";
+/// Builds the citation-finder regex with or without named-Act qualification.
+fn authority_pattern(qualified: bool) -> String {
+    let provision = format!(r"\d[\w-]*(?:{PART})*");
+    // A named Act distinguishes compact section numbers from source labels
+    // and unbracketed paragraphs from ruling paragraphs.
+    let section = if qualified {
+        format!(
+            r"(?:{SECTION_WORD}{AFTER_WORD}{provision}|{PARAGRAPH_WORD}{AFTER_WORD}{provision}(?:\s*{SEPARATOR}(?:{provision}|(?:{PART})+))*)\s+of\s+the\s+{ACT}|"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r"\b(?i:{SERIES})\s*\d[\w/]*|(?:{section}{SECTION_NUMBER}(?:{PART})*|{PARAGRAPH_WORD}{AFTER_WORD}(?:\d[\w-]*(?:{PART})+|(?P<range>\d\w*-[\w-]*)))(?:\s*{SEPARATOR}(?:{PART})+)*|(?P<bare>(?:{SECTION_WORD}|{PARAGRAPH_WORD}){AFTER_WORD}(?:{PART})+)"
+    )
+}
+
 /// Anything in a draft that looks like a ruling id or a reference to a
 /// section, subsection, paragraph or subparagraph, taken whole with any
 /// `of the <Act>` and any sibling parts that follow, such as `, (2) and (3)`,
@@ -2100,18 +2117,18 @@ const SEPARATOR: &str = r"(?:,\s*(?:(?i:and|or)\b\s*)?|(?i:and|or)\b\s*)";
 /// taken. A part named without its section (`bare`), such as
 /// `subsection (2)`, is taken alone; `check_authorities` passes over it when
 /// it opens a composite citation that ends in a numbered one.
-static AUTHORITY_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
-    let provision = format!(r"\d[\w-]*(?:{PART})*");
-    // A named Act distinguishes compact section numbers from source labels
-    // and unbracketed paragraphs from ruling paragraphs.
-    let qualified = format!(
-        r"(?:{SECTION_WORD}{AFTER_WORD}{provision}|{PARAGRAPH_WORD}{AFTER_WORD}{provision}(?:\s*{SEPARATOR}(?:{provision}|(?:{PART})+))*)\s+of\s+the\s+{ACT}"
-    );
-    regex::Regex::new(&format!(
-        r"\b(?:{SERIES})\s*\d[\w/]*|(?:{qualified}|{SECTION_NUMBER}(?:{PART})*|{PARAGRAPH_WORD}{AFTER_WORD}(?:\d[\w-]*(?:{PART})+|(?P<range>\d\w*-[\w-]*)))(?:\s*{SEPARATOR}(?:{PART})+)*|(?P<bare>(?:{SECTION_WORD}|{PARAGRAPH_WORD}){AFTER_WORD}(?:{PART})+)"
-    ))
-    .expect("pattern")
+static AUTHORITY_TEXT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(&authority_pattern(true)).expect("pattern"));
+static AUTHORITY_TEXT_BARE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(&authority_pattern(false)).expect("pattern"));
+static AUTHORITY_ANCHORED: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(r"\A(?:{})", authority_pattern(true))).expect("pattern")
 });
+static AUTHORITY_ANCHORED_BARE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(r"\A(?:{})", authority_pattern(false))).expect("pattern")
+});
+static ACT_TAIL: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\s+Act\s+\d{4}\b").expect("pattern"));
 /// The opening of a composite citation: parts named without their section,
 /// each `of` the next, as in `paragraph (a) of ` before `subsection 9-5(1)`.
 static COMPOSITE_OPENING: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -2127,7 +2144,7 @@ static OF_THE: LazyLock<regex::Regex> =
 /// A ruling named after a paragraph range is checked by its own citation.
 static RULING_TAIL: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(&format!(
-        r"^\s+of\s+the\s+(?:(?i:ruling)\s+)?(?:{SERIES})\s*\d"
+        r"^\s+of\s+the\s+(?:(?i:ruling)\s+)?(?i:{SERIES})\s*\d"
     ))
     .expect("pattern")
 });
@@ -2241,20 +2258,162 @@ fn is_citation(text: &str, c: &regex::Captures) -> bool {
     !possessive && !ruling_range
 }
 
+/// Whether `word` is an inner word of `ACT` (a capitalised word or one of the
+/// lower-case connectives `ACT` allows).
+fn is_act_word(word: &str) -> bool {
+    word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        || matches!(
+            word,
+            "and" | "of" | "for" | "the" | "to" | "on" | "in" | "an" | "a"
+        )
+}
+
+/// Earliest offset before `act_start` reachable backwards across `ACT` tokens.
+fn act_chain_start(text: &str, act_start: usize) -> usize {
+    let (mut chain, mut pos) = (act_start, act_start);
+    while pos > 0 {
+        let start = if text[..pos].ends_with(')') {
+            let Some(open) = text[..pos - 1]
+                .rfind(['(', ')'])
+                .filter(|&i| text.as_bytes()[i] == b'(')
+            else {
+                break;
+            };
+            open
+        } else {
+            let start = text[..pos]
+                .char_indices()
+                .rfind(|&(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '\'' | '’' | '-')))
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            if start == pos || !is_act_word(&text[start..pos]) {
+                break;
+            }
+            start
+        };
+        chain = start;
+        let trimmed = text[..start].trim_end().len();
+        if trimmed == start {
+            break;
+        }
+        pos = trimmed;
+    }
+    chain
+}
+
+/// Whether `token` can belong to the provision prefix before `of the <ACT>`, and
+/// whether it opens that prefix (`s`, `section`, `paragraph`, `§`, etc.).
+fn is_prefix_token(token: &str) -> (bool, bool) {
+    let lower = token.trim_matches(['.', ',']).to_ascii_lowercase();
+    if matches!(lower.as_str(), "and" | "or")
+        || token.starts_with(',')
+        || (token.starts_with('(') && token.contains(')'))
+        || token.as_bytes()[0].is_ascii_digit()
+    {
+        return (true, false);
+    }
+    let s_num = lower
+        .strip_prefix("ss")
+        .or_else(|| lower.strip_prefix('s'))
+        .is_some_and(|rest| {
+            let rest = rest.strip_prefix('.').unwrap_or(rest);
+            rest.is_empty() || rest.as_bytes()[0].is_ascii_digit()
+        });
+    let starts = token.starts_with('§')
+        || lower.starts_with("sec")
+        || lower.starts_with("sub")
+        || lower.starts_with("para")
+        || s_num;
+    (starts, starts)
+}
+
+/// Earliest offset before `chain` where a section or paragraph citation prefix
+/// reaching `chain` can open.
+fn prefix_start(text: &str, chain: usize) -> usize {
+    let (mut start, mut pos) = (chain, chain);
+    while pos > 0 {
+        pos = text[..pos].trim_end().len();
+        let mut tok_start = text[..pos]
+            .char_indices()
+            .rfind(|&(_, c)| {
+                !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ',' | '(' | ')' | '§'))
+            })
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        if text[tok_start..pos].starts_with('(') && !text[tok_start..pos].contains(')') {
+            tok_start += 1;
+        }
+        let (valid, stop_here) = if tok_start == pos {
+            (false, false)
+        } else {
+            is_prefix_token(&text[tok_start..pos])
+        };
+        if !valid {
+            break;
+        }
+        start = tok_start;
+        pos = tok_start;
+        if stop_here {
+            break;
+        }
+    }
+    start
+}
+
+/// Sorted, non-overlapping spans of `text` that can hold a named-Act citation.
+fn act_windows(text: &str) -> Vec<(usize, usize)> {
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    for m in ACT_TAIL.find_iter(text) {
+        let mut start = prefix_start(text, act_chain_start(text, m.start()));
+        while let Some(&prev) = windows.last().filter(|prev| start <= prev.1) {
+            start = start.min(prev.0);
+            windows.pop();
+        }
+        windows.push((start, m.end()));
+    }
+    windows
+}
+
+fn in_act_window(windows: &[(usize, usize)], pos: usize) -> bool {
+    windows
+        .binary_search_by(|&(s, e)| {
+            if pos < s {
+                std::cmp::Ordering::Greater
+            } else if pos >= e {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
 /// Whether the part named without its section at `start` opens a composite
 /// citation, such as `paragraph (a) of subsection 9-5(1)`, that ends in a
 /// numbered citation the scanner reads next. Anything else after the opening,
 /// such as `paragraph 3 of Schedule 1`, leaves the part to be reported.
-fn opens_composite(text: &str, start: usize) -> bool {
+fn opens_composite(
+    text: &str,
+    start: usize,
+    windows: &[(usize, usize)],
+    cache: &mut (usize, bool),
+) -> bool {
+    if start < cache.0 {
+        return cache.1;
+    }
     let Some(opening) = COMPOSITE_OPENING.find(&text[start..]) else {
         return false;
     };
     let next = start + opening.end();
-    AUTHORITY_TEXT.captures_at(text, next).is_some_and(|c| {
-        c.get(0).is_some_and(|m| m.start() == next)
-            && c.name("bare").is_none()
-            && is_citation(text, &c)
-    })
+    let scanner = if in_act_window(windows, next) {
+        &*AUTHORITY_ANCHORED
+    } else {
+        &*AUTHORITY_ANCHORED_BARE
+    };
+    let tail = &text[next..];
+    let ok = scanner
+        .captures(tail)
+        .is_some_and(|c| c.name("bare").is_none() && is_citation(tail, &c));
+    *cache = (next, ok);
+    ok
 }
 
 /// A text as one string, each line without its Markdown marks, so a citation
@@ -2274,17 +2433,42 @@ fn joined(text: &str) -> String {
 /// that follows instead, whilst the preserve check must see the part change.
 fn cited(response: &str, keep_openings: bool) -> Vec<String> {
     let text = joined(response);
-    AUTHORITY_TEXT
-        .captures_iter(&text)
-        .filter_map(|c| {
-            let m = c.get(0).expect("whole match");
-            let skip = !is_citation(&text, &c)
-                || (!keep_openings
-                    && c.name("bare").is_some()
-                    && opens_composite(&text, m.start()));
-            (!skip).then(|| spaced(m.as_str()))
-        })
-        .collect()
+    let windows = act_windows(&text);
+    let mut found = Vec::new();
+    let (mut pos, mut wi, mut composite_cache) = (0, 0, (0, false));
+    while pos < text.len() {
+        while wi < windows.len() && windows[wi].1 <= pos {
+            wi += 1;
+        }
+        let in_window = windows.get(wi).is_some_and(|&(s, _)| pos >= s);
+        let limit = if in_window {
+            windows[wi].1
+        } else {
+            windows.get(wi).map_or(text.len(), |&(s, _)| s)
+        };
+        let scanner = if in_window {
+            &*AUTHORITY_TEXT
+        } else {
+            &*AUTHORITY_TEXT_BARE
+        };
+        let Some(c) = scanner
+            .captures_at(&text, pos)
+            .filter(|c| c.get(0).is_some_and(|m| m.start() < limit))
+        else {
+            pos = limit;
+            continue;
+        };
+        let m = c.get(0).expect("whole match");
+        pos = m.end();
+        let skip = !is_citation(&text, &c)
+            || (!keep_openings
+                && c.name("bare").is_some()
+                && opens_composite(&text, m.start(), &windows, &mut composite_cache));
+        if !skip {
+            found.push(spaced(m.as_str()));
+        }
+    }
+    found
 }
 
 /// Text with each run of whitespace, a line break included, as one space.
@@ -2494,23 +2678,24 @@ static PLAIN: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"^(?:[\p{L}0-9(]|\$[0-9])(?:[\p{L}0-9 \n.,;:'"()/%&-]|\$[0-9])*$"#)
         .expect("pattern")
 });
-/// Lines inside a paragraph that alter GitHub block structure or hide their
-/// marker: an ordered-list item (`1. `, `500.`), a setext heading underline
-/// or thematic break (`-`, `--`, `---`, `- - -`) or a colon table delimiter
-/// row (`:-`, `-:`, `:-:`).
-static LINE_TRIGGER: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?m)^(?:[0-9]{1,9}[.)](?: |$)|[: ]*-+[-: ]*$)").expect("pattern")
-});
+/// Lines inside a paragraph that alter GitHub block structure: a setext
+/// heading underline or thematic break (`-`, `--`, `---`, `- - -`) or a
+/// colon table delimiter row (`:-`, `-:`, `:-:`).
+static LINE_TRIGGER: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^[: ]*-+[-: ]*$").expect("pattern"));
 /// What freezes a whole text: a line that opens with whitespace (a space,
-/// tab, no-break space or form feed, and a line of only such characters), a
-/// code fence, an HTML tag, comment or autolink, a `$` not followed at once
-/// by an ASCII digit (GitHub ends `$` maths only at a `$` that no ASCII
-/// letter or digit follows, so every maths span and block holds one) or a
-/// footnote definition. Each can carry, hide or move paragraphs beyond its
+/// tab, no-break space or form feed, and a line of only such characters), an
+/// ordered-list item (`1. `, `500.`, `1) `) of 1 to 9 digits, a code fence,
+/// an HTML tag, comment or autolink, a `$` not followed at once by an ASCII
+/// digit (GitHub ends `$` maths only at a `$` that no ASCII letter or digit
+/// follows, so every maths span and block holds one) or a footnote
+/// definition. Each can carry, hide, renumber or move paragraphs beyond its
 /// own.
 static FROZEN_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?m)(?:^[\s&&[^\n]])|```|~~~|<[A-Za-z/!?]|\$(?:[^0-9]|\z)|\[\^[^\]]*\]:")
-        .expect("pattern")
+    regex::Regex::new(
+        r"(?m)(?:^(?:[\s&&[^\n]]|[0-9]{1,9}[.)](?: |$)))|```|~~~|<[A-Za-z/!?]|\$(?:[^0-9]|\z)|\[\^[^\]]*\]:",
+    )
+    .expect("pattern")
 });
 
 fn plain(paragraph: &str) -> bool {
@@ -2680,8 +2865,10 @@ static PART_LIST: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 /// One id in a `PART_LIST` list: digits or a Roman numeral, with letters and a
-/// hyphenated part (`7A`, `IVA`, `328-D`, `3-1`).
-const PART_ID: &str = r"(?:\d+[A-Za-z]*|(?-i:[IVXLC]+[A-Z]*))(?:-(?:[A-Za-z]+|\d+[A-Za-z]*))?\b";
+/// hyphenated part (`7A`, `IVA`, `iv`, `328-D`, `3-1`). Lower- and mixed-case
+/// Roman numerals follow standard Roman form so words such as `in`, `is`,
+/// `via` or `ill` after `part` do not match.
+const PART_ID: &str = r"(?:\d+[A-Za-z]*|(?-i:[IVXLC]+[A-Z]*)|(?i:(?:c{1,3}(?:xc|xl|l?x{0,3})?|xc|xl|l?x{1,3}|l)(?:ix|iv|vi{0,3}|i{1,3})?|(?:ix|iv|vi{0,3}|i{1,3}))(?-i:[A-Z]*))(?:-(?:[A-Za-z]+|\d+[A-Za-z]*))?\b";
 static ONE_PART_ID: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(PART_ID).expect("pattern"));
 
@@ -2691,9 +2878,9 @@ static ONE_PART_ID: LazyLock<regex::Regex> =
 /// for `(` and `)`, over the figure with its unit words (see `figures`). So
 /// `(1,200)` and `($1.5 million)` keep both brackets, whilst `($500` and
 /// `($20,000 for 2025-26)` lose their `(`.
-fn unpaired(text: &str, (open, close): (char, char)) -> i32 {
+fn unpaired(text: &str, (open, close): (char, char)) -> isize {
     text.chars()
-        .map(|c| i32::from(c == open) - i32::from(c == close))
+        .map(|c| isize::from(c == open) - isize::from(c == close))
         .sum()
 }
 
@@ -2860,7 +3047,7 @@ fn figures(text: &str) -> Vec<String> {
             continue;
         }
         let mut figure = word.to_string();
-        let (mut after, mut closes) = (Some(end), 0);
+        let (mut after, mut closes) = (Some(end), 0isize);
         while after.is_some_and(marks_only) {
             let Some((unit, used, next)) = unit_at(&words[at..]) else {
                 break;
@@ -2874,7 +3061,7 @@ fn figures(text: &str) -> Vec<String> {
             closes += next.map_or(0, |next| unpaired(next, BRACKETS[0]));
             after = next.filter(|_| !again);
         }
-        let pairs = unpaired(written, BRACKETS[0]).min(-closes);
+        let pairs = unpaired(written, BRACKETS[0]).min(closes.saturating_neg());
         if pairs > 0 {
             if lead.contains('(') {
                 figure.insert_str(0, &"(".repeat(pairs as usize));
@@ -2971,20 +3158,20 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
 }
 
 /// Block any change to a text that matches `FROZEN_TEXT` (a line opening with
-/// whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or a
-/// footnote definition), as each can carry, hide or move text beyond its own
-/// paragraph. Block a rewrite that changes, adds, removes or moves a frozen
-/// paragraph (see `split`), which the check does not read. Then, over each
-/// stretch of plain text between frozen paragraphs (see `split`), block one
-/// that drops, changes or adds a figure (see `figures`), counting repeats, or
-/// drops or changes a section of a named Act, a ruling id or a Division,
-/// Subdivision, Part or Schedule the original names; ask for review of each
-/// such citation it adds, of each citation either text holds that the gate
-/// cannot read whole (`s 8-1 ITAA 1997`), as the scanner may hold only a
-/// fragment of it, and of each figure with a character it does not know (see
-/// `known`). Citations compare by their normalised form, so `section 8-1 of
-/// the Income Tax Assessment Act 1997` keeps `s 8-1` of that Act but
-/// `s 8-1(1)` does not.
+/// whitespace or an ordered-list marker, a code fence, an HTML tag, comment or
+/// autolink, `$` maths or a footnote definition), as each can carry, hide,
+/// renumber or move text beyond its own paragraph. Block a rewrite that
+/// changes, adds, removes or moves a frozen paragraph (see `split`), which the
+/// check does not read. Then, over each stretch of plain text between frozen
+/// paragraphs (see `split`), block one that drops, changes or adds a figure
+/// (see `figures`), counting repeats, or drops or changes a section of a named
+/// Act, a ruling id or a Division, Subdivision, Part or Schedule the original
+/// names; ask for review of each such citation it adds, of each citation either
+/// text holds that the gate cannot read whole (`s 8-1 ITAA 1997`,
+/// `tr 2021/1`), as the scanner may hold only a fragment of it, and of each
+/// figure with a character it does not know (see `known`). Citations compare by
+/// their normalised form, so `section 8-1 of the Income Tax Assessment Act
+/// 1997` keeps `s 8-1` of that Act but `s 8-1(1)` does not.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     report.notes.push(
         "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun"
@@ -2995,7 +3182,7 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     if response != original && (FROZEN_TEXT.is_match(&response) || FROZEN_TEXT.is_match(&original))
     {
         report.blocks.push(
-            "preserve check: a text holds a line opening with whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or a footnote definition, which can carry, hide or move other blocks, so the rewrite must leave the whole text exactly as it is; edit it by hand"
+            "preserve check: a text holds a line opening with whitespace, an ordered-list marker, a code fence, an HTML tag, comment or autolink, `$` maths or a footnote definition, which can carry, hide, renumber or move other blocks, so the rewrite must leave the whole text exactly as it is; edit it by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3004,7 +3191,7 @@ pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     let ((kept, plain), (rekept, replain)) = (split(&original), split(&response));
     if kept != rekept {
         report.blocks.push(
-            "preserve check: the rewrite changes, adds, removes or moves a paragraph outside plain prose (letters, ASCII digits, spaces, line breaks, `.`, `,`, `;`, `:`, `'`, `\"`, `(`, `)`, `-`, `/`, `%`, `&` and `$` before a digit, opening with a letter, digit, `(` or `$` before a digit, with no character reference, underline, delimiter row or ordered-list marker), which the check does not read; leave those paragraphs as they are and edit them by hand"
+            "preserve check: the rewrite changes, adds, removes or moves a paragraph outside plain prose (letters, ASCII digits, spaces, line breaks, `.`, `,`, `;`, `:`, `'`, `\"`, `(`, `)`, `-`, `/`, `%`, `&` and `$` before a digit, opening with a letter, digit, `(` or `$` before a digit, with no character reference, underline or delimiter row), which the check does not read; leave those paragraphs as they are and edit them by hand"
                 .into(),
         );
         report.record_error(ErrorClass::FactMismatch);
@@ -3155,12 +3342,13 @@ pub struct Args {
     /// blocks (exit 1). Only plain-prose paragraphs without character
     /// references or Markdown line triggers may change; every other paragraph
     /// must stay unchanged and in place, and a text holding a line opening with
-    /// whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or
-    /// a footnote definition may not change at all, or the gate blocks
-    /// (exit 1). A citation the response adds, a citation the gate cannot read
-    /// whole and a figure with a character it does not know ask for review
-    /// (exit 3). A file it cannot read stops the gate (exit 2). Otherwise this
-    /// check passes (exit 0, unless another check finds something).
+    /// whitespace or an ordered-list marker, a code fence, an HTML tag, comment
+    /// or autolink, `$` maths or a footnote definition may not change at all,
+    /// or the gate blocks (exit 1). A citation the response adds, a citation the
+    /// gate cannot read whole and a figure with a character it does not know
+    /// ask for review (exit 3). A file it cannot read stops the gate (exit 2).
+    /// Otherwise this check passes (exit 0, unless another check finds
+    /// something).
     #[arg(long = "preserve-from")]
     preserve_from: Option<String>,
 }

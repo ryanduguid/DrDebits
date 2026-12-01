@@ -174,41 +174,44 @@ if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
 `--preserve-from original.md` checks a rewrite of a draft against the draft it
-rewrites, failing closed. Its guarantee is about how GitHub renders
-GitHub-flavoured Markdown; other renderers (pandoc's attributes, YAML blocks
-and fenced divs among them) are outside it. It does not read markup: instead of
-a denylist, it uses an allowlist. A text that holds a line opening with
-whitespace (including a blank separator line of spaces or tabs), a code fence
-(```` ``` ```` or `~~~`), an HTML tag, comment or autolink (`<` followed by an
-ASCII letter, `/`, `!` or `?`), a `$` not followed at once by an ASCII digit
-(GitHub ends `$` maths only at a `$` that no ASCII letter or digit follows, so
-every maths span and block holds one) or a footnote definition (`[^...]:`), in
-either text, may not change at all: any difference between the 2 texts blocks
-(exit 1), as such a construct can carry, hide or move other blocks (for example,
-a 1-to-3-space separator line ends a footnote on GitHub, and `<details>` or an
-unclosed tag can swallow following paragraphs). Otherwise, only plain-prose
-paragraphs may change: a paragraph (a run of lines between empty lines) that
-opens with a letter, an ASCII digit, `(` or a `$` followed at once by an ASCII
-digit, holds only letters, ASCII digits, ASCII spaces, line breaks, `.`, `,`, `;`, `:`, `'`, `"`, `(`, `)`, `-`, `/`,
-`%`, `&` and a `$` followed at once by an ASCII digit, holds no character
-reference (`&nbsp;`, `&#160;`, or `&copy` and the other names a browser reads
-with no `;`), and holds no structural line trigger (an ordered-list marker such
-as `1. ` or `500.`, or a line of only `-`, `:` and spaces with at least one `-`,
-such as a setext heading underline `---`, a thematic break or a colon table
-delimiter row `:-`). Every other paragraph must stay byte-for-byte identical
-and in place among the others: changing, adding, removing, splitting, joining
-or moving one blocks (exit 1) with one message. A plain dollar amount (`$5
-million`, `$5-$6`) stays editable, as do `R&D`, `P&L`, `M&A` and `AT&T`, and a
-line-2 bullet after a plain heading (`Ethical and regulatory flags` then `-
-None identified.`). An honest edit to any frozen paragraph or text blocks, for
-example rewording a quoted paragraph (`> The cap is $5 million.`), a paragraph
-with Markdown emphasis (`**$5**`), a bullet list (`- The cap...`), a numbered
-list (`1. Step...`), an em or en dash (`—`, `–`), a curly quotation mark, a
-non-breaking space, `income < $18,200`, a link, a footnote, a tag or `&nbsp;`
-(`The cap is $5&nbsp;million.` to `The cap is $5 million.`), one with a `$`
-before a space, letter or bracket or at a line's end (`$ 5`, `$x`, `$(1.5
-million)`), or a text with indented lines, code fences or footnotes. Edit those
-paragraphs by hand; the check reads the rest. The plain paragraphs are compared
+rewrites, failing closed. Within its lexical allowlist, it aims to protect how
+GitHub renders GitHub-flavoured Markdown rather than running a Markdown parser;
+other renderers (pandoc's attributes, YAML blocks and fenced divs amongst them)
+are outside it. It does not read markup: instead of a denylist, it uses an
+allowlist. A text that holds a line opening with whitespace (including a blank
+separator line of spaces or tabs), an ordered-list marker (`1.` or `1)` of 1 to
+9 digits before a space or line break), a code fence (```` ``` ```` or `~~~`),
+an HTML tag, comment or autolink (`<` followed by an ASCII letter, `/`, `!` or
+`?`), a `$` not followed at once by an ASCII digit (GitHub ends `$` maths only
+at a `$` that no ASCII letter or digit follows, so every maths span and block
+holds one) or a footnote definition (`[^...]:`), in either text, may not change
+at all: any difference between the 2 texts blocks (exit 1), as such a construct
+can carry, hide, renumber or move other blocks (for example, a 1-to-3-space
+separator line ends a footnote on GitHub, inserting plain prose between
+ordered-list items alters rendered numbers, and `<details>` or an unclosed tag
+can swallow following paragraphs). Otherwise, only plain-prose paragraphs may
+change: a paragraph (a run of lines between empty lines) that opens with a
+letter, an ASCII digit, `(` or a `$` followed at once by an ASCII digit, holds
+only letters, ASCII digits, ASCII spaces, line breaks, `.`, `,`, `;`, `:`, `'`,
+`"`, `(`, `)`, `-`, `/`, `%`, `&` and a `$` followed at once by an ASCII digit,
+holds no character reference (`&nbsp;`, `&#160;` or `&copy` and the other names
+a browser reads with no `;`), and holds no structural line trigger (a line of
+only `-`, `:` and spaces with at least one `-`, such as a setext heading
+underline `---`, a thematic break or a colon table delimiter row `:-`). Every
+other paragraph must stay byte-for-byte identical and in place amongst the
+others: changing, adding, removing, splitting, joining or moving one blocks
+(exit 1) with one message. A plain dollar amount (`$5 million`, `$5-$6`) stays
+editable, as do `R&D`, `P&L`, `M&A` and `AT&T`, and a line-2 bullet after a plain
+heading (`Ethical and regulatory flags` then `- None identified.`). An honest
+edit to any frozen paragraph or text blocks, for example rewording a quoted
+paragraph (`> The cap is $5 million.`), a paragraph with Markdown emphasis
+(`**$5**`), a bullet list (`- The cap...`), an em or en dash (`—`, `–`), a
+curly quotation mark, a non-breaking space, `income < $18,200`, a link, a
+footnote, a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
+million.`), one with a `$` before a space, letter or bracket or at a line's end
+(`$ 5`, `$x`, `$(1.5 million)`), or a text with indented lines, ordered-list
+markers (`1. Step...`), code fences or footnotes. Edit those paragraphs by hand;
+the check reads the rest. The plain paragraphs are compared
 stretch by stretch between the frozen paragraphs, so a figure may not move past
 one. Each stretch is read together with the frozen paragraphs before and after
 it, so a figure that ends a paragraph keeps the unit word that opens the next,
@@ -275,12 +278,13 @@ check reads, so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s
 8-1` of that Act but `s 8-1(1)` does not; one the rewrite drops or changes
 blocks, and one it adds asks for review (exit 3), and blocks too when it adds a
 figure (`TR 2021/1` adds `2021/1`). A citation the gate cannot read whole, such
-as `s 8-1 ITAA 1997` or `ss 8(3) and 8(4)`, asks for review even when unchanged;
-it compares as written but for the case of the letters that open it, so
-`Section 8-1` at a sentence's start keeps `section 8-1`.
-A Division, Subdivision, Part or Schedule, abbreviated, plural or in lower case
-(`Div 7A`, `divisions 40 and 43`, `Pt IVA`), compares by its word and id, so
-`Div 7A` keeps `Division 7A` but `Part IVB` does not keep `Part IVA`. The check
+as `s 8-1 ITAA 1997`, `ss 8(3) and 8(4)` or a lower-case ruling series such as
+`tr 2021/1`, asks for review even when unchanged; it compares as written but
+for the case of the letters that open it, so `Section 8-1` at a sentence's
+start keeps `section 8-1`. A Division, Subdivision, Part or Schedule,
+abbreviated, plural or in lower case (`Div 7A`, `divisions 40 and 43`, `Pt IVA`,
+`Part iv`), compares by its word and id, so `Div 7A` keeps `Division 7A` and
+`Part iv` keeps `Part IV`, but `Part IVB` does not keep `Part IVA`. The check
 does not read figures in words (`fifteen per cent`); a word or sign before a
 figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`),
 currency codes (`AUD 1,000` to `USD 1,000`), a month before the day (`October
@@ -305,8 +309,8 @@ million.`), an added footnote mark (`$5 million.[^1]`), any edit to a frozen
 paragraph or text, as above, a figure moved past a frozen paragraph, a figure
 broken after a hyphen at a line's end before a digit (`NAT-` then `1234` for
 `NAT-1234`), a numbered list reordered or turned into prose and a renumbered
-heading; `part I` in ordinary prose reads as `Part I`, and a listed word that
-is no unit joins its figure (`2026 Dr Smith`, `2026 may`). A character the check
+heading; `part I` or `part iv` in ordinary prose reads as `Part I` or `Part IV`,
+and a listed word that is no unit joins its figure (`2026 Dr Smith`, `2026 may`). A character the check
 does not know at the start of the word after a figure, or right after that
 word's letters, asks for review when unchanged (`5 →`, `5 people…`), and a
 rewrite that adds one or changes a paragraph to hold one blocks.

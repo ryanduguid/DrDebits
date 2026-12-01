@@ -4120,8 +4120,8 @@ fn a_citation_the_gate_cannot_read_whole_compares_without_the_case_of_its_openin
 /// A paragraph that holds `<`, `>`, a character reference or a code fence is
 /// not read: changing, adding, removing or moving one blocks, and figures are
 /// compared only in the paragraphs between. The `&` of `R&D` is text.
-const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph outside plain prose (letters, ASCII digits, spaces, line breaks, `.`, `,`, `;`, `:`, `'`, `\"`, `(`, `)`, `-`, `/`, `%`, `&` and `$` before a digit, opening with a letter, digit, `(` or `$` before a digit, with no character reference, underline, delimiter row or ordered-list marker), which the check does not read; leave those paragraphs as they are and edit them by hand";
-const FROZEN_TEXT_BLOCK: &str = "preserve check: a text holds a line opening with whitespace, a code fence, an HTML tag, comment or autolink, `$` maths or a footnote definition, which can carry, hide or move other blocks, so the rewrite must leave the whole text exactly as it is; edit it by hand";
+const MARKUP_BLOCK: &str = "preserve check: the rewrite changes, adds, removes or moves a paragraph outside plain prose (letters, ASCII digits, spaces, line breaks, `.`, `,`, `;`, `:`, `'`, `\"`, `(`, `)`, `-`, `/`, `%`, `&` and `$` before a digit, opening with a letter, digit, `(` or `$` before a digit, with no character reference, underline or delimiter row), which the check does not read; leave those paragraphs as they are and edit them by hand";
+const FROZEN_TEXT_BLOCK: &str = "preserve check: a text holds a line opening with whitespace, an ordered-list marker, a code fence, an HTML tag, comment or autolink, `$` maths or a footnote definition, which can carry, hide, renumber or move other blocks, so the rewrite must leave the whole text exactly as it is; edit it by hand";
 
 /// A paragraph outside plain prose (see `PLAIN`, `REFERENCE` and
 /// `LINE_TRIGGER`) is not read: changing, adding, removing or moving one
@@ -4358,6 +4358,7 @@ fn a_paragraph_with_markup_must_be_left_as_it_is() {
 fn the_allowlist_blocks_whole_text_triggers_and_markdown_line_markers() {
     // Whole-text freeze triggers (`FROZEN_TEXT`): 1-3 space footnote separators
     // (WS02-WS05), 4-space/tab/blank separators (WS06, WS07, BL01), indentation,
+    // ordered-list markers (1 to 9 digits with `.` or `)` then space or EOL),
     // fences, HTML tags/comments/autolinks, non-digit `$` and footnote defs.
     for (original, rewrite) in [
         (
@@ -4396,6 +4397,27 @@ fn the_allowlist_blocks_whole_text_triggers_and_markdown_line_markers() {
         ("Pay $5.", "Pay $5.\n\n````math\nx\n````"),
         ("Pay $5.", "Pay $5.\n\n~~~mermaid\npie\n~~~"),
         ("Pay $5.", "Pay $5.\n\n<pre lang=\"math\">\nx\n</pre>"),
+        ("1. Pay $5.\n500. Pay $6.", "1. Pay $5.\nPay 500, $6."),
+        ("5. Pay $5.\n9. Pay $6.", "9. Pay $5.\n5. Pay $6."),
+        ("1. Pay $5.\n500.", "1. Pay $5.\nPay 500."),
+        (
+            "1. Pay $5.\n\n500. Pay $6.",
+            "1. Pay $5.\n\nReview the payment.\n\n500. Pay $6.",
+        ),
+        (
+            "1. Pay $5.\n\nReview the payment.\n\n500. Pay $6.",
+            "1. Pay $5.\n\n500. Pay $6.",
+        ),
+        (
+            "1) Pay $5.\n\n500) Pay $6.",
+            "1) Pay $5.\n\nReview the payment.\n\n500) Pay $6.",
+        ),
+        (
+            "1) Pay $5.\n\nReview the payment.\n\n500) Pay $6.",
+            "1) Pay $5.\n\n500) Pay $6.",
+        ),
+        ("1.\n\n500.", "1.\n\nReview.\n\n500."),
+        ("Net is 5 - 6.", "Net is 5\n-\n6."),
     ] {
         assert_eq!(
             preserved(original, original).verdict(),
@@ -4411,13 +4433,10 @@ fn the_allowlist_blocks_whole_text_triggers_and_markdown_line_markers() {
     for (original, rewrite) in [
         ("The cap is $5 million.", "The cap is $5 million.\n---"),
         ("The cap is $5 million.", "The cap is $5 million.\n--"),
-        ("Net is 5 - 6.", "Net is 5\n-\n6."),
+        ("Count 5 - 6 items.", "Count 5\n-\n6 items."),
         ("Item.", "Item\n- - -"),
         ("Item 5.", "Item 5\n:-"),
         ("Item\n:-\nCap $5.", "Item\n:-\nCap $5 billion."),
-        ("1. Pay $5.\n500. Pay $6.", "1. Pay $5.\nPay 500, $6."),
-        ("5. Pay $5.\n9. Pay $6.", "9. Pay $5.\n5. Pay $6."),
-        ("1. Pay $5.\n500.", "1. Pay $5.\nPay 500."),
         ("- The cap is $5 million.", "- The cap stays at $5 million."),
         ("The cap is $5 million.", "The cap is **$5 million**."),
         ("The cap is $5 million.", "The cap is _$5 million_."),
@@ -4452,6 +4471,7 @@ fn the_allowlist_blocks_whole_text_triggers_and_markdown_line_markers() {
             "Ethical and regulatory flags\n- The cap stays at $5 million.",
         ),
         ("1000000000. Pay $5.", "1000000000. You must pay $5."),
+        ("1.0% applies.", "A 1.0% rate applies."),
         ("The loss is\n-5.", "It is a loss of\n-5."),
         (
             "$5 million is the annual cap.",
@@ -5202,9 +5222,10 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
         }
         (fastest, reviews)
     };
-    // Prose dense with figures, citations and unknown digits (one review) and
-    // link-target openings with no `)` after a unit, each searched once: each
-    // a part repeated between a start and an end.
+    // Prose dense with figures, citations and unknown digits (one review),
+    // link-target openings with no `)` after a unit, unqualified `S8-1 of the`
+    // prefixes with and without a non-matching `Act 1997`, and repeated
+    // composite openings: each a part repeated between a start and an end.
     let texts = [
         (
             "prose",
@@ -5214,6 +5235,22 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
             1,
         ),
         ("link-target openings", "$5 million", "](", "", 0),
+        ("unqualified S8-1 of the", "", "S8-1 of the ", "", 1),
+        (
+            "unqualified S8-1 of the before lower Act",
+            "",
+            "S8-1 of the ",
+            "income tax Act 1997",
+            1,
+        ),
+        ("bare composite", "", "paragraph (a) of ", "", 1),
+        (
+            "composite before Act",
+            "",
+            "paragraph (a) of ",
+            "s 8-1 of the Income Tax Assessment Act 1997",
+            1,
+        ),
     ];
     for (name, start, part, end, reviews) in texts {
         let text = |bytes: usize| format!("{start}{}{end}", part.repeat(bytes / part.len() + 1));
@@ -5227,6 +5264,154 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
         );
         println!("1 MB of {name}: {whole:.3} s, a quarter {quarter:.3} s");
     }
+
+    // Exercise `cited(..., keep_openings = false)` across 1 MB of repeated
+    // composite openings reaching a qualified Act citation (strict O(n)).
+    let listed = r#"{"authorities": ["s 8-1 of the Income Tax Assessment Act 1997"]}"#;
+    let best_auth = |bytes: usize| {
+        let part = "paragraph (a) of ";
+        let body = format!(
+            "- {}s 8-1 of the Income Tax Assessment Act 1997.",
+            part.repeat(bytes / part.len() + 1)
+        );
+        let text = DRAFT.replace("- GST Act s 9-70.", &body);
+        let mut fastest = f64::INFINITY;
+        for _ in 0..runs {
+            let started = std::time::Instant::now();
+            let report = with_authorities(&text, listed);
+            fastest = fastest.min(started.elapsed().as_secs_f64());
+            assert_eq!(report.verdict(), ("PASS", EXIT_PASS), "{:?}", report.blocks);
+            assert!(report.reviews.is_empty(), "{:?}", report.reviews);
+        }
+        fastest
+    };
+    let quarter = best_auth(250_000);
+    let whole = best_auth(1_000_000);
+    assert!(whole < bound, "authorities composite: {whole} s");
+    assert!(
+        whole < 8.0 * quarter,
+        "authorities composite: {whole} s, a quarter {quarter} s"
+    );
+    println!("1 MB of authorities composite: {whole:.3} s, a quarter {quarter:.3} s");
+}
+
+#[test]
+fn lower_and_mixed_case_roman_parts_and_ruling_series_are_checked() {
+    for (original, rewrite, code) in [
+        (
+            "See Part iv of the Act.",
+            "See Part iv of the Act.",
+            EXIT_PASS,
+        ),
+        (
+            "See Part iv of the Act.",
+            "See Part IV of the Act.",
+            EXIT_PASS,
+        ),
+        (
+            "See Part iv of the Act.",
+            "See Part ix of the Act.",
+            EXIT_BLOCK,
+        ),
+        (
+            "See Part Iv of the Act.",
+            "See Part Ix of the Act.",
+            EXIT_BLOCK,
+        ),
+        (
+            "See part xiii of the Act.",
+            "See part xiv of the Act.",
+            EXIT_BLOCK,
+        ),
+        ("See Division vii.", "See Division viii.", EXIT_BLOCK),
+        ("See Schedule ii.", "See Schedule iii.", EXIT_BLOCK),
+        ("Nothing here.", "See Part iv of the Act.", EXIT_REVIEW),
+        // Ordinary prose containing `part` followed by non-Roman words stays editable.
+        (
+            "Rules apply in part in Australia; parts and rules remain.",
+            "In part in Australia rules apply, and other parts and rules hold.",
+            EXIT_PASS,
+        ),
+        (
+            "Exempt in part is stated; part ill or part via stays plain.",
+            "Partly exempt; via or ill wording remains plain.",
+            EXIT_PASS,
+        ),
+        // Lower- and mixed-case ruling series block when altered and route to review otherwise.
+        ("See tr 2021/1.", "See td 2021/1.", EXIT_BLOCK),
+        ("See Tr 2021/1.", "See Td 2021/1.", EXIT_BLOCK),
+        ("See TR 2021/1.", "See tr 2021/1.", EXIT_BLOCK),
+        ("See ps la 2011/14.", "See pcg 2011/14.", EXIT_BLOCK),
+        ("See tpb(gs) 55/2026.", "See pcg 55/2026.", EXIT_BLOCK),
+        ("See tr 2021/1.", "See tr 2021/1.", EXIT_REVIEW),
+        ("See Tr 2021/1.", "See tr 2021/1.", EXIT_REVIEW),
+    ] {
+        assert_eq!(
+            preserved(original, rewrite).verdict().1,
+            code,
+            "{original:?} -> {rewrite:?}"
+        );
+    }
+
+    let tr_draft = DRAFT.replace("- GST Act s 9-70.", "- See tr 2021/1.");
+    let report = with_authorities(&tr_draft, r#"{"authorities": ["TR 2021/1"]}"#);
+    assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
+    assert_eq!(authorities_reviews(&report), [unread("tr 2021/1")]);
+}
+
+#[test]
+fn citation_window_and_composite_cache_edge_cases() {
+    // Cover unmatched `)`, non-token separator `;`, and parenthesised Act windows.
+    for (original, rewrite, code) in [
+        (
+            "Foo ) Act 2000; s 8-1 of the Income Tax Assessment Act 1997.",
+            "Foo ) Act 2000; section 8-1 of the Income Tax Assessment Act 1997.",
+            EXIT_PASS,
+        ),
+        (
+            "See (Bar) ) Act 2000 and (s 6D(4) of the Privacy Act 1988).",
+            "See (Bar) ) Act 2000 and (section 6D(4) of the Privacy Act 1988).",
+            EXIT_PASS,
+        ),
+        (
+            "See; of the Income Tax Assessment Act 1997 and TR 2006/10.",
+            "See; of the Income Tax Assessment Act 1997 and TR 2006/10.",
+            EXIT_PASS,
+        ),
+        (
+            "See s 8-1 of the See (Foo Act 2000) Bar Act 2001 and s 8-1 of the Baz Act 2002.",
+            "See section 8-1 of the See (Foo Act 2000) Bar Act 2001 and section 8-1 of the Baz Act 2002.",
+            EXIT_PASS,
+        ),
+        ("The fee is ((($5))).", "The fee is ((($5))).", EXIT_PASS),
+    ] {
+        assert_eq!(
+            preserved(original, rewrite).verdict().1,
+            code,
+            "{original:?} -> {rewrite:?}"
+        );
+    }
+
+    // Cover composite opening cache for both true (reaching numbered citation)
+    // and false (failing to reach one), plus standalone `bare` citations.
+    let listed = r#"{"authorities": ["s 8-1 of the Income Tax Assessment Act 1997"]}"#;
+    let hit_draft = DRAFT.replace(
+        "- GST Act s 9-70.",
+        "- See paragraph (a) of paragraph (b) of s 8-1 of the Income Tax Assessment Act 1997.",
+    );
+    let both_hit = with_authorities(&hit_draft, listed);
+    assert_eq!(both_hit.verdict(), ("PASS", EXIT_PASS));
+    assert!(both_hit.reviews.is_empty(), "{:?}", both_hit.reviews);
+    let miss_draft = DRAFT.replace(
+        "- GST Act s 9-70.",
+        "- See paragraph (a) of paragraph (b) of foo; subsection (2).",
+    );
+    let both_miss = with_authorities(&miss_draft, listed);
+    assert_eq!(both_miss.verdict(), ("REVIEW", EXIT_REVIEW));
+    assert_eq!(
+        authorities_reviews(&both_miss),
+        [unread("paragraph (a), paragraph (b), subsection (2)")]
+    );
 }
 
 /// Each original and rewrite from the reviews of the preserve check and its
@@ -9032,6 +9217,25 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "@@\n9. Pay $5.\n5. Pay $6.",
         1,
     ), // ordered-list reorder alters visible numbers
+    (
+        "@@\n1. Pay $5.\n\n500. Pay $6.",
+        "@@\n1. Pay $5.\n\nReview the payment.\n\n500. Pay $6.",
+        1,
+    ), // inserting plain prose between ordered items alters rendered numbers
+    (
+        "@@\n1. Pay $5.\n\nReview the payment.\n\n500. Pay $6.",
+        "@@\n1. Pay $5.\n\n500. Pay $6.",
+        1,
+    ), // deleting plain prose between ordered items alters rendered numbers
+    (
+        "@@\n1) Pay $5.\n\n500) Pay $6.",
+        "@@\n1) Pay $5.\n\nReview the payment.\n\n500) Pay $6.",
+        1,
+    ), // inserting plain prose between `)`-delimited ordered items alters rendered numbers
+    ("See Part iv of the Act.", "See Part ix of the Act.", 1),
+    ("See Part iv of the Act.", "See Part IV of the Act.", 0),
+    ("See tr 2021/1.", "See td 2021/1.", 1),
+    ("See Tr 2021/1.", "See Tr 2021/1.", 3),
 ];
 
 #[test]
