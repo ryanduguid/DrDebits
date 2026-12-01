@@ -15,7 +15,8 @@
 # default branch:
 #
 #     hooks="$(git rev-parse --git-common-dir)/hooks"
-#     mkdir -p "$hooks" && cp scripts/commit-msg "$hooks/commit-msg" && chmod +x "$hooks/commit-msg"
+#     src=.githooks/commit-msg; [ -f "$src" ] || src=scripts/commit-msg
+#     mkdir -p "$hooks" && cp "$src" "$hooks/commit-msg" && chmod +x "$hooks/commit-msg"
 #
 # Git ignores that copy whilst any core.hooksPath is set, so the check would be
 # silently skipped: either unset core.hooksPath first or copy the hook into the
