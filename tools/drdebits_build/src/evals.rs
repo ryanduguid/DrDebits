@@ -596,7 +596,8 @@ fn load_records(root: &PyPath, s: &Sources, directory_rel: &str) -> Result<Vec<R
         .map_err(|e| Fail::Os(py::oserror_str(&e, &directory.display(), OsStyle::Native)))?;
     let mut names: Vec<String> = Vec::new();
     for entry in entries {
-        let entry = entry
+        let entry = crate::error::fault("evals: read a record directory entry")
+            .and(entry)
             .map_err(|e| Fail::Os(py::oserror_str(&e, &directory.display(), OsStyle::Native)))?;
         names.push(entry.file_name().to_string_lossy().into_owned());
     }
@@ -858,4 +859,22 @@ pub fn build_results_md(root: &PyPath, s: &Sources) -> Result<String, Fail> {
         out.push_str(&run_table(s, &observations, "Proposed pass"));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_directory_entry_that_cannot_be_read_is_an_os_error() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = PyPath::new(&repo.to_string_lossy());
+        let s = builder::load_sources(&root).unwrap();
+        crate::error::arm_fault("evals: read a record directory entry");
+        let result = load_results(&root, &s);
+        assert!(
+            matches!(&result, Err(Fail::Os(m)) if m == "injected fault"),
+            "{result:?}"
+        );
+    }
 }

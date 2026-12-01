@@ -198,6 +198,7 @@ mod tests {
         );
         assert_eq!(port_number(s.port.as_deref()), Ok(Some(8443)));
         assert_eq!(port_number(Some("99999")), Err(BadPort));
+        assert_eq!(port_number(Some("")), Ok(None));
         assert_eq!(
             quote("titleId eq 'C1' and x:y"),
             "titleId%20eq%20%27C1%27%20and%20x%3Ay"

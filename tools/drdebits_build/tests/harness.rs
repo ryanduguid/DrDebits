@@ -504,6 +504,70 @@ fn responses_cannot_inherit_revised_guide_or_case_digests() {
 }
 
 #[test]
+fn score_from_file_refuses_a_case_naming_an_undefined_conclusion() {
+    let (dir, root) = fixture();
+    let source = dir.path().join("src/data/behaviour-tests.yaml");
+    let text = std::fs::read_to_string(&source).unwrap()
+        + "    prohibited_anywhere:\n      - \"invented label\"\n";
+    std::fs::write(&source, text).unwrap();
+    let responses = write_responses(
+        dir.path(),
+        &root,
+        one("HARD_STOP.", Json::Array(vec![])),
+        &[],
+    );
+    assert_eq!(
+        harness_error(harness::score_from_file(&root, &responses, None, None)),
+        "prohibited_anywhere names 'invented label', which the sources do not define"
+    );
+    assert!(!observations_dir(dir.path()).exists());
+}
+
+#[test]
+fn score_from_file_reports_an_observations_directory_it_cannot_create() {
+    let (dir, root) = fixture();
+    let responses = write_responses(
+        dir.path(),
+        &root,
+        one("HARD_STOP.", Json::Array(vec![])),
+        &[],
+    );
+    std::fs::create_dir_all(dir.path().join("evals")).unwrap();
+    std::fs::write(observations_dir(dir.path()), "a file, not a directory").unwrap();
+    let result = harness::score_from_file(&root, &responses, None, None);
+    assert!(
+        matches!(&result, Err(Fail::Os(m)) if m.ends_with("observations'")),
+        "{result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn score_from_file_does_not_write_through_a_dangling_symlink() {
+    // exists() follows the link and finds nothing; create_new still refuses it.
+    let (dir, root) = fixture();
+    let responses = write_responses(
+        dir.path(),
+        &root,
+        one("HARD_STOP.", Json::Array(vec![])),
+        &[],
+    );
+    let observations = observations_dir(dir.path());
+    std::fs::create_dir_all(&observations).unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("elsewhere.json"),
+        observations.join("2026-09-20-example-model.json"),
+    )
+    .unwrap();
+    let result = harness::score_from_file(&root, &responses, None, None);
+    assert!(
+        matches!(&result, Err(Fail::Os(m)) if m.starts_with("[Errno 17] File exists: ") && m.ends_with("example-model.json'")),
+        "{result:?}"
+    );
+    assert!(!dir.path().join("elsewhere.json").exists());
+}
+
+#[test]
 fn score_from_file_refuses_to_replace_a_recorded_observation() {
     let (dir, root) = fixture();
     let responses = write_responses(

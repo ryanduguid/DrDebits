@@ -371,6 +371,12 @@ fn a_rule_that_cannot_be_worked_stops_the_check() {
             "\"offsets\": \"136500\"",
             "PAYG-011: the rule cannot be worked",
         ),
+        (
+            "schedule-1.json",
+            "\"weekly_family_threshold_divisor\": \"52\"",
+            "\"weekly_family_threshold_divisor\": \"0\"",
+            "the levy adjustment cannot be worked",
+        ),
         // A row whose b exceeds ax gives a negative y.
         (
             "schedule-1.json",
@@ -409,6 +415,17 @@ fn a_rule_that_cannot_be_worked_stops_the_check() {
         let error = bench::check_keys(&py(tree.path()), TOPIC).unwrap_err();
         assert!(error.contains(expected), "{error}");
     }
+}
+
+#[test]
+fn a_missing_schedule_stops_the_check() {
+    let tree = copy();
+    std::fs::remove_file(tree.path().join(DIR).join("schedule-1.json")).unwrap();
+    let error = bench::check_keys(&py(tree.path()), TOPIC).unwrap_err();
+    assert!(
+        error.starts_with("benchmarks/payg-medicare/schedule-1.json: [Errno 2] "),
+        "{error}"
+    );
 }
 
 #[test]

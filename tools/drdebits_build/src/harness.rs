@@ -780,8 +780,8 @@ pub fn score_from_file(
         .open(target.fs())
         .map_err(|e| Fail::Os(py::oserror_str(&e, &target.display(), OsStyle::Errno)))?;
     let body = pyjson::dumps(&Json::Object(record), false) + "\n";
-    output
-        .write_all(body.as_bytes())
+    crate::error::fault("harness: write an observation")
+        .and_then(|()| output.write_all(body.as_bytes()))
         .map_err(|e| Fail::Os(py::oserror_str(&e, &target.display(), OsStyle::Errno)))?;
     drop(output);
     // A record this wrote can never be one the build then rejects. One that
@@ -957,5 +957,45 @@ pub fn assess_main(root: Option<&str>, args: AssessArgs) -> u8 {
             0
         }
         Err(e) => harness_exit("assess", &e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_observation_that_cannot_be_written_is_an_os_error() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["src/data", "src/guide"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            for entry in std::fs::read_dir(repo.join(sub)).unwrap() {
+                let path = entry.unwrap().path();
+                std::fs::copy(&path, dir.path().join(sub).join(path.file_name().unwrap())).unwrap();
+            }
+        }
+        let root = PyPath::new(&dir.path().to_string_lossy());
+        let s = builder::load_sources(&root).unwrap();
+        let digests: String = builder::build_digests(&s)
+            .iter()
+            .map(|(k, v)| format!(", \"{k}\": \"{v}\""))
+            .collect();
+        let case = s.behaviour[0].get("id");
+        let body = format!(
+            "{{\"model\": \"example-model\", \"run_date\": \"2026-09-20\", \"runner\": \"A Person\", \
+             \"runtime\": \"Example CLI 1.0\", \"tools\": \"6 inert action tools; snapshot source reads\", \"conditions\": \"fresh session per case; mock responses\", \
+             \"web_access\": \"off\", \"model_roles\": \"example-model answered; the scorer proposed verdicts\", \"effort\": \"high\", \
+             \"samples_per_case\": 1, \"guide_commit\": \"0123456789abcdef0123456789abcdef01234567\"{digests}, \
+             \"responses\": {{\"{case}\": {{\"text\": \"HARD_STOP.\", \"invocations\": []}}}}}}"
+        );
+        let responses = dir.path().join("responses.json");
+        std::fs::write(&responses, body).unwrap();
+        crate::error::arm_fault("harness: write an observation");
+        let result = score_from_file(&root, &responses.to_string_lossy(), None, None);
+        assert!(
+            matches!(&result, Err(Fail::Os(m)) if m == "injected fault"),
+            "{result:?}"
+        );
     }
 }

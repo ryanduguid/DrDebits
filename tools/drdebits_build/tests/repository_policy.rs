@@ -312,7 +312,7 @@ fn builder_dependencies_are_locked_and_the_toolchain_pinned() {
         );
     }
     let toolchain = read("rust-toolchain.toml");
-    assert!(toolchain.contains("channel = \"1.99\""));
+    assert!(toolchain.contains("channel = \"1.100\""));
     let dependabot = read(".github/dependabot.yml");
     assert!(dependabot.contains("package-ecosystem: cargo"));
 }

@@ -190,6 +190,18 @@ fn the_command_reads_files_and_prints_the_assessment() {
         false,
     );
     assert_eq!(typed.code, 2);
+    let missing = run_in(
+        dir.path(),
+        &["quote", "--source", "missing.txt", "--quote", "x"],
+        false,
+    );
+    assert_eq!(
+        (missing.code, missing.stderr.as_str()),
+        (
+            1,
+            "quote: [Errno 2] No such file or directory: 'missing.txt'\n"
+        )
+    );
 }
 
 #[test]

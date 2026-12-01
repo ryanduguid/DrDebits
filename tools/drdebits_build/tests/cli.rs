@@ -115,6 +115,34 @@ fn missing_root_reports_cleanly_for_both_commands() {
 }
 
 #[test]
+fn build_reports_a_stamped_file_it_cannot_write() {
+    let (dir, _root) = fixture();
+    let readme = dir.path().join("README.md");
+    let original = std::fs::metadata(&readme).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&readme, read_only).unwrap();
+    // Root writes read-only files, so there is nothing to observe there.
+    let writable = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&readme)
+        .is_ok();
+    let out = run(dir.path(), &["build"]);
+    std::fs::set_permissions(&readme, original).unwrap();
+    if writable {
+        return;
+    }
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr
+            .starts_with("build: [Errno 13] Permission denied: ")
+            && out.stderr.ends_with("README.md'\n"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
 fn build_stamps_every_hand_written_file_before_checksums() {
     let (dir, root) = fixture();
     let p = dir.path();

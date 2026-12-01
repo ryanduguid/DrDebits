@@ -320,6 +320,27 @@ fn the_command_checks_a_draft_piped_to_stdin() {
 }
 
 #[test]
+fn the_command_refuses_a_draft_on_stdin_that_is_not_utf8() {
+    let tree = common::Tree::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_drdebits_build"))
+        .current_dir(tree.path())
+        .args(["gate", "--json", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"\xff\xfe").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        stderr.starts_with("gate: stream did not contain valid UTF-8"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn division_by_zero_does_not_reperform() {
     let found = calculations("100 / 0 = 0");
     assert_eq!(found.len(), 1);
