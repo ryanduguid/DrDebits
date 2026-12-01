@@ -2509,7 +2509,7 @@ static LINE_TRIGGER: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// footnote definition. Each can carry, hide or move paragraphs beyond its
 /// own.
 static FROZEN_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?m)^[\s&&[^\n]]|```|~~~|<[A-Za-z/!?]|\$(?:[^0-9]|\z)|\[\^[^\]]*\]:")
+    regex::Regex::new(r"(?m)(?:^[\s&&[^\n]])|```|~~~|<[A-Za-z/!?]|\$(?:[^0-9]|\z)|\[\^[^\]]*\]:")
         .expect("pattern")
 });
 
