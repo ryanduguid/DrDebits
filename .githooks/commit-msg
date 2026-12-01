@@ -1,427 +1,45 @@
 #!/usr/bin/env sh
 # Refuse AI authorship credit before a commit is written.
 #
-# Enable once per clone by copying the hook out of the checked-out tree, from
-# the default branch:
+# The commit-msg hook as a thin wrapper around `release-policy commit-msg`, the
+# Rust port of the check in .githooks/commit-msg. It replaces that hook once a
+# release-policy release that has the command is published; until then
+# .githooks/commit-msg is the hook to install.
+#
+# It needs a release-policy binary on PATH, installed from a release with
+# scripts/install.sh or scripts/install.ps1, which verify its checksum and
+# provenance before installing anything (docs/binary-consumers.md). Without one
+# the commit is refused, as the Python hook refuses a commit without Python.
+#
+# Enable it once per clone by copying it into the hooks directory, from the
+# default branch:
 #
 #     hooks="$(git rev-parse --git-common-dir)/hooks"
-#     mkdir -p "$hooks" && cp .githooks/commit-msg "$hooks/commit-msg" && chmod +x "$hooks/commit-msg"
+#     mkdir -p "$hooks" && cp scripts/commit-msg "$hooks/commit-msg" && chmod +x "$hooks/commit-msg"
 #
-# (--git-common-dir also works in a linked worktree, where .git is a file. Do
-# not use --git-path hooks: it resolves to core.hooksPath when one is set.)
+# Git ignores that copy whilst any core.hooksPath is set, so the check would be
+# silently skipped: either unset core.hooksPath first or copy the hook into the
+# directory it names. The copy runs only when
+# `git config --show-origin --get-all core.hooksPath` prints nothing.
 #
-# or, where the repository already uses pre-commit:
-#
-#     pre-commit install --hook-type commit-msg
-#
-# pre-commit refuses to install while any core.hooksPath is set, including a
-# global one; use the copy above in that case. Use one route, not both:
-# `pre-commit install` moves an existing copy to commit-msg.legacy and still
-# runs it. Recopy the hook after reviewing a change to it on the default branch.
-#
-# Never set core.hooksPath to .githooks. Git would then run every hook name
-# (post-checkout, pre-commit and so on) from whichever branch is checked out,
-# so checking out a contributor's branch would run that branch's code as you.
-# An absolute hooks directory you control outside the clone is fine. Earlier
-# copies of this header said to set it: check with
-# `git config --show-origin --get-all core.hooksPath` and, if it names
-# .githooks, run `git config --unset core.hooksPath` (add --global or
-# --worktree when the origin is that file), then check again before checking
-# out any other branch. pre-commit likewise runs whatever the checked-out
-# branch's .pre-commit-config.yaml names, including tracked scripts such as
-# this file, so review the config and those scripts before committing on a
-# contributor's branch.
-#
-# This is a local copy of the message and identity rules in the shared
-# `No AI attribution` policy (ryanduguid/release-policy, the composite action
-# .github/actions/no-ai-attribution/action.yml). It exists so a commit fails at
-# the keyboard rather than after a push, so the two must agree: the vendor list,
-# the credit patterns, the Unicode folding and the identity rules below are
-# ported from that action rather than re-invented. The action applies the same
-# two extra readings below, so a commit that passes here cannot fail the
-# workflow on a rule this file also carries; the hook is never laxer than the
-# action.
-#
-# The two extra readings, both fail-closed and shared with the action:
-#
-#   * Comment lines are scanned. `git commit -m` and `-F` use `whitespace`
-#     cleanup, which keeps commentary in the stored message, so a credit hidden
-#     behind a comment marker reaches history. This hook peels the markers the
-#     clone has configured; the action, which cannot know them, peels every
-#     marker Git may use. Patterns are anchored, so an editor template
-#     ("# On branch claude/...") still does not match.
-#   * Folded trailer continuations are scanned twice: as the physical line they
-#     are, and again joined onto the trailer they continue. Git lets a trailer
-#     value continue on a whitespace-indented line, so the join is what catches
-#     a credit split across two lines; scanning the physical line as well is
-#     what stops the join from hiding a credit that starts the indented line.
-#
-# Product references stay allowed: "publish the skills as a Claude Code plugin"
-# is a subject line, not a credit. Only credit grammar and vendor identities
-# are refused.
+# Never set core.hooksPath to a directory in the clone: Git would then run
+# hooks from whichever branch is checked out.
 
 set -eu
 
 msg_file=$1
 
-PY=
-for candidate in python3 python; do
-	if command -v "$candidate" >/dev/null 2>&1; then
-		PY=$candidate
-		break
-	fi
-done
-
-if [ -z "${PY:-}" ]; then
-	printf 'commit-msg: no python3 on PATH; cannot check attribution.\n' >&2
-	printf 'Install Python, or skip with --no-verify and expect CI to reject it.\n' >&2
+if ! command -v release-policy >/dev/null 2>&1; then
+	printf 'commit-msg: no release-policy on PATH; cannot check attribution.\n' >&2
+	printf 'Install a release with scripts/install.sh or install.ps1, or skip with\n' >&2
+	printf '%s\n' '--no-verify and expect CI to reject it.' >&2
 	exit 1
 fi
 
-# core.commentString is the modern spelling and core.commentChar the older
-# alias; either may carry the special value `auto`. Both are passed through
-# rather than resolved here, and an unset value stays unset: the scan treats
-# every configured value as a marker instead of picking between them.
-# Python runs isolated (-I) so the checked-out tree cannot shadow a
-# standard-library module such as unicodedata.
-MSG_FILE=$msg_file \
+# The check reads the identities and comment settings from the environment,
+# as the Python check did; an unset setting is passed as empty.
 AUTHOR_IDENT=$(git var GIT_AUTHOR_IDENT) \
 COMMITTER_IDENT=$(git var GIT_COMMITTER_IDENT) \
 COMMENT_STRING=$(git config --get core.commentString 2>/dev/null || true) \
 COMMENT_CHAR=$(git config --get core.commentChar 2>/dev/null || true) \
-	"$PY" -I - <<'PY'
-import os
-import re
-import sys
-import unicodedata
-
-# --- ported verbatim from the shared action -------------------------------
-# The patterns give VENDOR no word boundary, so a later name carries its own.
-# Amp, Droid, Jules, Junie and Kiro are also words or given names: match them
-# only by their domain, address or bot account, never by the bare name.
-VENDOR = (r"(?:claude|anthropic|codex|openai|cursor|hermes|nousresearch|"
-          r"copilot|chatgpt|gemini|devin|codeium|windsurf|antigravity|aider|qodo|openhands|cascade|"
-          r"\bqoder\b|\bopencode\b|\bgrok\b|factory-droid|factory\.ai|ampcode\.com|"
-          r"google-labs-jules|junie@jetbrains\.com|kiro-agent|kiro\.dev)")
-
-DOMAIN = (r"(?:claude\.ai|claude\.com|anthropic\.com|openai\.com|"
-          r"chatgpt\.com|cursor\.com|cursor\.sh|codeium\.com|"
-          r"windsurf\.com|cognition\.ai|devin\.ai|nousresearch\.com|qodo\.ai|openhands\.dev|all-hands\.dev|"
-          r"qoder\.com|qoder\.ai|opencode\.ai|factory\.ai|ampcode\.com|x\.ai|grok\.com|"
-          r"jules\.google(?:\.com)?|junie\.jetbrains\.com|kiro\.dev)")
-
-AI_NAME = re.compile(
-    r"(?:anthropic|codex|openai|cursor|nousresearch|copilot|chatgpt|"
-    r"codeium|windsurf|antigravity|aider|qodo|openhands)|" +
-    VENDOR + r"(?:[-_ ](?:agent|code|bot)(?:\[bot\])?|\[bot\])|"
-    + VENDOR + r"(?:[-_ ][a-z0-9]+)+\[bot\]|"
-    r"claude (?:opus|sonnet|haiku|fable)(?: [0-9.]+)?|"
-    r"hermes review|review (?:bot|agent|fixes)|"
-    r"(?:openai[-_ ]codex|github[-_ ]copilot|qodo[-_ ]code[-_ ]review|gemini[-_ ]code[-_ ]assist)(?:\[bot\])?", re.I)
-
-CREDIT_VERB = (r"(?:generated|addressed|authored|written|created|produced|"
-               r"reviewed|fixed|resolved|implemented|assisted|handled)")
-
-BLOCKED_EMAILS = {"noreply@anthropic.com", "openhands@all-hands.dev", "cascade@windsurf.com"}
-
-PATTERNS = [
-    ("co-author trailer", r"^\s*co-?authored-by:\s*.*" + VENDOR),
-    ("agent by-line trailer", r"^\s*(?:" + CREDIT_VERB + r"|made)[-_ ](?:by|with):\s*.*" + VENDOR),
-    ("session trailer", r"^\s*" + VENDOR + r"[-_ ]?(?:(?:session|thread)[-_ ]id|session|run|thread|trace|id):"),
-    ("robot emoji credit", r"^\s*_?\s*\U0001F916.*" + VENDOR),
-    ("generated-with footer", r"^\s*_?" + CREDIT_VERB + r"\s+(?:with|by)\s+\[?[^\]\n]*" + VENDOR),
-    ("bare vendor url", r"^\s*(?:[\w-]+[-_](?:session|thread)[-_]id:\s*)?[_<(]*https?://(?:[\w.-]+\.)?" + DOMAIN + r"(?![\w-]|\.[\w-])"),
-]
-RX = [(name, re.compile(p, re.I)) for name, p in PATTERNS]
-
-FENCE = re.compile(r"^(?P<indent> {0,3})(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-
-# A trailer key, so an indented line following one can be read as its
-# continuation. The name avoids the suffix "_key" because some repositories
-# scan public files for that suffix followed by an assignment.
-TRAILER_START = re.compile(r"^\s*[A-Za-z][A-Za-z0-9-]*:")
-
-# The characters Git chooses between for `core.commentChar = auto`.
-AUTO_MARKERS = tuple("#;@!$%^&|:")
-
-
-def comparable(text):
-    """Compare visible letters without hidden characters or combining marks."""
-    return "".join(" " if char.isspace() else "-" if unicodedata.category(char) == "Pd" else char
-                   for char in unicodedata.normalize("NFKD", text)
-                   if (char.isprintable() or char.isspace()) and not unicodedata.category(char).startswith("M"))
-
-
-def comment_markers():
-    """Every marker Git might treat as starting a comment line.
-
-    core.commentString and core.commentChar are aliases, so which one is in
-    force depends on the order they were configured in, and Git before 2.45
-    ignores the former outright. Reproducing that would mean guessing at a
-    version and a config order; treating every configured value as a marker
-    does not, and scanning one Git is not using costs nothing while missing
-    the one it is using would let a credit through. `auto` names no single
-    character, so it contributes every character Git may pick. The rule
-    throughout is to scan more lines, never fewer.
-    """
-    markers = []
-    for name in ("COMMENT_STRING", "COMMENT_CHAR"):
-        configured = (os.environ.get(name) or "").strip()
-        if not configured:
-            continue
-        markers.extend(AUTO_MARKERS if configured.casefold() == "auto" else [configured])
-    if not markers:
-        markers.append("#")
-    # A marker is peeled from the line as written, but the line is matched
-    # after comparable() has folded it, so a marker that folds to something
-    # else is kept in both forms. One that folds to nothing is dropped: it
-    # would match at every position and the peeling loop would never finish.
-    for marker in list(markers):
-        folded = comparable(marker).strip()
-        if folded and folded != marker:
-            markers.append(folded)
-    return tuple(dict.fromkeys(markers))
-
-
-MARKERS = comment_markers()
-
-
-def readings(text):
-    """The line as written, then again with each comment marker peeled off.
-
-    Repeated markers are peeled in turn, so "## Co-authored-by: ..." is read
-    down to the bare trailer rather than only to "# Co-authored-by: ...".
-    Explore every matching marker: either a shorter or a longer marker can
-    hide the credit if it is the only one tried. Deduplicating suffixes keeps
-    overlapping paths from repeating work.
-    """
-    found = [text]
-    seen = {text}
-    for reading in found:
-        rest = reading.lstrip()
-        for marker in MARKERS:
-            if rest.startswith(marker):
-                candidate = rest[len(marker):].lstrip()
-                if candidate not in seen:
-                    seen.add(candidate)
-                    found.append(candidate)
-    return found
-
-
-# --- prose credit grammar, ported verbatim from the shared action -------
-# Commit messages are scanned with the same matcher the push audit uses, so
-# a message this hook accepts is not rejected later for prose credit.
-# Titles are plain text. Whole-word names and one separator grammar
-# keep punctuation variants consistent without matching human surnames.
-SEP = r"[^\w;|\n]+"
-TOOL = (r"(?<!\w)(?:" + AI_NAME.pattern + r"|(?:github(?:['\u2019]s)?" + SEP + r")?" + VENDOR +
-        r")(?!\w)(?:" + SEP + r"(?:code|agent|bot|assist|review|codex)(?!\w))*(?:[- ]+[0-9]+(?:\.[0-9]+)*)?(?!\w)")
-DESCRIPTOR = (r"(?:(?:the|ai|assistant|agent|bot|and|by|with|via|using)" + SEP + r")*")
-title_credit = re.compile(
-    r"(?<!\w)" + CREDIT_VERB + SEP + r"(?:by|with|via|using)" + SEP +
-    DESCRIPTOR + TOOL, re.I)
-reverse_credit = re.compile(TOOL + SEP + CREDIT_VERB + r"(?!\w)", re.I)
-coauthors = re.compile(r"\bco[-_ ]?authored" + SEP + r"by" + SEP, re.I)
-credit_relation = re.compile(r"(?<!\w)" + CREDIT_VERB + SEP + r"(?:by|with|via|using)" + SEP, re.I)
-PRODUCT = r"(?:API|SDK|clients?|integrations?|models?|parsers?|prompts?)"
-DATA_NOUN = r"(?:errors?|responses?|requests?|pagination|tokens?|records?|IDs?|JSON|XML|CSV|data)"
-technical = re.compile(
-    r"\bimplemented" + SEP + r"(?:with|via|using)" + SEP + DESCRIPTOR +
-    r"(?:cursor[- ]+(?:based[- ]+)?pagination|cascade[- ]+deletion|" + TOOL + r"(?:['\u2019]s)?(?:\s+|-)" + PRODUCT + r")\b|"
-    r"\b" + DATA_NOUN + SEP + r"generated" + SEP + r"by" + SEP + DESCRIPTOR + TOOL + r"(?:['\u2019]s)?(?:\s+|-)" + PRODUCT + r"\b", re.I)
-handling = re.compile(
-    r"\b(?:add(?:s|ed|ing)?|updat(?:e|es|ed|ing)|fix(?:es|ed|ing)?|handl(?:e|es|ed|ing)|"
-    r"pars(?:e|es|ed|ing)|validat(?:e|es|ed|ing)|reject(?:s|ed|ing)?|block(?:s|ed|ing)?|"
-    r"detect(?:s|ed|ing)?|filter(?:s|ed|ing)?|remov(?:e|es|ed|ing)|ignor(?:e|es|ed|ing)|"
-    r"test(?:s|ed|ing)?|prevent(?:s|ed|ing)?|support(?:s|ed|ing)?|enabl(?:e|es|ed|ing))\b\s*[:\-]?\s*(?:(?!\s+-\s)[^.!?,:;|\n])*$", re.I)
-handling_starts = re.compile(r"(?=(" + handling.pattern + r"))", re.I)
-output_phrase = re.compile(
-    TOOL + r"\s*[-:]\s*" + CREDIT_VERB + r"(?!\w)|" +
-    TOOL + SEP + r"(?:code" + SEP + r")?review" + SEP + r"implemented", re.I)
-name_end = r"(?!(?:['\u2019]s)?(?:\s+|-)(?:" + PRODUCT + r"|pagination|deletion|support)\b)"
-AUTHOR_PREFIX = r"^(?:['\u2019]s)?[\W_]*(?:(?:as|is|was|are|were|who|the|a|an)\s+)*"
-AUTHOR = r"(?:co[- ]?author(?:ed|s)?|author(?:ed|s)?|wrote)"
-author_statement = re.compile(AUTHOR_PREFIX + AUTHOR + r"\b", re.I)
-qualifier = re.compile(AUTHOR_PREFIX + r"(?:" + AUTHOR + r"|assistance|help)\b", re.I)
-product_words = re.compile(r"\b(?:integration|support|pars(?:e|es|ed|ing))\b", re.I)
-byline = re.compile(
-    r"\b(?P<relation>by|with|via|using|and)" + SEP + DESCRIPTOR + TOOL +
-    name_end, re.I)
-
-def prose_credits(text):
-    text = comparable(text or "").replace("_", " ")
-    bad = []
-    # Classify each match in the original text; removing words can join clauses.
-    objects = list(technical.finditer(text))
-    for match in title_credit.finditer(text):
-        if any(obj.start() <= match.start() and match.end() <= obj.end() for obj in objects):
-            continue
-        bad.append("pull request title: authorship credit")
-    for match in [*coauthors.finditer(text), *credit_relation.finditer(text)]:
-        if any(obj.start() <= match.start() and match.end() <= obj.end() for obj in objects):
-            continue
-        # Read names in place so punctuation inside a decoration cannot split one.
-        tail = text[match.end():]
-        for name in re.finditer(TOOL + name_end, tail, re.I):
-            local = re.split(r"\s+-\s+|[;|,\n]|\band\b", tail[:name.start()], flags=re.I)[-1].lstrip()
-            task = handling.match(local)
-            credit_prefix = re.search(r"\b(?:support|assistance|help)\s+from\s*$", local, re.I)
-            if task and not credit_prefix and not qualifier.match(tail[name.end():]):
-                continue
-            bad.append("pull request title: co-author credit")
-    for match in reverse_credit.finditer(text):
-        actions = list(handling_starts.finditer(text[:match.start()]))
-        action = actions[-1][1] if actions else None
-        policy_action = (action and action.casefold().startswith(
-            ("reject", "block", "detect", "filter", "remov", "ignor", "test", "validat", "prevent"))
-            and re.match(SEP + r"(?:commits?|PRs?|pull requests?|credits?|attributions?|authorship|trailers?|identities|contributors?)\b",
-                         text[match.end():], re.I))
-        data_output = (re.search(r"\b(?:generated|created|produced)$", match[0], re.I)
-                       and re.match(SEP + r"(?:API\s+)?" + DATA_NOUN + r"\b",
-                                    text[match.end():], re.I))
-        feature = re.search(r"\breview\s+implemented$", match[0], re.I)
-        if (action and (policy_action or (output_phrase.fullmatch(match[0]) and (data_output or feature)))
-                and not re.match(r"\s+(?:this|the|these|those|it|them|our|my)\b", text[match.end():], re.I)):
-            objects.append(match)
-            continue
-        bad.append("pull request title: authorship credit")
-    for name in re.finditer(TOOL, text, re.I):
-        if any(obj.re is reverse_credit and obj.start() <= name.start() and name.end() <= obj.end() for obj in objects):
-            continue
-        suffix = text[name.end():]
-        product = re.match(r"(?:['\u2019]s)?(?:(?:\s+|-)(?:" + PRODUCT + r"|pagination|deletion)\b)+", suffix, re.I)
-        if product:
-            suffix = suffix[product.end():]
-        if author_statement.match(suffix):
-            bad.append("pull request title: explicit author statement")
-    for match in byline.finditer(text):
-        if any(obj.start() <= match.start() and match.end() <= obj.end() for obj in objects):
-            continue
-        earlier = [obj for obj in objects if obj.end() <= match.start()]
-        start = max((obj.end() for obj in earlier), default=0)
-        prefix = text[start:match.start()]
-        local = re.split(r"\.(?=\s|$)|[,;|\n]", prefix)[-1]
-        # Explicit author wording takes priority over a product task.
-        explicit = (match["relation"].casefold() == "by" or qualifier.match(text[match.end():])
-                    or re.search(r"\b(?:together|alongside)\s*$", local, re.I))
-        same_clause = earlier and not re.search(r"\.(?=\s|$)|[,;|\n]", prefix)
-        context = same_clause or credit_relation.search(local)
-        if match["relation"].casefold() != "and":
-            context = context or earlier or handling.search(local)
-        if explicit or (context and not product_words.search(local)):
-            bad.append("pull request title: trailing authorship credit")
-    # ponytail: explicit credit grammar; ambiguous prose still needs review.
-    # Add a pattern for any attribution wording found to slip past.
-    return bad
-
-
-raw = open(os.environ["MSG_FILE"], encoding="utf-8", errors="replace").read()
-lines = raw.split("\n")
-
-# Fence state is resolved over the physical lines, before any trailer folding,
-# so an indented closing fence still closes its block instead of being folded
-# into the trailer above it. A fence delimiter is itself skipped, as is every
-# line inside an open block.
-skip = [False] * len(lines)
-open_char, open_len = None, 0
-for index, line in enumerate(lines):
-    match = FENCE.match(line)
-    if match and open_char is None and match.group("fence")[0] == "`" and "`" in match.group("info"):
-        # CommonMark: a backtick fence's info string may not contain a backtick,
-        # so this line is ordinary text and opens nothing.
-        match = None
-    if match:
-        char, length = match.group("fence")[0], len(match.group("fence"))
-        if open_char is None:
-            open_char, open_len = char, length
-            skip[index] = True
-            continue
-        if char == open_char and length >= open_len and not match.group("info").strip():
-            open_char, open_len = None, 0
-            skip[index] = True
-            continue
-    skip[index] = open_char is not None
-
-failures = []
-folded, folded_at = None, 0
-for number, line in enumerate(lines, 1):
-    if skip[number - 1]:
-        folded, folded_at = None, 0
-        continue
-
-    # Every physical line is scanned on its own. A continuation is scanned a
-    # second time joined onto its trailer, so folding can only add a detection.
-    candidates = [(line, number)]
-    if folded is not None and line[:1] in (" ", "\t"):
-        folded = folded + " " + line.strip()
-        candidates.append((folded, folded_at))
-    elif TRAILER_START.match(line):
-        folded, folded_at = line, number
-    else:
-        folded, folded_at = None, 0
-
-    for text, at in candidates:
-        hit = None
-        # Markers are peeled from the line as written and again from the
-        # folded line, because either order can be the one that exposes a
-        # credit: folding first can alter a Unicode marker so it no longer
-        # peels, and peeling first can leave a zero-width character that only
-        # folding removes. Reading it both ways can only add a detection.
-        for reading in readings(text) + readings(comparable(text)):
-            reading = comparable(reading)
-            for name, rx in RX:
-                if rx.match(reading):
-                    hit = "line %d: %s (%s)" % (at, text.strip()[:120], name)
-                    break
-            if not hit and prose_credits(reading):
-                hit = "line %d: %s (authorship credit)" % (at, text.strip()[:120])
-            if hit:
-                break
-        if hit:
-            failures.append(hit)
-            break
-
-
-def check_identity(role, ident):
-    # The field shapes and the raw-character check below match the shared
-    # action, which refuses a non-printable identity BEFORE normalising it.
-    # Normalising first would drop the offending character and accept locally
-    # what the push audit then rejects.
-    identity = re.fullmatch(r"([^<>\n]*) <([^<>\n]*)> -?[0-9]+ [+-][0-9]{4}", ident)
-    if identity is None:
-        failures.append("%s identity is malformed: %s" % (role, ident))
-        return
-    name, email = identity.groups()
-    if any(not char.isprintable() or char == "�" for char in name + email):
-        failures.append("%s identity carries a non-printable character" % role)
-        return
-    name, email = comparable(name).strip(), comparable(email).strip()
-    account = re.fullmatch(r"(?:[0-9]+\+)?([^@]+)@users\.noreply\.github\.com", email, re.I)
-    if (AI_NAME.fullmatch(name)
-            or email.casefold() in BLOCKED_EMAILS
-            or (account and AI_NAME.fullmatch(account[1]))):
-        failures.append("AI %s identity: %s <%s>" % (role, name, email))
-
-
-check_identity("author", os.environ["AUTHOR_IDENT"])
-check_identity("committer", os.environ["COMMITTER_IDENT"])
-
-if failures:
-    print("commit-msg: AI attribution found:\n", file=sys.stderr)
-    for failure in failures:
-        print("  " + failure, file=sys.stderr)
-    print("""
-Commit refused: this repository does not carry AI authorship credit.
-
-Remove the reported trailer or footer from the message. If the report names an
-author or committer identity, set a human identity for this repository:
-
-    git config user.name  "Your Name"
-    git config user.email "you@example.com"
-
-For a commit that already exists, retry with:
-
-    git commit --amend --reset-author
-""", file=sys.stderr)
-    sys.exit(1)
-PY
+	release-policy commit-msg "$msg_file"
