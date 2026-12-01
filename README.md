@@ -180,7 +180,7 @@ other renderers (pandoc's attributes, YAML blocks and fenced divs amongst them)
 are outside it. It does not read markup: instead of a denylist, it uses an
 allowlist. A text that holds a line opening with whitespace (including a blank
 separator line of spaces or tabs), an ordered-list marker (`1.` or `1)` of 1 to
-9 digits before a space or line break), a code fence (```` ``` ```` or `~~~`),
+9 digits before a space, tab or line break), a code fence (```` ``` ```` or `~~~`),
 an HTML tag, comment or autolink (`<` followed by an ASCII letter, `/`, `!` or
 `?`), a `$` not followed at once by an ASCII digit (GitHub ends `$` maths only
 at a `$` that no ASCII letter or digit follows, so every maths span and block

@@ -2127,8 +2127,12 @@ static AUTHORITY_ANCHORED: LazyLock<regex::Regex> = LazyLock::new(|| {
 static AUTHORITY_ANCHORED_BARE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(&format!(r"\A(?:{})", authority_pattern(false))).expect("pattern")
 });
-static ACT_TAIL: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"\s+Act\s+\d{4}\b").expect("pattern"));
+static ACT_TAIL: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(
+        r"\s+Act\s+\d{{4}}\b(?:\s*{SEPARATOR}(?:{PART})+)*"
+    ))
+    .expect("pattern")
+});
 /// The opening of a composite citation: parts named without their section,
 /// each `of` the next, as in `paragraph (a) of ` before `subsection 9-5(1)`.
 static COMPOSITE_OPENING: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -2451,10 +2455,7 @@ fn cited(response: &str, keep_openings: bool) -> Vec<String> {
         } else {
             &*AUTHORITY_TEXT_BARE
         };
-        let Some(c) = scanner
-            .captures_at(&text, pos)
-            .filter(|c| c.get(0).is_some_and(|m| m.start() < limit))
-        else {
+        let Some(c) = scanner.captures_at(&text[..limit], pos) else {
             pos = limit;
             continue;
         };
@@ -2693,7 +2694,7 @@ static LINE_TRIGGER: LazyLock<regex::Regex> =
 /// own.
 static FROZEN_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?m)(?:^(?:[\s&&[^\n]]|[0-9]{1,9}[.)](?: |$)))|```|~~~|<[A-Za-z/!?]|\$(?:[^0-9]|\z)|\[\^[^\]]*\]:",
+        r"(?m)(?:^(?:[\s&&[^\n]]|[0-9]{1,9}[.)](?:[ \t]|$)))|```|~~~|<[A-Za-z/!?]|\$(?:[^0-9]|\z)|\[\^[^\]]*\]:",
     )
     .expect("pattern")
 });

@@ -4417,6 +4417,22 @@ fn the_allowlist_blocks_whole_text_triggers_and_markdown_line_markers() {
             "1) Pay $5.\n\n500) Pay $6.",
         ),
         ("1.\n\n500.", "1.\n\nReview.\n\n500."),
+        (
+            "1.\tPay $5.\n\n500.\tPay $6.",
+            "1.\tPay $5.\n\nReview the payment.\n\n500.\tPay $6.",
+        ),
+        (
+            "1.\tPay $5.\n\nReview the payment.\n\n500.\tPay $6.",
+            "1.\tPay $5.\n\n500.\tPay $6.",
+        ),
+        (
+            "1)\tPay $5.\n\n500)\tPay $6.",
+            "1)\tPay $5.\n\nReview the payment.\n\n500)\tPay $6.",
+        ),
+        (
+            "1)\tPay $5.\n\nReview the payment.\n\n500)\tPay $6.",
+            "1)\tPay $5.\n\n500)\tPay $6.",
+        ),
         ("Net is 5 - 6.", "Net is 5\n-\n6."),
     ] {
         assert_eq!(
@@ -5245,10 +5261,59 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
         ),
         ("bare composite", "", "paragraph (a) of ", "", 1),
         (
+            "standalone composite semicolon",
+            "",
+            "paragraph (a); ",
+            "",
+            1,
+        ),
+        (
             "composite before Act",
             "",
             "paragraph (a) of ",
             "s 8-1 of the Income Tax Assessment Act 1997",
+            1,
+        ),
+        (
+            "disjoint Act windows",
+            "",
+            "this refers to Act 1997; ",
+            "",
+            0,
+        ),
+        (
+            "disjoint Act windows before citation",
+            "",
+            "this refers to Act 1997; ",
+            "s 8-1 of the Tax Act 1997",
+            0,
+        ),
+        (
+            "disjoint Act windows before unread",
+            "",
+            "this refers to Act 1997; ",
+            "s 8-1 Tax Act 1997",
+            1,
+        ),
+        (
+            "disjoint named Act windows",
+            "",
+            "this refers to the Tax Act 1997; ",
+            "",
+            0,
+        ),
+        (
+            "disjoint named Act windows before citation",
+            "",
+            "this refers to the Tax Act 1997; ",
+            "s 8-1 of the Tax Act 1997",
+            0,
+        ),
+        (
+            "disjoint named Act windows before unread",
+            "",
+            "this refers to the Tax Act 1997; ",
+            "s 8-1 Tax Act 1997",
             1,
         ),
     ];
@@ -5381,6 +5446,31 @@ fn citation_window_and_composite_cache_edge_cases() {
         (
             "See s 8-1 of the See (Foo Act 2000) Bar Act 2001 and s 8-1 of the Baz Act 2002.",
             "See section 8-1 of the See (Foo Act 2000) Bar Act 2001 and section 8-1 of the Baz Act 2002.",
+            EXIT_PASS,
+        ),
+        (
+            "See s 8-1 of the Foo (Bar) (Baz) Act 2001.",
+            "See section 8-1 of the Foo (Bar) (Baz) Act 2001.",
+            EXIT_PASS,
+        ),
+        (
+            "See s 8-1 of the Foo (Bar (x)) Act 2001.",
+            "See s 8-1 of the Foo (Bar (x)) Act 2001.",
+            EXIT_REVIEW,
+        ),
+        (
+            "See Foo (Bar (x)) Act 2001 and s 8-1 of the Baz Act 2002.",
+            "See Foo (Bar (x)) Act 2001 and section 8-1 of the Baz Act 2002.",
+            EXIT_PASS,
+        ),
+        (
+            "See s 8-1 of the Foo (Bar (x)) Act 2001.",
+            "See s 8-2 of the Foo (Bar (x)) Act 2001.",
+            EXIT_BLOCK,
+        ),
+        (
+            "See the Café Act 2001, naïve prose, and s 8-1 of the Baz Act 2002.",
+            "See the Café Act 2001, naïve prose, and section 8-1 of the Baz Act 2002.",
             EXIT_PASS,
         ),
         ("The fee is ((($5))).", "The fee is ((($5))).", EXIT_PASS),
@@ -9232,6 +9322,16 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "@@\n1) Pay $5.\n\nReview the payment.\n\n500) Pay $6.",
         1,
     ), // inserting plain prose between `)`-delimited ordered items alters rendered numbers
+    (
+        "@@\n1.\tPay $5.\n\n500.\tPay $6.",
+        "@@\n1.\tPay $5.\n\nReview the payment.\n\n500.\tPay $6.",
+        1,
+    ), // inserting plain prose between tab-delimited ordered items alters rendered numbers
+    (
+        "@@\n1)\tPay $5.\n\nReview the payment.\n\n500)\tPay $6.",
+        "@@\n1)\tPay $5.\n\n500)\tPay $6.",
+        1,
+    ), // removing plain prose between tab-delimited `)` ordered items alters rendered numbers
     ("See Part iv of the Act.", "See Part ix of the Act.", 1),
     ("See Part iv of the Act.", "See Part IV of the Act.", 0),
     ("See tr 2021/1.", "See td 2021/1.", 1),

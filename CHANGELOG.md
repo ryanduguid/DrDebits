@@ -16,7 +16,7 @@ release.
   rule (its run of ASCII letters past any leading marks, whatever follows) once
   soft breaks are removed. It does not read markup: instead of a denylist, it
   uses an allowlist. A text that holds a line opening with whitespace, an
-  ordered-list marker (`1.` or `1)` of 1 to 9 digits before a space or line
+  ordered-list marker (`1.` or `1)` of 1 to 9 digits before a space, tab or line
   break), a code fence, an HTML tag, comment or autolink, `$` maths or a
   footnote definition may not change at all; otherwise, only plain-prose
   paragraphs without character references, underlines or delimiter rows may
