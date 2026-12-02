@@ -66,6 +66,10 @@ struct Run {
 
 fn run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     let mut command = fixture_command(dir, env!("CARGO_BIN_EXE_drdebits_build"));
+    // cargo-llvm-cov collects counters from the instrumented CLI as well as this test.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     command
         .arg("docs-only")
         .args(args)
