@@ -120,18 +120,6 @@ jobs:
           cargo deny --locked --config "$GITHUB_WORKSPACE/deny.toml" check licenses sources
           cargo deny --locked --manifest-path fuzz/Cargo.toml --config "$GITHUB_WORKSPACE/deny.toml" check licenses sources
 
-      # test_ci_gates.py covers .github/ci/check_gates.py, which the
-      # verify-gates job runs on every pull request. Linux runs the CR/LF
-      # file name cases Windows skips.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.os == 'ubuntu-latest'
-        with:
-          python-version: "3.15"
-
-      - name: Test the CI gate scripts
-        if: matrix.os == 'ubuntu-latest'
-        run: python3 -m unittest discover --start-directory tests --pattern 'test_*.py' --verbose
-
       - name: Install the pinned cargo-llvm-cov
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
@@ -343,10 +331,6 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-          allow-prereleases: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -367,4 +351,6 @@ jobs:
       - name: Require every job to be listed and kept
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: python3 .github/ci/check_gates.py .github/workflows/verify.yml verify-gates --no-results --exempt codecov --exempt fuzzing
+        run: |
+          policy=$(bash .github/ci/release-policy.sh)
+          "$policy" check-gates .github/workflows/verify.yml verify-gates --no-results --exempt codecov --exempt fuzzing

@@ -33,7 +33,6 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo llvm-cov --locked --fail-under-lines 92
 cargo run --locked --release -- verify --root ../..
-python3 -m unittest discover --start-directory tests --pattern 'test_*.py'
 ```
 
 `cargo llvm-cov` runs the tests with line coverage, as both jobs do; `cargo
@@ -48,6 +47,8 @@ in its own pull request, before the change that needs it.
 and `verify` before each commit, through the same pinned toolchain, and
 betterleaks through its own pre-commit hook at the version
 `.pre-commit-config.yaml` pins.
+
+The Verify and CodeQL gates use the `check-gates` command from release-policy 0.7.0. The Rust regression runs it against both workflows. Bash, Git and curl are required. The first run downloads the checksum-verified release. Later runs use the verified cache.
 
 ## Tests for the build tooling
 
