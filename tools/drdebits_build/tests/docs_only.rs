@@ -4,9 +4,9 @@
 //! The docs-only CI selector and gate (ported from .github/ci/docs_only.py;
 //! each expected line is what the Python script printed for the same tree).
 
-mod common;
+mod git_fixture;
 
-use common::fixture_command;
+use git_fixture::fixture_command;
 use std::path::Path;
 
 use drdebits::docs_only::check_results;

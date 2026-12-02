@@ -1,9 +1,9 @@
 // Copyright 2026 Ryan Duguid
 // SPDX-License-Identifier: Apache-2.0
 
-mod common;
+mod git_fixture;
 
-use common::fixture_command;
+use git_fixture::fixture_command;
 use std::fs;
 use std::path::Path;
 use std::process::Output;
