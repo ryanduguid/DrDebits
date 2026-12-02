@@ -4,10 +4,30 @@
 //! Helpers shared by the integration tests.
 #![allow(dead_code)]
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use drdebits::py::{Date, PyPath};
+
+/// A child of a synthetic repository must not inherit the committing worktree's Git environment.
+pub fn fixture_command(dir: &Path, program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(dir).env_clear();
+    for key in ["PATH", "SYSTEMROOT", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.env("HOME", dir)
+        .env("USERPROFILE", dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    cmd
+}
 
 /// The repository this crate builds: two levels above the crate.
 pub fn repo_root() -> PathBuf {

@@ -4,18 +4,19 @@
 //! The docs-only CI selector and gate (ported from .github/ci/docs_only.py;
 //! each expected line is what the Python script printed for the same tree).
 
+mod common;
+
+use common::fixture_command;
 use std::path::Path;
-use std::process::Command;
 
 use drdebits::docs_only::check_results;
 use drdebits::pyjson::loads;
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = fixture_command(dir, "git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
         .args(args)
-        .current_dir(dir)
         .output()
         .expect("run git")
         .status;
@@ -64,14 +65,11 @@ struct Run {
 }
 
 fn run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_drdebits_build"));
+    let mut command = fixture_command(dir, env!("CARGO_BIN_EXE_drdebits_build"));
     command
         .arg("docs-only")
         .args(args)
-        .current_dir(dir)
-        .env_remove("GITHUB_EVENT_NAME")
-        .env_remove("RESULTS");
-    command.envs(env.iter().copied());
+        .envs(env.iter().copied());
     let out = command.output().expect("run drdebits_build");
     let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
     Run {
@@ -99,6 +97,29 @@ fn assert_select(dir: &Path, env: &[(&str, &str)], selected: bool, reason: &str)
             format!("Documentation-only: {word} ({reason})\n")
         )
     );
+}
+
+#[test]
+fn a_commit_hooks_git_environment_cannot_redirect_the_fixture() {
+    let outer = tempfile::tempdir().unwrap();
+    git(outer.path(), &["init", "-q", "-b", "main"]);
+    let git_dir = outer.path().join(".git");
+    let index = git_dir.join("index");
+    let result = fixture_command(outer.path(), std::env::current_exe().unwrap())
+        .args(["--exact", "unreferenced_documentation_skips"])
+        .env("GIT_DIR", &git_dir)
+        .env("GIT_INDEX_FILE", &index)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && log.contains("1 passed"), "{log}");
+    assert!(!index.exists());
+    let inside = fixture_command(outer.path(), "git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .unwrap();
+    assert!(inside.status.success());
+    assert_eq!(String::from_utf8_lossy(&inside.stdout).trim(), "true");
 }
 
 #[test]
