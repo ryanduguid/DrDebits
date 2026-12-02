@@ -10,6 +10,28 @@ release.
 
 ### Added
 
+- `gate --preserve-from ORIGINAL` blocks a rewrite that drops, changes or adds
+  a figure, counting repeats: a word holding a digit, compared as written with
+  only its edges trimmed and with any listed unit word after it, read by one
+  rule (its run of ASCII letters past any leading marks, whatever follows) once
+  soft breaks are removed. It does not read markup: instead of a denylist, it
+  uses an allowlist. A text that holds a line opening with whitespace, an
+  ordered-list marker (`1.` or `1)` of 1 to 9 digits before a space, tab or line
+  break), a code fence, an HTML tag, comment or autolink, `$` maths or a
+  footnote definition may not change at all; otherwise, only plain-prose
+  paragraphs without character references, underlines or delimiter rows may
+  change, every other paragraph must stay byte for byte in place, and figures
+  are compared in the stretches between them, each read with the frozen
+  paragraphs on both sides. Within its lexical allowlist, the check aims to
+  protect how GitHub renders GitHub-flavoured Markdown rather than running a
+  Markdown parser. So `"$5" million`, `$5
+  thou-` then `sand` on the next line and `$5 million/indexed` keep the unit,
+  and `($1.5 million)` keeps its brackets. It also blocks a rewrite that drops
+  or changes an Act section, ruling id, Division, Part or Schedule the original
+  names, including lower- and mixed-case Roman numerals (`Part iv`) and ruling
+  series (`tr 2021/1`, asked for review when unchanged and blocked when
+  altered). It asks for review of each citation the rewrite adds, each one it
+  cannot read whole and each figure with a character it does not know.
 - A behaviour case may give a frozen conversation in `turns` instead of a
   `prompt`: at least 3 turns, each exactly a `role` and a non-blank `content`,
   alternating from `user` to `assistant` and ending with the `user` turn the
@@ -61,6 +83,9 @@ release.
   as `꞊` or `═`, as in `2 + 3 ꞊ 6`; and an apostrophe that groups digits, as
   in `1'000 + 1 = 1'002`. Correct lines written these ways block too, such as
   `5 times 3 = 15`.
+- `gate --facts` asks for review of `$1.5b`, `$5tn` and `$1.2 trillion` as amounts
+  it cannot read, where it read `$1.5`, `$5` and `$1.2`; `--client-context` skips
+  them, where it compared `$1.5` with the other client's amounts.
 
 ## [v0.8.0] - 2026-11-24
 

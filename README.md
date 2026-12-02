@@ -173,6 +173,148 @@ missing, if `recorded_share` differs from `prior_share` without `evidence`, or
 if a parsed calculation multiplies the joint amount by another percentage. Like
 `--facts`, this check only asks for review, never blocks.
 
+`--preserve-from original.md` checks a rewrite of a draft against the draft it
+rewrites, failing closed. Within its lexical allowlist, it aims to protect how
+GitHub renders GitHub-flavoured Markdown rather than running a Markdown parser;
+other renderers (pandoc's attributes, YAML blocks and fenced divs amongst them)
+are outside it. It does not read markup: instead of a denylist, it uses an
+allowlist. A text that holds a line opening with whitespace (including a blank
+separator line of spaces or tabs), an ordered-list marker (`1.` or `1)` of 1 to
+9 digits before a space, tab or line break), a code fence (```` ``` ```` or `~~~`),
+an HTML tag, comment or autolink (`<` followed by an ASCII letter, `/`, `!` or
+`?`), a `$` not followed at once by an ASCII digit (GitHub ends `$` maths only
+at a `$` that no ASCII letter or digit follows, so every maths span and block
+holds one) or a footnote definition (`[^...]:`), in either text, may not change
+at all: any difference between the 2 texts blocks (exit 1), as such a construct
+can carry, hide, renumber or move other blocks (for example, a 1-to-3-space
+separator line ends a footnote on GitHub, inserting plain prose between
+ordered-list items alters rendered numbers, and `<details>` or an unclosed tag
+can swallow following paragraphs). Otherwise, only plain-prose paragraphs may
+change: a paragraph (a run of lines between empty lines) that opens with a
+letter, an ASCII digit, `(` or a `$` followed at once by an ASCII digit, holds
+only letters, ASCII digits, ASCII spaces, line breaks, `.`, `,`, `;`, `:`, `'`,
+`"`, `(`, `)`, `-`, `/`, `%`, `&` and a `$` followed at once by an ASCII digit,
+holds no character reference (`&nbsp;`, `&#160;` or `&copy` and the other names
+a browser reads with no `;`), and holds no structural line trigger (a line of
+only `-`, `:` and spaces with at least one `-`, such as a setext heading
+underline `---`, a thematic break or a colon table delimiter row `:-`). Every
+other paragraph must stay byte-for-byte identical and in place amongst the
+others: changing, adding, removing, splitting, joining or moving one blocks
+(exit 1) with one message. A plain dollar amount (`$5 million`, `$5-$6`) stays
+editable, as do `R&D`, `P&L`, `M&A` and `AT&T`, and a line-2 bullet after a plain
+heading (`Ethical and regulatory flags` then `- None identified.`). An honest
+edit to any frozen paragraph or text blocks, for example rewording a quoted
+paragraph (`> The cap is $5 million.`), a paragraph with Markdown emphasis
+(`**$5**`), a bullet list (`- The cap...`), an em or en dash (`—`, `–`), a
+curly quotation mark, a non-breaking space, `income < $18,200`, a link, a
+footnote, a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
+million.`), one with a `$` before a space, letter or bracket or at a line's end
+(`$ 5`, `$x`, `$(1.5 million)`), or a text with indented lines, ordered-list
+markers (`1. Step...`), code fences or footnotes. Edit those paragraphs by hand;
+the check reads the rest. The plain paragraphs are compared
+stretch by stretch between the frozen paragraphs, so a figure may not move past
+one. Each stretch is read together with the frozen paragraphs before and after
+it, so a figure that ends a paragraph keeps the unit word that opens the next,
+frozen or not, and what follows applies to the frozen paragraphs' own figures
+too. The check reads each dash and minus sign (`–`, `—`, `−` and Unicode's
+other dashes) as `-` and removes a break after an ASCII letter (a soft hyphen,
+a zero-width non-joiner and the line break after a hyphen that ends a line
+before a letter, so `thou-` then `sand` on the next line is `thou-sand`). It
+then splits each text at whitespace, every Unicode space and no-break space
+included. A word that holds a digit or other number character of any script is
+a figure, compared exactly as written: nothing else inside it is removed,
+joined or read another way. Only its edges are trimmed, from one list: sentence
+punctuation at the end (`.`, `,`, `;`, `:`, `!`, `?`), quotation marks and the
+Markdown marks `*`, `_` and `` ` `` at either edge, and a bracket at either edge
+with no partner in the word, so `(1,200)` keeps both brackets and `($20,000`
+loses its `(`. A unit word after a figure is part of it, by one rule. The check
+takes the next word after the figure and skips, at its start, any quotation,
+emphasis or code mark, bracket, `~`, `|` and other ASCII punctuation but `%`; it
+then takes the word's run of ASCII letters, or one `%`, and ignores whatever
+follows the run (a dash, slash, bracket, pipe or possessive). A hyphen inside
+the run joins its letters when they then make a listed word and the 2 parts are
+no 2-word unit, so `thou-sand` and `mi-llion` read as `thousand` and `million`,
+whilst `per-cent` stays 2 words. If the run, in any case, is on the closed
+lists below, it joins the figure written as that run alone, so `"$5" million`,
+`$5 million/indexed` and `$5` with `million` on the next line are each `$5
+million` (and where a frozen paragraph holds `**$5**`, a plain unit word on the
+other side still joins it). A 2-word unit's second word is read the same way,
+after a hyphen in the first (`per-cent`) or, when only marks follow the first
+word's letters, from the next word (`5 "per cent"`). Marks trimmed from the
+figure's end, and marks after a unit's letters, never part the words; sentence
+punctuation (`$5, million`), or anything else after a unit's letters, ends the
+figure. Brackets follow one rule: a bracket at an edge is kept only when its
+partner is on the other side, counted over the figure's word and, for `(` and
+`)`, over the figure with its unit words, so `($1.5 million)`, `(($1.5
+million))` and `$1.5 million` differ. A unit word with a digit after its
+letters (`years/60`) ends the figure and is also read as a word of its own.
+The lists are scale (`hundred(s)`, `thousand(s)`, `k`, `million(s)`, `m`, `mm`,
+`mn`, `mil`, `mill`, `mln`, `billion(s)`, `b`, `bn`, `bil`, `bill`, `bln`,
+`trillion(s)`, `tn`, `trn`), per cent and points (`%`, `per cent`, `percent`,
+`pct`, `percentage point(s)`, `pp`, `ppt(s)`, `basis point(s)`, `bp`, `bps`,
+`point(s)`), currency (`dollar(s)`, `cent(s)`), debit and credit (`CR`, `DR`),
+period (`hour(s)`, `day(s)`, `week(s)`, `fortnight(s)`, `month(s)`,
+`quarter(s)`, `year(s)`), a period after `per` (`per hour` to `per year`, `per
+annum`) or `a` (`an hour`, `a day` to `a year`), and month (`January` to
+`December`, `Jan` to `Dec`, `Sept`). Joined to the figure by a hyphen
+(`$5-million`), a unit is in the figure's word already. Where a unit word's
+letters start or end, a character other than printable ASCII, `€`, `£`, `¥`,
+`§` and curly quotation marks, such as a zero-width space or joiner, a combining
+mark or a letter of another script (a Cyrillic `і` in `million`), keeps that
+word as written in the figure, so it asks for review (exit 3) and blocks when
+changed; a LaTeX command or an `&` and a letter there (`\text{million}`)
+also keeps the word as written, so that word blocks when changed. So `50 cents` and `50 dollars`, `31
+October` and `31 March`, `$300 per week` and `$300 per month`, `$500 CR` and
+`$500 DR`, `$5-million` and `$5-billion`, `.5%` and `5%`, `12A` and `12C`, and
+`10~15%` and `1015%` are different figures. Each figure in the original must
+appear in the rewrite as often, and the rewrite may add none: one dropped,
+changed or added blocks (exit 1) and is named as written. A figure holding a
+character other than printable ASCII, `€`, `£`, `¥`, `§` and curly quotation
+marks, such as a digit of another script, a zero-width space or `²`, asks for
+review (exit 3) even when unchanged. An unreadable original stops the gate with
+exit 2. Act sections, ruling ids and the part that opens a composite citation
+(`paragraph (a) of subsection 9-5(1)`) also compare by the form the authorities
+check reads, so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s
+8-1` of that Act but `s 8-1(1)` does not; one the rewrite drops or changes
+blocks, and one it adds asks for review (exit 3), and blocks too when it adds a
+figure (`TR 2021/1` adds `2021/1`). A citation the gate cannot read whole, such
+as `s 8-1 ITAA 1997`, `ss 8(3) and 8(4)` or a lower-case ruling series such as
+`tr 2021/1`, asks for review even when unchanged; it compares as written but
+for the case of the letters that open it, so `Section 8-1` at a sentence's
+start keeps `section 8-1`. A Division, Subdivision, Part or Schedule,
+abbreviated, plural or in lower case (`Div 7A`, `divisions 40 and 43`, `Pt IVA`,
+`Part iv`), compares by its word and id, so `Div 7A` keeps `Division 7A` and
+`Part iv` keeps `Part IV`, but `Part IVB` does not keep `Part IVA`. The check
+does not read figures in words (`fifteen per cent`); a word or sign before a
+figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`),
+currency codes (`AUD 1,000` to `USD 1,000`), a month before the day (`October
+31`) or a ruling series or court the authorities check does not read (`SMSFR
+2008/1` to `SMSFD 2008/1`, `(2019) 266 CLR 1` to `(2019) 266 FCR 1`); a unit
+that is not the very next word, as after another word (`90 business days`, `$5
+full percentage points`) or after sentence punctuation (`$5, million`); a word
+after a figure or unit outside the lists (`$300 per person`, `$5
+million-dollar` to `million-euro`, `4.5% p.a.` to `4.5% p.m.`, `(1,200 AUD)` to
+`1,200 AUD`, as the brackets pair over listed units only); a unit word split by
+an apostrophe, which is read up to it (`$5 mi'llion` to `$5 bi'llion`); a
+bracket set apart by a space (`( 500 )` to `500`); a mark at a figure's edge
+that means something (`5'` to `5"`); numerals written as CJK characters (`五%`
+to `六%`); a Roman numeral outside a Division, Part or Schedule (`Chapter
+III`); or which figure belongs to which noun, so 2 swapped amounts pass.
+Failing closed has a cost: the same value written another way blocks (`$1000`
+or `$1,000.00` for `$1,000`, `10 per cent` for `10%`, `$1.5 million` for
+`$1.5m`, `-$250` for `($250)`, `31 Oct` for `31 October`, `COVID 19` for
+`COVID-19`, and `$20 000` with any space, which is 2 figures), as do a figure
+and unit put into brackets (`The cap ($5 million) applies.` for `The cap is $5
+million.`), an added footnote mark (`$5 million.[^1]`), any edit to a frozen
+paragraph or text, as above, a figure moved past a frozen paragraph, a figure
+broken after a hyphen at a line's end before a digit (`NAT-` then `1234` for
+`NAT-1234`), a numbered list reordered or turned into prose and a renumbered
+heading; `part I` or `part iv` in ordinary prose reads as `Part I` or `Part IV`,
+and a listed word that is no unit joins its figure (`2026 Dr Smith`, `2026 may`). A character the check
+does not know at the start of the word after a figure, or right after that
+word's letters, asks for review when unchanged (`5 →`, `5 people…`), and a
+rewrite that adds one or changes a paragraph to hold one blocks.
+
 ## Ethical routing and boundary architecture
 
 ```mermaid
