@@ -5316,6 +5316,20 @@ fn the_preserve_check_reads_a_megabyte_in_linear_time() {
             "s 8-1 Tax Act 1997",
             1,
         ),
+        (
+            "ruling citation before and-joined Act",
+            "",
+            "See TR 2021/1 and the Tax Act 1997; ",
+            "",
+            0,
+        ),
+        (
+            "incomplete ruling series before and-joined Act",
+            "",
+            "See TR 2021 and the Tax Act 1997; ",
+            "",
+            1,
+        ),
     ];
     for (name, start, part, end, reviews) in texts {
         let text = |bytes: usize| format!("{start}{}{end}", part.repeat(bytes / part.len() + 1));
@@ -9426,5 +9440,79 @@ fn the_preserve_option_blocks_through_the_command_and_stops_on_a_bad_file() {
         missing.stderr.starts_with("gate: preserve-from file:"),
         "{}",
         missing.stderr
+    );
+}
+
+#[test]
+fn act_window_boundaries_preserve_intersecting_ruling_citations() {
+    let listed = r#"{"authorities": ["TR 2021/1"]}"#;
+    let draft = DRAFT.replace("- GST Act s 9-70.", "- See TR 2021/1 and the Tax Act 1997.");
+    let report = with_authorities(&draft, listed);
+    assert_eq!(
+        report.verdict(),
+        ("PASS", EXIT_PASS),
+        "{:?} / {:?}",
+        report.blocks,
+        report.reviews
+    );
+    assert_eq!(
+        preserved(
+            "See TR 2021/1 and the Tax Act 1997.",
+            "See TR 2021/1 and the Tax Act 1997."
+        )
+        .verdict(),
+        ("PASS", EXIT_PASS)
+    );
+    for (original, rewrite) in [
+        (
+            "See TR 2021/1 and the Tax Act 1997.",
+            "See TR 2021/2 and the Tax Act 1997.",
+        ),
+        (
+            "See TR 2021/1 and the Tax Act 1997.",
+            "See TD 2021/1 and the Tax Act 1997.",
+        ),
+        (
+            "See PS LA 2005/2 and the Tax Act 1997.",
+            "See PS LA 2005/3 and the Tax Act 1997.",
+        ),
+        (
+            "See TR 2021 and the Tax Act 1997.",
+            "See TD 2021 and the Tax Act 1997.",
+        ),
+        (
+            "Tax Act 1997, (a)TR 2021/1 and the Tax Act 1997.",
+            "Tax Act 1997, (a)TR 2021/2 and the Tax Act 1997.",
+        ),
+        (
+            "See TR 2020/1; then s 8-1 of the Tax Act 1997.",
+            "See TR 2020/2; then s 8-1 of the Tax Act 1997.",
+        ),
+    ] {
+        assert_eq!(
+            preserved(original, rewrite).verdict(),
+            ("BLOCK", EXIT_BLOCK),
+            "{original} -> {rewrite}"
+        );
+    }
+    assert_eq!(
+        preserved(
+            "See TR 2021 and the Tax Act 1997.",
+            "See TR 2021 and the Tax Act 1997."
+        )
+        .verdict(),
+        ("REVIEW", EXIT_REVIEW)
+    );
+    let merged_draft = DRAFT.replace(
+        "- GST Act s 9-70.",
+        "- Tax Act 1997, (a)TR 2021/1 and the Tax Act 1997.",
+    );
+    let merged_report = with_authorities(&merged_draft, listed);
+    assert_eq!(
+        merged_report.verdict(),
+        ("PASS", EXIT_PASS),
+        "{:?} / {:?}",
+        merged_report.blocks,
+        merged_report.reviews
     );
 }

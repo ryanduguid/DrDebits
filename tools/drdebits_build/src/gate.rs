@@ -2362,16 +2362,37 @@ fn prefix_start(text: &str, chain: usize) -> usize {
     start
 }
 
-/// Sorted, non-overlapping spans of `text` that can hold a named-Act citation.
+/// Sorted, non-overlapping spans of `text` that can hold a named-Act citation,
+/// expanded in one forward sweep to contain any intersecting bare citation so
+/// no window boundary bisects a ruling or bare provision.
 fn act_windows(text: &str) -> Vec<(usize, usize)> {
-    let mut windows: Vec<(usize, usize)> = Vec::new();
+    let mut raw: Vec<(usize, usize)> = Vec::new();
     for m in ACT_TAIL.find_iter(text) {
         let mut start = prefix_start(text, act_chain_start(text, m.start()));
-        while let Some(&prev) = windows.last().filter(|prev| start <= prev.1) {
+        while let Some(&prev) = raw.last().filter(|prev| start <= prev.1) {
             start = start.min(prev.0);
-            windows.pop();
+            raw.pop();
         }
-        windows.push((start, m.end()));
+        raw.push((start, m.end()));
+    }
+    if raw.is_empty() {
+        return raw;
+    }
+    let mut bare = AUTHORITY_TEXT_BARE.find_iter(text).peekable();
+    let mut windows: Vec<(usize, usize)> = Vec::with_capacity(raw.len());
+    for (mut start, mut end) in raw {
+        while bare.peek().is_some_and(|b| b.end() <= start) {
+            bare.next();
+        }
+        while let Some(b) = bare.next_if(|b| b.start() < end) {
+            start = start.min(b.start());
+            end = end.max(b.end());
+        }
+        if let Some(prev) = windows.last_mut().filter(|prev| start <= prev.1) {
+            prev.1 = prev.1.max(end);
+        } else {
+            windows.push((start, end));
+        }
     }
     windows
 }
