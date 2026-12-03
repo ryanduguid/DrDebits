@@ -337,7 +337,7 @@ flowchart TD
     style Stop fill:#000000,stroke:#E5E4E2,stroke-width:3px,color:#E5E4E2
     classDef external fill:#23297A,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
     class Prompt external
-    classDef decision fill:#E7162F,stroke:#E5E4E2,stroke-width:2px,color:#000000
+    classDef decision fill:#000000,stroke:#E7162F,stroke-width:2px,color:#E5E4E2
     class Risk,Status decision
 ```
 
