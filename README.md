@@ -335,7 +335,7 @@ flowchart TD
     style Flow fill:#990024,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
     style Draft fill:#0F4B32,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
     style Stop fill:#000000,stroke:#E5E4E2,stroke-width:3px,color:#E5E4E2
-    classDef external fill:#745EB1,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2,font-size:20px,font-weight:bold
+    classDef external fill:#23297A,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
     class Prompt external
     classDef decision fill:#E7162F,stroke:#E5E4E2,stroke-width:2px,color:#000000
     class Risk,Status decision
