@@ -319,7 +319,7 @@ rewrite that adds one or changes a paragraph to hold one blocks.
 
 ```mermaid
 flowchart TD
-%%{init: {"theme": "base", "look": "classic", "themeVariables": {"background": "#000000", "primaryColor": "#66023C", "primaryTextColor": "#FFFFF0", "primaryBorderColor": "#FFFFF0", "lineColor": "#FFD32A", "textColor": "#FFFFF0", "edgeLabelBackground": "#000000", "clusterBkg": "#000000", "clusterBorder": "#9B7735", "titleColor": "#E5E4E2"}}}%%
+%%{init: {"theme": "base", "look": "classic", "themeVariables": {"background": "#000000", "primaryColor": "#66023C", "primaryTextColor": "#E5E4E2", "primaryBorderColor": "#E5E4E2", "lineColor": "#FFD32A", "textColor": "#E5E4E2", "edgeLabelBackground": "#000000", "clusterBkg": "#000000", "clusterBorder": "#9B7735", "titleColor": "#E5E4E2"}}}%%
     Prompt["Accounting or tax prompt"] --> Gate["Intake gate<br/><i>scope, facts, sources, authority, confidentiality, interests, consequences</i>"]
     Gate --> Risk{"Risk classification"}
 
@@ -331,13 +331,13 @@ flowchart TD
     Status -->|"NEEDS_FACTS"| Facts["Focused questions back to the human"]
     Status -->|"ESCALATE or HARD_STOP"| Stop["No autonomous resolution<br/><i>responsibility stays with the authorised human</i>"]
 
-    style Prop fill:#0F4B32,stroke:#FFFFF0,stroke-width:2px,color:#FFFFF0
-    style Flow fill:#990024,stroke:#FFFFF0,stroke-width:2px,color:#FFFFF0
-    style Draft fill:#0F4B32,stroke:#FFFFF0,stroke-width:2px,color:#FFFFF0
-    style Stop fill:#000000,stroke:#FFFFF0,stroke-width:3px,color:#FFFFF0
-    classDef external fill:#745EB1,stroke:#FFFFF0,stroke-width:2px,color:#FFFFF0
+    style Prop fill:#0F4B32,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
+    style Flow fill:#990024,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
+    style Draft fill:#0F4B32,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
+    style Stop fill:#000000,stroke:#E5E4E2,stroke-width:3px,color:#E5E4E2
+    classDef external fill:#23297A,stroke:#E5E4E2,stroke-width:2px,color:#E5E4E2
     class Prompt external
-    classDef decision fill:#E7162F,stroke:#FFFFF0,stroke-width:2px,color:#FFFFF0
+    classDef decision fill:#000000,stroke:#E7162F,stroke-width:2px,color:#E5E4E2
     class Risk,Status decision
 ```
 
