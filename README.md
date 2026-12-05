@@ -263,7 +263,8 @@ letters start or end, a character other than printable ASCII, `€`, `£`, `¥`,
 mark or a letter of another script (a Cyrillic `і` in `million`), keeps that
 word as written in the figure, so it asks for review (exit 3) and blocks when
 changed; a LaTeX command or an `&` and a letter there (`\text{million}`)
-also keeps the word as written, so that word blocks when changed. So `50 cents` and `50 dollars`, `31
+also keeps the word as written, so that word blocks when changed. So
+`50 cents` and `50 dollars`, `31
 October` and `31 March`, `$300 per week` and `$300 per month`, `$500 CR` and
 `$500 DR`, `$5-million` and `$5-billion`, `.5%` and `5%`, `12A` and `12C`, and
 `10~15%` and `1015%` are different figures. Each figure in the original must
@@ -310,7 +311,8 @@ paragraph or text, as above, a figure moved past a frozen paragraph, a figure
 broken after a hyphen at a line's end before a digit (`NAT-` then `1234` for
 `NAT-1234`), a numbered list reordered or turned into prose and a renumbered
 heading; `part I` or `part iv` in ordinary prose reads as `Part I` or `Part IV`,
-and a listed word that is no unit joins its figure (`2026 Dr Smith`, `2026 may`). A character the check
+and a listed word that is no unit joins its figure (`2026 Dr Smith`,
+`2026 may`). A character the check
 does not know at the start of the word after a figure, or right after that
 word's letters, asks for review when unchanged (`5 →`, `5 people…`), and a
 rewrite that adds one or changes a paragraph to hold one blocks.
