@@ -114,6 +114,10 @@ enum Frame {
     Object(Vec<(String, Json)>, String),
 }
 
+/// Deepest JSON container nesting accepted before parsing fails, keeping drop
+/// recursion well within default thread stack bounds.
+pub const MAX_DEPTH: usize = 490;
+
 /// `json.loads(text, object_pairs_hook=_reject_duplicate_keys)`.
 pub fn loads(text: &str) -> Result<Json, DecodeError> {
     let s: Vec<char> = text.chars().collect();
@@ -165,6 +169,9 @@ pub fn loads(text: &str) -> Result<Json, DecodeError> {
                 Json::Str(string)
             }
             '{' => {
+                if stack.len() >= MAX_DEPTH {
+                    return Err(decode_error("Maximum nesting depth exceeded", &s, idx));
+                }
                 idx = skip(idx + 1);
                 if idx < len && s[idx] == '}' {
                     idx += 1;
@@ -176,6 +183,9 @@ pub fn loads(text: &str) -> Result<Json, DecodeError> {
                 }
             }
             '[' => {
+                if stack.len() >= MAX_DEPTH {
+                    return Err(decode_error("Maximum nesting depth exceeded", &s, idx));
+                }
                 idx = skip(idx + 1);
                 if idx < len && s[idx] == ']' {
                     idx += 1;
@@ -662,6 +672,36 @@ mod tests {
         assert_eq!(
             loads("\"\\ud83d\\ude00\"").unwrap(),
             Json::str_obj("\u{1f600}")
+        );
+    }
+
+    #[test]
+    fn nesting_has_a_limit() {
+        let ok_arr = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        assert!(loads(&ok_arr).is_ok());
+        let deep_arr = format!("{}{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
+        assert!(
+            loads(&deep_arr)
+                .unwrap_err()
+                .0
+                .starts_with("Maximum nesting depth exceeded:")
+        );
+        let ok_obj = format!(
+            "{}{{}}{}",
+            "{\"a\":".repeat(MAX_DEPTH - 1),
+            "}".repeat(MAX_DEPTH - 1)
+        );
+        assert!(loads(&ok_obj).is_ok());
+        let deep_obj = format!(
+            "{}{{}}{}",
+            "{\"a\":".repeat(MAX_DEPTH),
+            "}".repeat(MAX_DEPTH)
+        );
+        assert!(
+            loads(&deep_obj)
+                .unwrap_err()
+                .0
+                .starts_with("Maximum nesting depth exceeded:")
         );
     }
 }

@@ -325,7 +325,7 @@ skips user and assistant draft prose, tool arguments and inputs, `toolUseResult`
 blobs, failed or errored tool calls (`is_error`, `isError`, failed statuses,
 non-null errors and non-zero exit codes) and file-write tools (`Write`, `Edit`,
 `MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file` and
-`ledger_write`), ignores untrusted tool names and never opens paths named
+`ledger_write`), ignores missing, unmatched or untrusted tool names and never opens paths named
 inside the transcript. Amounts are read whole by the same rule as `--facts`, so
 plain numbers, foreign-currency prefixes such as `US$100`, scaled text such as
 `$1.2 million` and rounded or unshown sums are never harvested or treated as
@@ -361,7 +361,9 @@ out of saved drafts. Configure the host's write-time `PreToolUse` hook to run
 }
 ```
 
-In the hook command, canonicalise the target path from `tool_input` (`file_path`
+In the hook command (using `"matcher": "Write|Edit|MultiEdit|NotebookEdit"` for
+Claude Code, or matching the host's patch and file-write tools such as
+`apply_patch` where supported), canonicalise the target path from `tool_input` (`file_path`
 or patch headers) relative to `cwd` before trusting it, restrict gating to
 drafts inside the approved working directory (do not rely on raw paths with
 `..` segments or symlinks outside bounds), assemble the candidate file content
@@ -371,7 +373,8 @@ in memory and pipe it on standard input to `gate`:
 cargo run --manifest-path tools/drdebits_build/Cargo.toml --locked --release -- gate --json --facts-from "$TRANSCRIPT_PATH" -
 ```
 
-Add `--facts`, `--authorities`, `--client-context`, `--source` or
+Add `--root path/to/DrDebits` when invoking outside a DrDebits checkout, plus
+`--facts`, `--authorities`, `--client-context`, `--source` or
 `--preserve-from` (against the existing file on disk when editing) as needed,
 and fail closed (`permissionDecision: "deny"`, naming `blocks`, `reviews` and
 `error_classes`) whenever `gate` exits 1 (contract or arithmetic block), 2

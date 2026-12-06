@@ -1623,7 +1623,17 @@ fn known_amounts(facts: &[Fact], calculations: &[Calculation]) -> Vec<Amount> {
     known
 }
 
-fn for_each_amount(text: &str, skip_prefixed_dollar: bool, mut visit: impl FnMut(&str)) {
+fn amount_key(a: &Amount) -> (BigInt, BigInt, bool) {
+    let (mut x, mut y) = (a.value.n.clone(), a.value.d.clone());
+    while !y.is_zero() {
+        let r = &x % &y;
+        x = y;
+        y = r;
+    }
+    (&a.value.n / &x, &a.value.d / &x, a.percent)
+}
+
+fn for_each_amount(text: &str, from_transcript: bool, mut visit: impl FnMut(&str)) {
     for line in py::splitlines(text).into_iter().map(normalise) {
         let mut at = 0;
         while let Some(m) = DRAFT_AMOUNT.find_at(&line, at) {
@@ -1631,17 +1641,17 @@ fn for_each_amount(text: &str, skip_prefixed_dollar: bool, mut visit: impl FnMut
             // `10%` of a skipped `x1,10%`; a list such as `5%,10%` is read.
             // Look again from the next character, so `ab1 200%` still finds
             // `200%`. When harvesting transcript facts, also skip currency
-            // prefixes such as `US$100` whilst still reading `\n$100`.
+            // prefixes such as `US$100` whilst still reading `\n$100` and
+            // `\n10%`.
             let mut previous = line[..m.start()].chars().rev();
             let before = previous.next();
             let prev2 = previous.next();
             let inside = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
                 || (matches!(before, Some('.' | ',')) && prev2.is_some_and(|c| c.is_ascii_digit()));
-            let escaped_dollar = m.as_str().starts_with('$')
-                && matches!(before, Some('n' | 'r' | 't'))
-                && prev2 == Some('\\');
-            if inside && (!m.as_str().starts_with('$') || (skip_prefixed_dollar && !escaped_dollar))
-            {
+            let escaped_prefix =
+                from_transcript && matches!(before, Some('n' | 'r' | 't')) && prev2 == Some('\\');
+            let draft_dollar = m.as_str().starts_with('$') && !from_transcript;
+            if inside && !escaped_prefix && !draft_dollar {
                 at = m.start() + line[m.start()..].chars().next().map_or(1, char::len_utf8);
                 continue;
             }
@@ -1656,7 +1666,14 @@ fn for_each_draft_amount(response: &str, visit: impl FnMut(&str)) {
 }
 
 fn is_write_tool(name: &str) -> bool {
-    let short = name.rsplit_once("__").map_or(name, |(_, tool)| tool);
+    let short = ["__", ":", "."]
+        .into_iter()
+        .filter_map(|sep| {
+            name.rsplit_once(sep)
+                .map(|(prefix, tool)| (prefix.len() + sep.len(), tool))
+        })
+        .max_by_key(|(pos, _)| *pos)
+        .map_or(name, |(_, tool)| tool);
     matches!(
         short.to_ascii_lowercase().as_str(),
         "write"
@@ -1679,8 +1696,8 @@ fn is_safe_tool_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
-fn tool_allowed(name: Option<&str>) -> bool {
-    name.is_none_or(|n| is_safe_tool_name(n) && !is_write_tool(n))
+fn tool_allowed(name: &str) -> bool {
+    is_safe_tool_name(name) && !is_write_tool(name)
 }
 
 fn record_tool_call(
@@ -1693,34 +1710,47 @@ fn record_tool_call(
     }
 }
 
-fn tool_label(line_no: usize, name: Option<&str>) -> String {
-    match name {
-        Some(name) => format!("transcript line {line_no} ({name})"),
-        None => format!("transcript line {line_no}"),
-    }
+fn tool_label(line_no: usize, name: &str) -> String {
+    format!("transcript line {line_no} ({name})")
 }
 
 fn result_failed(obj: &Json, require_completed: bool) -> bool {
-    let bad_status = obj.get("status").and_then(Json::as_str).is_some_and(|s| {
-        if require_completed {
-            s != "completed"
-        } else {
-            matches!(s, "failed" | "error")
-        }
+    let status = obj.get("status").and_then(Json::as_str);
+    let bad_status = if require_completed {
+        status != Some("completed")
+    } else {
+        status.is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "failed" | "error" | "cancelled" | "aborted" | "timeout"
+            )
+        })
+    };
+    let nonzero_exit = ["exit_code", "exitCode"].into_iter().any(|key| {
+        obj.get(key)
+            .is_some_and(|c| *c != Json::Null && *c != Json::Int(BigInt::from(0)))
     });
     obj.get("is_error") == Some(&Json::Bool(true))
         || obj.get("isError") == Some(&Json::Bool(true))
         || bad_status
         || obj.get("error").is_some_and(|e| *e != Json::Null)
-        || obj
-            .get("exit_code")
-            .is_some_and(|c| *c != Json::Null && *c != Json::Int(BigInt::from(0)))
+        || nonzero_exit
 }
 
-fn harvest_text_amounts(text: &str, label: &str, facts: &mut Vec<Fact>) {
+fn first_non_null<'a>(obj: &'a Json, keys: &[&str]) -> Option<&'a Json> {
+    keys.iter()
+        .find_map(|key| obj.get(key).filter(|value| **value != Json::Null))
+}
+
+fn harvest_text_amounts(
+    text: &str,
+    label: &str,
+    facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+) {
     for_each_amount(text, true, |written| {
         if let Some(amount) = Amount::read(written)
-            && !facts.iter().any(|existing| existing.amount.same(&amount))
+            && seen.insert(amount_key(&amount))
         {
             facts.push(Fact {
                 name: label.to_string(),
@@ -1730,55 +1760,65 @@ fn harvest_text_amounts(text: &str, label: &str, facts: &mut Vec<Fact>) {
     });
 }
 
-fn harvest_structured_texts(value: &Json, label: &str, facts: &mut Vec<Fact>) {
-    match value {
-        Json::Str(text) => harvest_text_amounts(text, label, facts),
-        Json::Array(items) => {
-            for item in items {
-                harvest_structured_texts(item, label, facts);
-            }
-        }
-        Json::Object(pairs) => {
-            for (_, v) in pairs {
-                harvest_structured_texts(v, label, facts);
-            }
-        }
-        _ => {}
-    }
+enum HarvestItem<'a> {
+    Content(&'a Json),
+    Structured(&'a Json),
 }
 
-fn harvest_content_value(value: &Json, label: &str, facts: &mut Vec<Fact>) {
-    match value {
-        Json::Str(text) => harvest_text_amounts(text, label, facts),
-        Json::Array(items) => {
-            for item in items {
-                harvest_content_value(item, label, facts);
-            }
-        }
-        Json::Object(_) => {
-            if result_failed(value, false)
-                || matches!(
-                    value.get("type").and_then(Json::as_str),
-                    Some("image" | "audio" | "resource_link")
-                )
-            {
-                return;
-            }
-            if let Some(text) = value.get("text").and_then(Json::as_str) {
-                harvest_text_amounts(text, label, facts);
-            }
-            for key in ["content", "output", "aggregated_output"] {
-                if let Some(child) = value.get(key) {
-                    harvest_content_value(child, label, facts);
+fn harvest_content_value(
+    value: &Json,
+    label: &str,
+    facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+) {
+    let mut work = vec![HarvestItem::Content(value)];
+    while let Some(item) = work.pop() {
+        let (structured, node) = match item {
+            HarvestItem::Content(node) => (false, node),
+            HarvestItem::Structured(node) => (true, node),
+        };
+        match node {
+            Json::Str(text) => harvest_text_amounts(text, label, facts, seen),
+            Json::Array(items) => {
+                for child in items.iter().rev() {
+                    work.push(if structured {
+                        HarvestItem::Structured(child)
+                    } else {
+                        HarvestItem::Content(child)
+                    });
                 }
             }
-            for key in ["structuredContent", "structured_content"] {
-                if let Some(child) = value.get(key) {
-                    harvest_structured_texts(child, label, facts);
+            Json::Object(pairs) => {
+                if result_failed(node, false)
+                    || matches!(
+                        node.get("type").and_then(Json::as_str),
+                        Some("image" | "audio" | "resource_link")
+                    )
+                {
+                    continue;
+                }
+                if structured {
+                    for (_, child) in pairs.iter().rev() {
+                        work.push(HarvestItem::Structured(child));
+                    }
+                    continue;
+                }
+                if let Some(text) = node.get("text").and_then(Json::as_str) {
+                    harvest_text_amounts(text, label, facts, seen);
+                }
+                for key in ["structured_content", "structuredContent"] {
+                    if let Some(child) = node.get(key) {
+                        work.push(HarvestItem::Structured(child));
+                    }
+                }
+                for key in ["aggregated_output", "output", "content"] {
+                    if let Some(child) = node.get(key) {
+                        work.push(HarvestItem::Content(child));
+                    }
                 }
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -1788,21 +1828,25 @@ fn harvest_tool_result(
     line_no: usize,
     tools: &std::collections::HashMap<String, String>,
     facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
 ) {
     if result_failed(obj, false) {
         return;
     }
-    let name = obj
+    let Some(name) = obj
         .get(id_key)
         .and_then(Json::as_str)
         .and_then(|id| tools.get(id))
-        .map(String::as_str);
+        .map(String::as_str)
+    else {
+        return;
+    };
     if !tool_allowed(name) {
         return;
     }
     let label = tool_label(line_no, name);
-    if let Some(content) = obj.get("content").or_else(|| obj.get("output")) {
-        harvest_content_value(content, &label, facts);
+    if let Some(content) = first_non_null(obj, &["content", "output"]) {
+        harvest_content_value(content, &label, facts, seen);
     }
 }
 
@@ -1811,6 +1855,7 @@ fn harvest_record(
     line_no: usize,
     tools: &mut std::collections::HashMap<String, String>,
     facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
 ) {
     match record.get("type").and_then(Json::as_str) {
         Some("assistant") => {
@@ -1832,7 +1877,7 @@ fn harvest_record(
             {
                 for block in blocks {
                     if block.get("type").and_then(Json::as_str) == Some("tool_result") {
-                        harvest_tool_result(block, "tool_use_id", line_no, tools, facts);
+                        harvest_tool_result(block, "tool_use_id", line_no, tools, facts, seen);
                     }
                 }
             }
@@ -1842,7 +1887,9 @@ fn harvest_record(
             record.get("id").and_then(Json::as_str),
             record.get("name").and_then(Json::as_str),
         ),
-        Some("tool_result") => harvest_tool_result(record, "tool_use_id", line_no, tools, facts),
+        Some("tool_result") => {
+            harvest_tool_result(record, "tool_use_id", line_no, tools, facts, seen);
+        }
         Some("response_item") => {
             if let Some(payload) = record.get("payload") {
                 match payload.get("type").and_then(Json::as_str) {
@@ -1852,7 +1899,7 @@ fn harvest_record(
                         payload.get("name").and_then(Json::as_str),
                     ),
                     Some("function_call_output" | "custom_tool_call_output") => {
-                        harvest_tool_result(payload, "call_id", line_no, tools, facts);
+                        harvest_tool_result(payload, "call_id", line_no, tools, facts, seen);
                     }
                     _ => {}
                 }
@@ -1864,19 +1911,17 @@ fn harvest_record(
             {
                 match item.get("type").and_then(Json::as_str) {
                     Some("command_execution") => {
-                        let label = tool_label(line_no, Some("command_execution"));
-                        if let Some(out) =
-                            item.get("aggregated_output").or_else(|| item.get("output"))
-                        {
-                            harvest_content_value(out, &label, facts);
+                        let label = tool_label(line_no, "command_execution");
+                        if let Some(out) = first_non_null(item, &["aggregated_output", "output"]) {
+                            harvest_content_value(out, &label, facts, seen);
                         }
                     }
                     Some("mcp_tool_call") => {
-                        let tool = item.get("tool").and_then(Json::as_str);
-                        if tool_allowed(tool)
-                            && let Some(result) = item.get("result")
+                        if let Some(tool) = item.get("tool").and_then(Json::as_str)
+                            && tool_allowed(tool)
+                            && let Some(result) = first_non_null(item, &["result"])
                         {
-                            harvest_content_value(result, &tool_label(line_no, tool), facts);
+                            harvest_content_value(result, &tool_label(line_no, tool), facts, seen);
                         }
                     }
                     _ => {}
@@ -1894,8 +1939,10 @@ fn harvest_record(
 /// stops with an error (exit 2).
 pub fn load_facts_from(text: &str) -> Result<Vec<Fact>, String> {
     let mut facts: Vec<Fact> = Vec::new();
+    let mut seen: std::collections::HashSet<(BigInt, BigInt, bool)> =
+        std::collections::HashSet::new();
     let mut tools: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for (idx, raw_line) in py::splitlines(text).into_iter().enumerate() {
+    for (idx, raw_line) in text.lines().enumerate() {
         let line_no = idx + 1;
         if raw_line.trim().is_empty() {
             continue;
@@ -1907,7 +1954,7 @@ pub fn load_facts_from(text: &str) -> Result<Vec<Fact>, String> {
                 "facts-from file: line {line_no}: each line must be a JSON object"
             ));
         }
-        harvest_record(&record, line_no, &mut tools, &mut facts);
+        harvest_record(&record, line_no, &mut tools, &mut facts, &mut seen);
     }
     Ok(facts)
 }
@@ -1922,11 +1969,10 @@ pub fn merge_facts(
         (None, None) => None,
         (Some(facts), None) | (None, Some(facts)) => Some(facts),
         (Some(mut facts), Some(transcript)) => {
+            let mut seen: std::collections::HashSet<(BigInt, BigInt, bool)> =
+                facts.iter().map(|f| amount_key(&f.amount)).collect();
             for fact in transcript {
-                if !facts
-                    .iter()
-                    .any(|existing| existing.amount.same(&fact.amount))
-                {
+                if seen.insert(amount_key(&fact.amount)) {
                     facts.push(fact);
                 }
             }
