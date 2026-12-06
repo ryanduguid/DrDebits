@@ -317,6 +317,69 @@ does not know at the start of the word after a figure, or right after that
 word's letters, asks for review when unchanged (`5 →`, `5 people…`), and a
 rewrite that adds one or changes a paragraph to hold one blocks.
 
+`--facts-from transcript.jsonl` harvests dollar amounts and percentages from
+recorded Claude Code (`tool_result` blocks) and Codex (`function_call_output`,
+`custom_tool_call_output`, `command_execution` and `mcp_tool_call` results)
+JSONL tool results, then runs the same `--facts` check against the draft. It
+skips user and assistant draft prose, tool arguments and inputs, `toolUseResult`
+blobs, failed or errored tool calls (`is_error`, `isError`, failed statuses,
+non-null errors and non-zero exit codes) and file-write tools (`Write`, `Edit`,
+`MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file` and
+`ledger_write`), ignores untrusted tool names and never opens paths named
+inside the transcript. Amounts are read whole by the same rule as `--facts`, so
+plain numbers, foreign-currency prefixes such as `US$100`, scaled text such as
+`$1.2 million` and rounded or unshown sums are never harvested or treated as
+traced; DrDebits' exact arithmetic and rounding refusal stay unchanged. When
+supplied alongside `--facts`, both lists combine without adding duplicate
+ambiguity for amounts already named in `--facts`, and the combined facts feed
+`--client-context`. Like `--source`, the transcript path is read as given and
+is not confined to `--root`; a missing, unreadable or malformed JSONL file stops
+the gate with exit 2.
+
+#### Write-time `PreToolUse` hook
+
+Prompt instructions alone cannot keep ungrounded figures or broken arithmetic
+out of saved drafts. Configure the host's write-time `PreToolUse` hook to run
+`gate` on the candidate draft before `Write`, `Edit`, `MultiEdit`,
+`NotebookEdit` or `apply_patch` saves it to disk:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "path/to/draft-gate-hook"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+In the hook command, canonicalise the target path from `tool_input` (`file_path`
+or patch headers) relative to `cwd` before trusting it, restrict gating to
+drafts inside the approved working directory (do not rely on raw paths with
+`..` segments or symlinks outside bounds), assemble the candidate file content
+in memory and pipe it on standard input to `gate`:
+
+```bash
+cargo run --manifest-path tools/drdebits_build/Cargo.toml --locked --release -- gate --json --facts-from "$TRANSCRIPT_PATH" -
+```
+
+Add `--facts`, `--authorities`, `--client-context`, `--source` or
+`--preserve-from` (against the existing file on disk when editing) as needed,
+and fail closed (`permissionDecision: "deny"`, naming `blocks`, `reviews` and
+`error_classes`) whenever `gate` exits 1 (contract or arithmetic block), 2
+(unreadable input or transcript) or 3 (review required, unless an interactive
+reviewer resolves it). A file-tool `PreToolUse` hook checks only file-writing
+tools and does not intercept shell writes unless shell tools are restricted
+separately, and exit 0 still requires human review.
+
 ## Ethical routing and boundary architecture
 
 ```mermaid

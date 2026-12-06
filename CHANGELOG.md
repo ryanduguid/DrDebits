@@ -10,6 +10,15 @@ release.
 
 ### Added
 
+- `gate --facts-from <transcript.jsonl>` harvests exact dollar amounts and
+  percentages from recorded Claude Code (`tool_result`) and Codex
+  (`function_call_output`, `custom_tool_call_output`, `command_execution` and
+  `mcp_tool_call`) JSONL tool results, skipping user and assistant prose, tool
+  arguments, `toolUseResult`, errors and file-write tools whilst keeping strict
+  decimal matching and rounding refusal intact, exiting 2 on missing,
+  unreadable or malformed JSONL and combining cleanly with `--facts` and
+  `--client-context`. `README.md` documents a write-time `PreToolUse` hook
+  running `gate` before saving drafts.
 - `gate --preserve-from ORIGINAL` blocks a rewrite that drops, changes or adds
   a figure, counting repeats: a word holding a digit, compared as written with
   only its edges trimmed and with any listed unit word after it, read by one

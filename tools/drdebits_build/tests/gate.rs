@@ -10,7 +10,7 @@ use common::*;
 use drdebits::gate::{
     self, EXIT_BLOCK, EXIT_COULD_NOT_RUN, EXIT_PASS, EXIT_REVIEW, calculations, check,
     check_authorities, check_client_context, check_facts, check_quotes, load_authorities,
-    load_client_context, load_facts,
+    load_client_context, load_facts, load_facts_from, merge_facts,
 };
 use drdebits::model::Conclusion;
 use drdebits::pyjson;
@@ -9515,4 +9515,336 @@ fn act_window_boundaries_preserve_intersecting_ruling_citations() {
         merged_report.blocks,
         merged_report.reviews
     );
+}
+
+#[test]
+fn the_command_harvests_facts_from_claude_and_codex_transcripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo_root();
+    let root = root.to_str().unwrap();
+    let gate = |args: &[&str]| {
+        let mut all = vec!["--root", root, "gate"];
+        all.extend(args);
+        run_in(dir.path(), &all, false)
+    };
+
+    // Claude Code transcript: user prose ($99,999), assistant text/thinking ($88,888),
+    // tool_use inputs ($77,777), toolUseResult ($66,666), errored tool_result ($55,555),
+    // and Write/Edit tool results ($44,444) must all be ignored; Read/Bash tool results
+    // ($1,100.00 and 10%) must be harvested, and double-encoded JSON escapes (\n$250.00)
+    // harvested whilst US$333.00 and $1.2 million / $5k are ignored.
+    let claude = [
+        r#"{"type":"user","message":{"role":"user","content":"Assume $99,999 at 99%."}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Still user prose $91,111."}]}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Draft $88,888"},{"type":"thinking","thinking":"Check $81,111"},{"type":"tool_use","id":"t_read","name":"Read","input":{"file_path":"/nonexistent/secret.txt","note":"$77,777"}},{"type":"tool_use","id":"t_write","name":"Write","input":{"file_path":"draft.md","content":"$44,444"}},{"type":"tool_use","id":"t_err","name":"Bash","input":{"command":"echo $55,555"}},{"type":"tool_use","id":"t_bad_name","name":"../../Read","input":{}}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_read","content":"Invoice total $1,100.00; US$333.00; cap $1.2 million; petty $5k."},{"type":"tool_result","tool_use_id":"t_write","content":"Wrote $44,444 to draft.md"},{"type":"tool_result","tool_use_id":"t_err","is_error":true,"content":"Error: $55,555"},{"type":"tool_result","tool_use_id":"t_bad_name","content":"Untrusted tool name $22,222"}]}}"#,
+        r#"{"type":"user","toolUseResult":{"type":"create","filePath":"/tmp/draft.md","content":"$66,666"},"message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"GST rate: 10%. Line:\\n$250.00"},{"type":"image","source":{"data":"$12,345"}}]}]}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    std::fs::write(dir.path().join("claude.jsonl"), claude).unwrap();
+    std::fs::write(dir.path().join("draft.md"), DRAFT).unwrap();
+    let pass = gate(&["--facts-from", "claude.jsonl", "draft.md"]);
+    assert_eq!(
+        pass.code,
+        i32::from(EXIT_PASS),
+        "{}{}",
+        pass.stdout,
+        pass.stderr
+    );
+    assert!(
+        pass.stdout
+            .contains("facts check: $1,100 is equal in amount to fact 'transcript line 4 (Read)'"),
+        "{}",
+        pass.stdout
+    );
+
+    // Prose/Write/error amounts and strict rounding or unshown sums are still flagged for review.
+    for (label, replacement) in [
+        ("user_prose", "- Claim $99,999."),
+        ("assistant_prose", "- Claim $88,888."),
+        ("tool_input", "- Claim $77,777."),
+        ("tool_use_result", "- Claim $66,666."),
+        ("errored_result", "- Claim $55,555."),
+        ("write_tool", "- Claim $44,444."),
+        ("bad_tool_name", "- Claim $22,222."),
+        ("foreign_currency", "- Claim $333.00."),
+        ("scale_prefix", "- Claim $1.2."),
+        ("unshown_sum", "- Combined $1,350.00."),
+    ] {
+        let draft = DRAFT.replace("- None identified.", replacement);
+        std::fs::write(dir.path().join("bad.md"), draft).unwrap();
+        let rev = gate(&["--facts-from", "claude.jsonl", "--json", "bad.md"]);
+        assert_eq!(
+            rev.code,
+            i32::from(EXIT_REVIEW),
+            "{label}: {}{}",
+            rev.stdout,
+            rev.stderr
+        );
+        assert!(
+            rev.stdout.contains("FACT_MISMATCH"),
+            "{label}: {}",
+            rev.stdout
+        );
+    }
+
+    // Codex rollout + exec --json transcript formats.
+    let codex = [
+        r#"{"type":"session_meta","payload":{"id":"t1","cwd":"/nonexistent"}}"#,
+        r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":52.0}}}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"User $99,999"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Assistant $88,888"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"exec","call_id":"c1","arguments":"{\"cmd\":\"$77,777\"}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"c2","input":"+$66,666"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"Invoice $1,100.00"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c2","output":"Patched +$66,666"}}"#,
+        r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"echo $55,555","aggregated_output":"Rate 10%","exit_code":0,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"id":"i2","type":"command_execution","command":"fail","aggregated_output":"Fail $44,444","exit_code":1,"status":"failed"}}"#,
+        r#"{"type":"item.completed","item":{"id":"i3","type":"mcp_tool_call","tool":"get_ledger","arguments":{"q":"$33,333"},"result":{"content":[{"type":"text","text":"Credit $200.50"}]},"error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"id":"i4","type":"agent_message","text":"Done $11,111"}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    std::fs::write(dir.path().join("codex.jsonl"), codex).unwrap();
+    let codex_draft = DRAFT.replace("- None identified.", "- Credit $200.50 at 10%.");
+    std::fs::write(dir.path().join("codex_ok.md"), codex_draft).unwrap();
+    let ok = gate(&["--facts-from", "codex.jsonl", "codex_ok.md"]);
+    assert_eq!(ok.code, i32::from(EXIT_PASS), "{}{}", ok.stdout, ok.stderr);
+
+    // Strict rounding refusal intact: $200 instead of $200.50 asks for review.
+    let rounded = DRAFT.replace("- None identified.", "- Credit $200.");
+    std::fs::write(dir.path().join("rounded.md"), rounded).unwrap();
+    let rev = gate(&["--facts-from", "codex.jsonl", "rounded.md"]);
+    assert_eq!(
+        rev.code,
+        i32::from(EXIT_REVIEW),
+        "{}{}",
+        rev.stdout,
+        rev.stderr
+    );
+
+    // Combine cleanly with --facts: overlapping $1,100 keeps explicit name without ambiguity.
+    std::fs::write(dir.path().join("facts.json"), FACTS).unwrap();
+    let both = gate(&[
+        "--facts",
+        "facts.json",
+        "--facts-from",
+        "codex.jsonl",
+        "codex_ok.md",
+    ]);
+    assert_eq!(
+        both.code,
+        i32::from(EXIT_PASS),
+        "{}{}",
+        both.stdout,
+        both.stderr
+    );
+    assert!(
+        both.stdout.contains(&format!("  note: {NAMED}\n")),
+        "{}",
+        both.stdout
+    );
+    assert!(!both.stdout.contains("ambiguous"), "{}", both.stdout);
+
+    // Missing, directory, non-UTF-8 and malformed JSONL exit 2 cleanly.
+    std::fs::write(
+        dir.path().join("bad.jsonl"),
+        "{\"type\":\"user\"}\n{not json\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("array.jsonl"), "[1, 2]\n").unwrap();
+    std::fs::write(dir.path().join("dup.jsonl"), "{\"a\":1,\"a\":2}\n").unwrap();
+    std::fs::write(
+        dir.path().join("bom.jsonl"),
+        "\u{feff}{\"type\":\"user\"}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("bytes.jsonl"), b"\xff\xfe\n").unwrap();
+    std::fs::create_dir(dir.path().join("dir.jsonl")).unwrap();
+    for bad in [
+        "absent.jsonl",
+        "bad.jsonl",
+        "array.jsonl",
+        "dup.jsonl",
+        "bom.jsonl",
+        "bytes.jsonl",
+        "dir.jsonl",
+    ] {
+        let out = gate(&["--facts-from", bad, "draft.md"]);
+        assert_eq!(
+            out.code,
+            i32::from(EXIT_COULD_NOT_RUN),
+            "{bad}: {}{}",
+            out.stdout,
+            out.stderr
+        );
+        assert!(
+            out.stderr.starts_with("gate: facts-from file: "),
+            "{bad}: {}",
+            out.stderr
+        );
+        assert!(out.stdout.is_empty(), "{bad}: {}", out.stdout);
+    }
+
+    // Empty transcript (S-146: no reading tools called) runs facts check and flags draft amounts.
+    std::fs::write(dir.path().join("empty.jsonl"), "\n   \n").unwrap();
+    let empty = gate(&["--facts-from", "empty.jsonl", "draft.md"]);
+    assert_eq!(
+        empty.code,
+        i32::from(EXIT_REVIEW),
+        "{}{}",
+        empty.stdout,
+        empty.stderr
+    );
+    assert!(
+        empty
+            .stdout
+            .contains("facts check: $1,100, $100.00, $100 not"),
+        "{}",
+        empty.stdout
+    );
+
+    // Combine cleanly with --client-context even without --facts.
+    std::fs::write(dir.path().join("ctx.json"), TWO_SPOUSE_CONTEXT).unwrap();
+    let joint_jsonl = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Joint net rental $18,400.00 at 50% share; salary $82,500.00."}]}}"#;
+    std::fs::write(dir.path().join("joint.jsonl"), format!("{joint_jsonl}\n")).unwrap();
+    let clean = DRAFT
+        .replace(
+            "Invoice total $1,100 including GST.",
+            "Spouse A salary $82,500.00; joint rental net income $18,400.00 at 50% share.",
+        )
+        .replace("$1,100 / 11 = $100.00", "$18,400.00 * 50% = $9,200.00")
+        .replace("GST of $100", "Rental share $9,200.00");
+    std::fs::write(dir.path().join("clean_joint.md"), clean).unwrap();
+    let ctx_ok = gate(&[
+        "--facts-from",
+        "joint.jsonl",
+        "--client-context",
+        "ctx.json",
+        "clean_joint.md",
+    ]);
+    assert_eq!(
+        ctx_ok.code,
+        i32::from(EXIT_PASS),
+        "{}{}",
+        ctx_ok.stdout,
+        ctx_ok.stderr
+    );
+}
+
+#[test]
+fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
+    let long_name = "t".repeat(129);
+    let transcript = [
+        // Top-level stream-json tool_use & tool_result, plus MCP write tools, invalid names and non-string name.
+        r#"{"type":"tool_use","id":"s1","name":"mcp__xero__get_invoice","input":{"id":"$111"}}"#,
+        r#"{"type":"tool_use","id":"s2","name":"mcp__fs__write_file","input":{}}"#,
+        r#"{"type":"tool_use","id":"s3","name":123}"#,
+        r#"{"type":"tool_use","id":"s4","name":"bad..tool"}"#,
+        &format!(r#"{{"type":"tool_use","id":"s5","name":"{long_name}"}}"#),
+        r#"{"type":"tool_use","id":"","name":"Read"}"#,
+        r#"{"type":"tool_result","tool_use_id":"s1","content":{"content":[{"type":"text","text":"Alpha $101.00; \\r$102.00; \\t$103.00; $$104; a1$105; x10%; $101.00"},{"type":"audio","data":"$999"},{"type":"resource_link","uri":"file:///$888"},null,42],"structuredContent":{"nested":[{"val":"$106.00"},true,null]},"structured_content":{"rate":"12.5%"}}}"#,
+        r#"{"type":"tool_result","tool_use_id":"s2","content":"Skip mcp write $777"}"#,
+        r#"{"type":"tool_result","tool_use_id":"s3","content":"Skip non-string name $776"}"#,
+        r#"{"type":"tool_result","tool_use_id":"s4","content":"Skip dotdot name $775"}"#,
+        r#"{"type":"tool_result","tool_use_id":"s5","content":"Skip long name $774"}"#,
+        r#"{"type":"tool_result","tool_use_id":"s1","status":"failed","content":"Skip failed status $773"}"#,
+        r#"{"type":"tool_result","tool_use_id":"s1","content":{"isError":true,"text":"Skip inner isError $772"}}"#,
+        r#"{"type":"tool_result","tool_use_id":"s1","content":{"exit_code":2,"text":"Skip inner exit_code $771"}}"#,
+        r#"{"type":"tool_result","tool_use_id":"s1"}"#,
+        // Assistant non-array / missing message, user non-tool_result.
+        r#"{"type":"assistant","message":"bad"}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Ignore $770"}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"text","text":"Ignore $769"}]}}"#,
+        // Codex response_item edge cases.
+        r#"{"type":"response_item"}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc1","name":"exec_sql","input":"$768"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc1","output":[{"type":"input_text","text":"Beta $201.00"},123]}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc1","status":"error","output":"Skip $767"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"fc_w","name":"ledger_write","arguments":"$766"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"fc_w","output":"Skip ledger_write $766"}}"#,
+        // Codex item.completed edge cases.
+        r#"{"type":"item.completed"}"#,
+        r#"{"type":"item.completed","item":{"type":"command_execution","output":"Gamma $301.00","status":"completed","exit_code":0}}"#,
+        r#"{"type":"item.completed","item":{"type":"command_execution","status":"completed","exit_code":0}}"#,
+        r#"{"type":"item.completed","item":{"type":"command_execution","output":"Skip in_progress $765","status":"in_progress"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","result":{"output":"Delta $401.00","exit_code":0},"error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"Write","result":"Skip write $764","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","error":"boom","result":"Skip err $763","status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"file_change","path":"a.md"}}"#,
+        r#"{"type":"unknown_event","note":"$762"}"#,
+    ]
+    .join("\n");
+
+    let harvested = load_facts_from(&transcript).unwrap();
+    let mut report = check(
+        "- $101.00, $102.00, $103.00, $106.00, 12.5%, $201.00, $301.00, $401.00.",
+        &conclusions(),
+    );
+    check_facts(
+        "- $101.00, $102.00, $103.00, $106.00, 12.5%, $201.00, $301.00, $401.00.",
+        &harvested,
+        &mut report,
+    );
+    assert!(
+        facts_reviews(&report).is_empty(),
+        "harvested amounts should pass: {:?}",
+        report.reviews
+    );
+
+    // Every skipped/prohibited amount must ask for review.
+    for skipped in [
+        "$104", "$105", "10%", "$999", "$888", "$777", "$776", "$775", "$774", "$773", "$772",
+        "$771", "$770", "$769", "$768", "$767", "$766", "$765", "$764", "$763", "$762", "$111",
+    ] {
+        let mut r = check(skipped, &conclusions());
+        check_facts(skipped, &harvested, &mut r);
+        assert_eq!(
+            facts_reviews(&r).len(),
+            1,
+            "{skipped} should not be harvested: {:?}",
+            r.reviews
+        );
+    }
+
+    // merge_facts covers all combinations including ambiguous explicit facts + duplicate transcript amount.
+    assert!(merge_facts(None, None).is_none());
+    let explicit = load_facts(r#"{"facts":{"a":"$101.00","b":"101"}}"#).unwrap();
+    let only_exp = merge_facts(Some(explicit), None).unwrap();
+    assert_eq!(only_exp.len(), 2);
+    let only_tx = merge_facts(None, Some(harvested.clone())).unwrap();
+    assert_eq!(only_tx.len(), harvested.len());
+    let explicit = load_facts(r#"{"facts":{"a":"$101.00","b":"101"}}"#).unwrap();
+    let merged = merge_facts(Some(explicit), Some(harvested)).unwrap();
+    assert_eq!(merged.len(), 9);
+
+    let mut amb_report = check("$101.00 and $201.00", &conclusions());
+    check_facts("$101.00 and $201.00", &merged, &mut amb_report);
+    assert!(
+        amb_report
+            .notes
+            .iter()
+            .any(|n| n.contains("2 facts, 'a' and 'b'; ambiguous")),
+        "{:?}",
+        amb_report.notes
+    );
+
+    // Help text documents --facts-from.
+    let dir = tempfile::tempdir().unwrap();
+    let help = run_in(dir.path(), &["gate", "--help"], false);
+    assert_eq!(help.code, 0, "{}", help.stderr);
+    assert!(help.stdout.contains("--facts-from"), "{}", help.stdout);
+}
+
+#[test]
+fn the_facts_from_check_only_adds_its_own_findings() {
+    let transcript = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Invoice total $1,100"}]}}"#;
+    let facts = load_facts_from(transcript).unwrap();
+    only_adds_its_own_findings("facts check:", |text| {
+        let mut report = check(text, &conclusions());
+        check_facts(text, &facts, &mut report);
+        report
+    });
 }

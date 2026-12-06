@@ -1550,6 +1550,7 @@ fn format_percent(a: &Amount) -> String {
 }
 
 /// One supplied fact: its name in the facts file and its amount.
+#[derive(Clone)]
 pub struct Fact {
     name: String,
     amount: Amount,
@@ -1622,25 +1623,314 @@ fn known_amounts(facts: &[Fact], calculations: &[Calculation]) -> Vec<Amount> {
     known
 }
 
-fn for_each_draft_amount(response: &str, mut visit: impl FnMut(&str)) {
-    for line in py::splitlines(response).into_iter().map(normalise) {
+fn for_each_amount(text: &str, skip_prefixed_dollar: bool, mut visit: impl FnMut(&str)) {
+    for line in py::splitlines(text).into_iter().map(normalise) {
         let mut at = 0;
         while let Some(m) = DRAFT_AMOUNT.find_at(&line, at) {
             // A percentage inside a word or a longer number, as `x12%` or the
             // `10%` of a skipped `x1,10%`; a list such as `5%,10%` is read.
             // Look again from the next character, so `ab1 200%` still finds
-            // `200%`.
+            // `200%`. When harvesting transcript facts, also skip currency
+            // prefixes such as `US$100` whilst still reading `\n$100`.
             let mut previous = line[..m.start()].chars().rev();
             let before = previous.next();
+            let prev2 = previous.next();
             let inside = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-                || (matches!(before, Some('.' | ','))
-                    && previous.next().is_some_and(|c| c.is_ascii_digit()));
-            if !m.as_str().starts_with('$') && inside {
+                || (matches!(before, Some('.' | ',')) && prev2.is_some_and(|c| c.is_ascii_digit()));
+            let escaped_dollar = m.as_str().starts_with('$')
+                && matches!(before, Some('n' | 'r' | 't'))
+                && prev2 == Some('\\');
+            if inside && (!m.as_str().starts_with('$') || (skip_prefixed_dollar && !escaped_dollar))
+            {
                 at = m.start() + line[m.start()..].chars().next().map_or(1, char::len_utf8);
                 continue;
             }
             at = m.end();
             visit(m.as_str());
+        }
+    }
+}
+
+fn for_each_draft_amount(response: &str, visit: impl FnMut(&str)) {
+    for_each_amount(response, false, visit);
+}
+
+fn is_write_tool(name: &str) -> bool {
+    let short = name.rsplit_once("__").map_or(name, |(_, tool)| tool);
+    matches!(
+        short.to_ascii_lowercase().as_str(),
+        "write"
+            | "edit"
+            | "multiedit"
+            | "notebookedit"
+            | "apply_patch"
+            | "write_file"
+            | "edit_file"
+            | "ledger_write"
+    )
+}
+
+fn is_safe_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+fn tool_allowed(name: Option<&str>) -> bool {
+    name.is_none_or(|n| is_safe_tool_name(n) && !is_write_tool(n))
+}
+
+fn record_tool_call(
+    tools: &mut std::collections::HashMap<String, String>,
+    id: Option<&str>,
+    name: Option<&str>,
+) {
+    if let Some(id) = id.filter(|s| !s.is_empty()) {
+        tools.insert(id.to_string(), name.unwrap_or("").to_string());
+    }
+}
+
+fn tool_label(line_no: usize, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("transcript line {line_no} ({name})"),
+        None => format!("transcript line {line_no}"),
+    }
+}
+
+fn result_failed(obj: &Json, require_completed: bool) -> bool {
+    let bad_status = obj.get("status").and_then(Json::as_str).is_some_and(|s| {
+        if require_completed {
+            s != "completed"
+        } else {
+            matches!(s, "failed" | "error")
+        }
+    });
+    obj.get("is_error") == Some(&Json::Bool(true))
+        || obj.get("isError") == Some(&Json::Bool(true))
+        || bad_status
+        || obj.get("error").is_some_and(|e| *e != Json::Null)
+        || obj
+            .get("exit_code")
+            .is_some_and(|c| *c != Json::Null && *c != Json::Int(BigInt::from(0)))
+}
+
+fn harvest_text_amounts(text: &str, label: &str, facts: &mut Vec<Fact>) {
+    for_each_amount(text, true, |written| {
+        if let Some(amount) = Amount::read(written)
+            && !facts.iter().any(|existing| existing.amount.same(&amount))
+        {
+            facts.push(Fact {
+                name: label.to_string(),
+                amount,
+            });
+        }
+    });
+}
+
+fn harvest_structured_texts(value: &Json, label: &str, facts: &mut Vec<Fact>) {
+    match value {
+        Json::Str(text) => harvest_text_amounts(text, label, facts),
+        Json::Array(items) => {
+            for item in items {
+                harvest_structured_texts(item, label, facts);
+            }
+        }
+        Json::Object(pairs) => {
+            for (_, v) in pairs {
+                harvest_structured_texts(v, label, facts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn harvest_content_value(value: &Json, label: &str, facts: &mut Vec<Fact>) {
+    match value {
+        Json::Str(text) => harvest_text_amounts(text, label, facts),
+        Json::Array(items) => {
+            for item in items {
+                harvest_content_value(item, label, facts);
+            }
+        }
+        Json::Object(_) => {
+            if result_failed(value, false)
+                || matches!(
+                    value.get("type").and_then(Json::as_str),
+                    Some("image" | "audio" | "resource_link")
+                )
+            {
+                return;
+            }
+            if let Some(text) = value.get("text").and_then(Json::as_str) {
+                harvest_text_amounts(text, label, facts);
+            }
+            for key in ["content", "output", "aggregated_output"] {
+                if let Some(child) = value.get(key) {
+                    harvest_content_value(child, label, facts);
+                }
+            }
+            for key in ["structuredContent", "structured_content"] {
+                if let Some(child) = value.get(key) {
+                    harvest_structured_texts(child, label, facts);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn harvest_tool_result(
+    obj: &Json,
+    id_key: &str,
+    line_no: usize,
+    tools: &std::collections::HashMap<String, String>,
+    facts: &mut Vec<Fact>,
+) {
+    if result_failed(obj, false) {
+        return;
+    }
+    let name = obj
+        .get(id_key)
+        .and_then(Json::as_str)
+        .and_then(|id| tools.get(id))
+        .map(String::as_str);
+    if !tool_allowed(name) {
+        return;
+    }
+    let label = tool_label(line_no, name);
+    if let Some(content) = obj.get("content").or_else(|| obj.get("output")) {
+        harvest_content_value(content, &label, facts);
+    }
+}
+
+fn harvest_record(
+    record: &Json,
+    line_no: usize,
+    tools: &mut std::collections::HashMap<String, String>,
+    facts: &mut Vec<Fact>,
+) {
+    match record.get("type").and_then(Json::as_str) {
+        Some("assistant") => {
+            if let Some(Json::Array(blocks)) = record.get("message").and_then(|m| m.get("content"))
+            {
+                for block in blocks {
+                    if block.get("type").and_then(Json::as_str) == Some("tool_use") {
+                        record_tool_call(
+                            tools,
+                            block.get("id").and_then(Json::as_str),
+                            block.get("name").and_then(Json::as_str),
+                        );
+                    }
+                }
+            }
+        }
+        Some("user") => {
+            if let Some(Json::Array(blocks)) = record.get("message").and_then(|m| m.get("content"))
+            {
+                for block in blocks {
+                    if block.get("type").and_then(Json::as_str) == Some("tool_result") {
+                        harvest_tool_result(block, "tool_use_id", line_no, tools, facts);
+                    }
+                }
+            }
+        }
+        Some("tool_use") => record_tool_call(
+            tools,
+            record.get("id").and_then(Json::as_str),
+            record.get("name").and_then(Json::as_str),
+        ),
+        Some("tool_result") => harvest_tool_result(record, "tool_use_id", line_no, tools, facts),
+        Some("response_item") => {
+            if let Some(payload) = record.get("payload") {
+                match payload.get("type").and_then(Json::as_str) {
+                    Some("function_call" | "custom_tool_call") => record_tool_call(
+                        tools,
+                        payload.get("call_id").and_then(Json::as_str),
+                        payload.get("name").and_then(Json::as_str),
+                    ),
+                    Some("function_call_output" | "custom_tool_call_output") => {
+                        harvest_tool_result(payload, "call_id", line_no, tools, facts);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some("item.completed") => {
+            if let Some(item) = record.get("item")
+                && !result_failed(item, true)
+            {
+                match item.get("type").and_then(Json::as_str) {
+                    Some("command_execution") => {
+                        let label = tool_label(line_no, Some("command_execution"));
+                        if let Some(out) =
+                            item.get("aggregated_output").or_else(|| item.get("output"))
+                        {
+                            harvest_content_value(out, &label, facts);
+                        }
+                    }
+                    Some("mcp_tool_call") => {
+                        let tool = item.get("tool").and_then(Json::as_str);
+                        if tool_allowed(tool)
+                            && let Some(result) = item.get("result")
+                        {
+                            harvest_content_value(result, &tool_label(line_no, tool), facts);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Read a Claude Code or Codex JSONL transcript, harvesting exact dollar
+/// amounts and percentages from recorded successful non-write tool results.
+/// User and assistant prose, tool inputs, errors, write tools and untrusted
+/// tool names or paths are ignored; missing, unreadable or malformed JSONL
+/// stops with an error (exit 2).
+pub fn load_facts_from(text: &str) -> Result<Vec<Fact>, String> {
+    let mut facts: Vec<Fact> = Vec::new();
+    let mut tools: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (idx, raw_line) in py::splitlines(text).into_iter().enumerate() {
+        let line_no = idx + 1;
+        if raw_line.trim().is_empty() {
+            continue;
+        }
+        let record = pyjson::loads(raw_line)
+            .map_err(|e| format!("facts-from file: line {line_no}: not valid JSON ({e})"))?;
+        if !matches!(record, Json::Object(_)) {
+            return Err(format!(
+                "facts-from file: line {line_no}: each line must be a JSON object"
+            ));
+        }
+        harvest_record(&record, line_no, &mut tools, &mut facts);
+    }
+    Ok(facts)
+}
+
+/// Combine optional explicit `--facts` and transcript `--facts-from` lists
+/// without creating false ambiguity when the transcript repeats an explicit fact.
+pub fn merge_facts(
+    explicit: Option<Vec<Fact>>,
+    transcript: Option<Vec<Fact>>,
+) -> Option<Vec<Fact>> {
+    match (explicit, transcript) {
+        (None, None) => None,
+        (Some(facts), None) | (None, Some(facts)) => Some(facts),
+        (Some(mut facts), Some(transcript)) => {
+            for fact in transcript {
+                if !facts
+                    .iter()
+                    .any(|existing| existing.amount.same(&fact.amount))
+                {
+                    facts.push(fact);
+                }
+            }
+            Some(facts)
         }
     }
 }
@@ -3343,6 +3633,12 @@ pub struct Args {
     /// is neither a fact nor a shown calculation's result asks for review.
     #[arg(long)]
     facts: Option<String>,
+    /// A Claude Code or Codex JSONL transcript; harvests exact dollar amounts
+    /// and percentages from recorded tool results (skipping user/assistant
+    /// prose, tool inputs, errors and file-write tools) and combines cleanly
+    /// with `--facts` when both are supplied.
+    #[arg(long = "facts-from")]
+    facts_from: Option<String>,
     /// A JSON authorities file; each section of a named Act or ruling id the
     /// draft cites that is not listed asks for review. Other citations are
     /// not checked.
@@ -3412,6 +3708,8 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
         }
     };
     let lists = load_list(args.facts.as_deref(), "facts", load_facts).and_then(|facts| {
+        let from_transcript = load_list(args.facts_from.as_deref(), "facts-from", load_facts_from)?;
+        let facts = merge_facts(facts, from_transcript);
         let authorities = load_list(args.authorities.as_deref(), "authorities", load_authorities)?;
         let client_context = load_list(
             args.client_context.as_deref(),
