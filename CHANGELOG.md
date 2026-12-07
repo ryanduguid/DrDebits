@@ -10,6 +10,19 @@ release.
 
 ### Added
 
+- `gate --facts-from <transcript.jsonl>` harvests exact dollar amounts and
+  percentages from recorded Claude Code (`tool_result`) and Codex
+  (`function_call_output`, `custom_tool_call_output`, `command_execution` and
+  `mcp_tool_call`) JSONL tool results under a closed canonical allowlist of
+  exact read-only built-ins and exact shell commands (`Bash`, `exec`,
+  `command_execution`; `mcp_tool_call` accepts exact read-only names only),
+  rejecting duplicate tool call IDs and write, mutating, namespaced or
+  unrecognised tools, user and assistant prose, tool arguments, `toolUseResult`
+  and errors whilst keeping strict decimal matching and rounding refusal
+  intact, exiting 2 on missing, unreadable, over-deep or malformed JSONL and
+  combining cleanly with `--facts` (for custom or external MCP tool outputs)
+  and `--client-context`. `README.md` documents a write-time `PreToolUse`
+  hook running `gate` before saving drafts.
 - `gate --preserve-from ORIGINAL` blocks a rewrite that drops, changes or adds
   a figure, counting repeats: a word holding a digit, compared as written with
   only its edges trimmed and with any listed unit word after it, read by one

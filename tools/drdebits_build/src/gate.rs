@@ -1550,6 +1550,7 @@ fn format_percent(a: &Amount) -> String {
 }
 
 /// One supplied fact: its name in the facts file and its amount.
+#[derive(Clone)]
 pub struct Fact {
     name: String,
     amount: Amount,
@@ -1622,25 +1623,397 @@ fn known_amounts(facts: &[Fact], calculations: &[Calculation]) -> Vec<Amount> {
     known
 }
 
-fn for_each_draft_amount(response: &str, mut visit: impl FnMut(&str)) {
-    for line in py::splitlines(response).into_iter().map(normalise) {
+fn amount_key(a: &Amount) -> (BigInt, BigInt, bool) {
+    let (mut x, mut y) = (a.value.n.clone(), a.value.d.clone());
+    while !y.is_zero() {
+        let r = &x % &y;
+        x = y;
+        y = r;
+    }
+    (&a.value.n / &x, &a.value.d / &x, a.percent)
+}
+
+fn for_each_amount(text: &str, from_transcript: bool, mut visit: impl FnMut(&str)) {
+    for line in py::splitlines(text).into_iter().map(normalise) {
         let mut at = 0;
         while let Some(m) = DRAFT_AMOUNT.find_at(&line, at) {
             // A percentage inside a word or a longer number, as `x12%` or the
             // `10%` of a skipped `x1,10%`; a list such as `5%,10%` is read.
             // Look again from the next character, so `ab1 200%` still finds
-            // `200%`.
+            // `200%`. When harvesting transcript facts, also skip currency
+            // prefixes such as `US$100` whilst still reading `\n$100` and
+            // `\n10%`.
             let mut previous = line[..m.start()].chars().rev();
             let before = previous.next();
+            let prev2 = previous.next();
             let inside = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-                || (matches!(before, Some('.' | ','))
-                    && previous.next().is_some_and(|c| c.is_ascii_digit()));
-            if !m.as_str().starts_with('$') && inside {
+                || (matches!(before, Some('.' | ',')) && prev2.is_some_and(|c| c.is_ascii_digit()));
+            let escaped_prefix =
+                from_transcript && matches!(before, Some('n' | 'r' | 't')) && prev2 == Some('\\');
+            let draft_dollar = m.as_str().starts_with('$') && !from_transcript;
+            if inside && !escaped_prefix && !draft_dollar {
                 at = m.start() + line[m.start()..].chars().next().map_or(1, char::len_utf8);
                 continue;
             }
             at = m.end();
             visit(m.as_str());
+        }
+    }
+}
+
+fn for_each_draft_amount(response: &str, visit: impl FnMut(&str)) {
+    for_each_amount(response, false, visit);
+}
+
+const READ_ONLY_TOOLS: [&str; 18] = [
+    "read",
+    "read_file",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "glob",
+    "grep",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+    "ls",
+    "webfetch",
+    "websearch",
+    "web_fetch",
+    "web_search",
+    "search_web",
+    "read_resource",
+    "list_resources",
+];
+
+const SHELL_TOOLS: [&str; 2] = ["bash", "exec"];
+
+fn read_only_tool_allowed(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    READ_ONLY_TOOLS.contains(&lower.as_str())
+}
+
+fn tool_allowed(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    READ_ONLY_TOOLS.contains(&lower.as_str()) || SHELL_TOOLS.contains(&lower.as_str())
+}
+
+fn record_tool_call(
+    tools: &mut std::collections::HashMap<String, Option<String>>,
+    id: Option<&str>,
+    name: Option<&str>,
+) {
+    if let Some(id) = id.filter(|s| !s.is_empty()) {
+        use std::collections::hash_map::Entry;
+        match tools.entry(id.to_string()) {
+            Entry::Vacant(slot) => {
+                slot.insert(name.map(str::to_string));
+            }
+            Entry::Occupied(mut slot) => {
+                // Duplicate call IDs are permanently ambiguous and fail closed.
+                *slot.get_mut() = None;
+            }
+        }
+    }
+}
+
+fn tool_label(line_no: usize, name: &str) -> String {
+    format!("transcript line {line_no} ({name})")
+}
+
+fn result_failed(obj: &Json, require_completed: bool) -> bool {
+    let status = obj.get("status").and_then(Json::as_str);
+    let bad_status = if require_completed {
+        status != Some("completed")
+    } else {
+        status.is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "failed" | "error" | "cancelled" | "aborted" | "timeout"
+            )
+        })
+    };
+    let nonzero_exit = ["exit_code", "exitCode"].into_iter().any(|key| {
+        obj.get(key)
+            .is_some_and(|c| *c != Json::Null && *c != Json::Int(BigInt::from(0)))
+    });
+    obj.get("is_error") == Some(&Json::Bool(true))
+        || obj.get("isError") == Some(&Json::Bool(true))
+        || bad_status
+        || obj.get("error").is_some_and(|e| *e != Json::Null)
+        || nonzero_exit
+}
+
+fn first_non_null<'a>(obj: &'a Json, keys: &[&str]) -> Option<&'a Json> {
+    keys.iter()
+        .find_map(|key| obj.get(key).filter(|value| **value != Json::Null))
+}
+
+fn harvest_text_amounts(
+    text: &str,
+    label: &str,
+    facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+) {
+    for_each_amount(text, true, |written| {
+        if let Some(amount) = Amount::read(written)
+            && seen.insert(amount_key(&amount))
+        {
+            facts.push(Fact {
+                name: label.to_string(),
+                amount,
+            });
+        }
+    });
+}
+
+enum HarvestItem<'a> {
+    Content(&'a Json),
+    Structured(&'a Json),
+}
+
+fn harvest_content_value(
+    value: &Json,
+    label: &str,
+    facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+) {
+    let mut work = vec![HarvestItem::Content(value)];
+    while let Some(item) = work.pop() {
+        let (structured, node) = match item {
+            HarvestItem::Content(node) => (false, node),
+            HarvestItem::Structured(node) => (true, node),
+        };
+        match node {
+            Json::Str(text) => harvest_text_amounts(text, label, facts, seen),
+            Json::Array(items) => {
+                for child in items.iter().rev() {
+                    work.push(if structured {
+                        HarvestItem::Structured(child)
+                    } else {
+                        HarvestItem::Content(child)
+                    });
+                }
+            }
+            Json::Object(pairs) => {
+                if result_failed(node, false)
+                    || matches!(
+                        node.get("type").and_then(Json::as_str),
+                        Some("image" | "audio" | "resource_link")
+                    )
+                {
+                    continue;
+                }
+                if structured {
+                    for (_, child) in pairs.iter().rev() {
+                        work.push(HarvestItem::Structured(child));
+                    }
+                    continue;
+                }
+                if let Some(text) = node.get("text").and_then(Json::as_str) {
+                    harvest_text_amounts(text, label, facts, seen);
+                }
+                for key in ["structured_content", "structuredContent"] {
+                    if let Some(child) = node.get(key) {
+                        work.push(HarvestItem::Structured(child));
+                    }
+                }
+                for key in ["aggregated_output", "output", "content"] {
+                    if let Some(child) = node.get(key) {
+                        work.push(HarvestItem::Content(child));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn harvest_tool_result(
+    obj: &Json,
+    id_key: &str,
+    line_no: usize,
+    tools: &std::collections::HashMap<String, Option<String>>,
+    facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+) {
+    if result_failed(obj, false) {
+        return;
+    }
+    let Some(name) = obj
+        .get(id_key)
+        .and_then(Json::as_str)
+        .and_then(|id| tools.get(id))
+        .and_then(Option::as_deref)
+    else {
+        return;
+    };
+    if !tool_allowed(name) {
+        return;
+    }
+    let label = tool_label(line_no, name);
+    if let Some(content) = first_non_null(obj, &["content", "output"]) {
+        harvest_content_value(content, &label, facts, seen);
+    }
+}
+
+fn register_record_tools(
+    record: &Json,
+    tools: &mut std::collections::HashMap<String, Option<String>>,
+) {
+    match record.get("type").and_then(Json::as_str) {
+        Some("assistant") => {
+            if let Some(Json::Array(blocks)) = record.get("message").and_then(|m| m.get("content"))
+            {
+                for block in blocks {
+                    if block.get("type").and_then(Json::as_str) == Some("tool_use") {
+                        record_tool_call(
+                            tools,
+                            block.get("id").and_then(Json::as_str),
+                            block.get("name").and_then(Json::as_str),
+                        );
+                    }
+                }
+            }
+        }
+        Some("tool_use") => record_tool_call(
+            tools,
+            record.get("id").and_then(Json::as_str),
+            record.get("name").and_then(Json::as_str),
+        ),
+        Some("response_item") => {
+            if let Some(payload) = record.get("payload")
+                && matches!(
+                    payload.get("type").and_then(Json::as_str),
+                    Some("function_call" | "custom_tool_call")
+                )
+            {
+                record_tool_call(
+                    tools,
+                    payload.get("call_id").and_then(Json::as_str),
+                    payload.get("name").and_then(Json::as_str),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn harvest_record(
+    record: &Json,
+    line_no: usize,
+    tools: &std::collections::HashMap<String, Option<String>>,
+    facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+) {
+    match record.get("type").and_then(Json::as_str) {
+        Some("user") => {
+            if let Some(Json::Array(blocks)) = record.get("message").and_then(|m| m.get("content"))
+            {
+                for block in blocks {
+                    if block.get("type").and_then(Json::as_str) == Some("tool_result") {
+                        harvest_tool_result(block, "tool_use_id", line_no, tools, facts, seen);
+                    }
+                }
+            }
+        }
+        Some("tool_result") => {
+            harvest_tool_result(record, "tool_use_id", line_no, tools, facts, seen);
+        }
+        Some("response_item") => {
+            if let Some(payload) = record.get("payload")
+                && matches!(
+                    payload.get("type").and_then(Json::as_str),
+                    Some("function_call_output" | "custom_tool_call_output")
+                )
+            {
+                harvest_tool_result(payload, "call_id", line_no, tools, facts, seen);
+            }
+        }
+        Some("item.completed") => {
+            if let Some(item) = record.get("item")
+                && !result_failed(item, true)
+            {
+                match item.get("type").and_then(Json::as_str) {
+                    Some("command_execution") => {
+                        let label = tool_label(line_no, "command_execution");
+                        if let Some(out) = first_non_null(item, &["aggregated_output", "output"]) {
+                            harvest_content_value(out, &label, facts, seen);
+                        }
+                    }
+                    Some("mcp_tool_call") => {
+                        if let Some(tool) = item.get("tool").and_then(Json::as_str)
+                            && read_only_tool_allowed(tool)
+                            && let Some(result) = first_non_null(item, &["result"])
+                        {
+                            harvest_content_value(result, &tool_label(line_no, tool), facts, seen);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Read a Claude Code or Codex JSONL transcript, harvesting exact dollar
+/// amounts and percentages only from recorded successful canonical read-only
+/// (`READ_ONLY_TOOLS`) and exact shell command (`Bash`, `exec`,
+/// `command_execution`) tool results whose tool call IDs and names are
+/// unambiguous; `mcp_tool_call` accepts exact `READ_ONLY_TOOLS` names only.
+/// User and assistant prose, tool inputs, `toolUseResult` blobs, errors,
+/// write, mutating, namespaced or unrecognised tools and duplicate tool call
+/// IDs are ignored; missing, unreadable, over-deep or malformed JSONL stops
+/// with an error (exit 2).
+pub fn load_facts_from(text: &str) -> Result<Vec<Fact>, String> {
+    let mut records: Vec<(usize, Json)> = Vec::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        if raw_line.trim().is_empty() {
+            continue;
+        }
+        let record = pyjson::loads(raw_line)
+            .map_err(|e| format!("facts-from file: line {line_no}: not valid JSON ({e})"))?;
+        if !matches!(record, Json::Object(_)) {
+            return Err(format!(
+                "facts-from file: line {line_no}: each line must be a JSON object"
+            ));
+        }
+        records.push((line_no, record));
+    }
+    let mut tools: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for (_, record) in &records {
+        register_record_tools(record, &mut tools);
+    }
+    let mut facts: Vec<Fact> = Vec::new();
+    let mut seen: std::collections::HashSet<(BigInt, BigInt, bool)> =
+        std::collections::HashSet::new();
+    for (line_no, record) in &records {
+        harvest_record(record, *line_no, &tools, &mut facts, &mut seen);
+    }
+    Ok(facts)
+}
+
+/// Combine optional explicit `--facts` and transcript `--facts-from` lists
+/// without creating false ambiguity when the transcript repeats an explicit fact.
+pub fn merge_facts(
+    explicit: Option<Vec<Fact>>,
+    transcript: Option<Vec<Fact>>,
+) -> Option<Vec<Fact>> {
+    match (explicit, transcript) {
+        (None, None) => None,
+        (Some(facts), None) | (None, Some(facts)) => Some(facts),
+        (Some(mut facts), Some(transcript)) => {
+            let mut seen: std::collections::HashSet<(BigInt, BigInt, bool)> =
+                facts.iter().map(|f| amount_key(&f.amount)).collect();
+            for fact in transcript {
+                if seen.insert(amount_key(&fact.amount)) {
+                    facts.push(fact);
+                }
+            }
+            Some(facts)
         }
     }
 }
@@ -3343,6 +3716,15 @@ pub struct Args {
     /// is neither a fact nor a shown calculation's result asks for review.
     #[arg(long)]
     facts: Option<String>,
+    /// A Claude Code or Codex JSONL transcript; harvests exact dollar amounts
+    /// and percentages from recorded successful canonical read-only and exact
+    /// shell command (`Bash`, `exec`, `command_execution`) tool results
+    /// (accepting exact canonical read-only names on `mcp_tool_call`, rejecting
+    /// duplicate call IDs, mutating, namespaced or unrecognised tools, user or
+    /// assistant prose, tool inputs and errors) and combines cleanly with
+    /// `--facts` when both are supplied.
+    #[arg(long = "facts-from")]
+    facts_from: Option<String>,
     /// A JSON authorities file; each section of a named Act or ruling id the
     /// draft cites that is not listed asks for review. Other citations are
     /// not checked.
@@ -3412,6 +3794,8 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
         }
     };
     let lists = load_list(args.facts.as_deref(), "facts", load_facts).and_then(|facts| {
+        let from_transcript = load_list(args.facts_from.as_deref(), "facts-from", load_facts_from)?;
+        let facts = merge_facts(facts, from_transcript);
         let authorities = load_list(args.authorities.as_deref(), "authorities", load_authorities)?;
         let client_context = load_list(
             args.client_context.as_deref(),
