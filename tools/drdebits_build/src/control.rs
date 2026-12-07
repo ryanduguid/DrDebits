@@ -845,13 +845,28 @@ fn load_host_policy_from_abs(abs_state: &Path) -> Result<(HostExecutionPolicy, S
 }
 
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> Result<(), Fail> {
+fn durable_replace_file(tmp: &Path, dest: &Path) -> Result<(), Fail> {
+    io_err(std::fs::rename(tmp, dest), "rename", dest)?;
+    let dir = dest.parent().expect("policy file parent directory");
     io_err(File::open(dir).and_then(|d| d.sync_all()), "sync", dir)
 }
 
 #[cfg(windows)]
-fn sync_dir(_dir: &Path) -> Result<(), Fail> {
-    Ok(())
+fn durable_replace_file(tmp: &Path, dest: &Path) -> Result<(), Fail> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let w_tmp = win_acl::wide_path(tmp);
+    let w_dest = win_acl::wide_path(dest);
+    // SAFETY: `w_tmp` and `w_dest` are NUL-terminated UTF-16 paths valid for the call duration.
+    let ok = unsafe {
+        MoveFileExW(
+            w_tmp.as_ptr(),
+            w_dest.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    win_acl::bool_check(ok, "MoveFileExW")
 }
 
 pub fn write_host_policy_file(state_dir: &Path, policy: &HostExecutionPolicy) -> Result<(), Fail> {
@@ -868,8 +883,7 @@ pub fn write_host_policy_file(state_dir: &Path, policy: &HostExecutionPolicy) ->
     let tmp = abs_locked.join(format!("{HOST_POLICY_FILENAME}.tmp"));
     let dest = abs_locked.join(HOST_POLICY_FILENAME);
     write_private_file(&tmp, bytes.as_bytes(), false)?;
-    io_err(std::fs::rename(&tmp, &dest), "rename", &dest)?;
-    sync_dir(&abs_locked)?;
+    durable_replace_file(&tmp, &dest)?;
     verify_state_not_swapped(&abs_locked, identity)?;
     drop(journal_lock);
     Ok(())
@@ -1694,7 +1708,7 @@ mod win_acl {
         }
     }
 
-    fn wide_path(path: &Path) -> Vec<u16> {
+    pub(super) fn wide_path(path: &Path) -> Vec<u16> {
         path.as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
@@ -5449,6 +5463,13 @@ mod tests {
         assert!(sids.is_trusted_sid(ti_psid, true));
         assert!(!sids.is_trusted_sid(ti_psid, false));
         assert!(resolve_abs_no_parent_dot(Path::new("C:state")).is_err());
+        assert!(
+            durable_replace_file(
+                &dir.path().join("missing.tmp"),
+                &dir.path().join("missing.dest")
+            )
+            .is_err()
+        );
         assert!(check_same_identity(WinDirToken(1, 2), WinDirToken(1, 3)).is_err());
         drop(win_acl::LocalSd(std::ptr::null_mut()));
         drop(win_acl::OwnedHandle(std::ptr::null_mut()));
