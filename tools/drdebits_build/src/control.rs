@@ -1654,12 +1654,22 @@ fn verify_journal_envelope(
     Ok(ts)
 }
 
-fn parse_validity_window(m: &BTreeMap<&str, &Json>, label: &str) -> Result<(i64, i64), Fail> {
+fn parse_validity_window(
+    m: &BTreeMap<&str, &Json>,
+    label: &str,
+    record_ts: i64,
+    max_ttl: i64,
+) -> Result<(i64, i64), Fail> {
     let issued_at = require_i64(m["issued_at"], "issued_at")?;
     let expires_at = require_i64(m["expires_at"], "expires_at")?;
-    if issued_at > expires_at {
+    if issued_at != record_ts {
         return Err(Fail::Model(format!(
-            "{label} record issued_at exceeds expires_at"
+            "{label} record issued_at ({issued_at}) does not match timestamp ({record_ts})"
+        )));
+    }
+    if issued_at > expires_at || expires_at > issued_at.saturating_add(max_ttl) {
+        return Err(Fail::Model(format!(
+            "{label} record validity window [{issued_at}, {expires_at}] exceeds {max_ttl}s TTL"
         )));
     }
     Ok((issued_at, expires_at))
@@ -1776,12 +1786,12 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 &[],
                 "STAGED record",
             )?;
-            verify_journal_envelope(&m, state)?;
+            let ts = verify_journal_envelope(&m, state)?;
             let sid = require_hex_field(m["stage_id"], "stage_id")?;
             if state.stages.contains_key(&sid) {
                 return Err(Fail::Model("duplicate stage_id in journal".into()));
             }
-            let (issued_at, expires_at) = parse_validity_window(&m, "STAGED")?;
+            let (issued_at, expires_at) = parse_validity_window(&m, "STAGED", ts, STAGE_TTL_SECS)?;
             state.stages.insert(
                 sid.clone(),
                 StagedEntry {
@@ -1817,7 +1827,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 &[],
                 "GRANTED record",
             )?;
-            verify_journal_envelope(&m, state)?;
+            let ts = verify_journal_envelope(&m, state)?;
             let sid = require_hex_field(m["stage_id"], "stage_id")?;
             let staged = require_staged(&state.stages, &sid)?;
             ensure_not_consumed(&state.consumed_stages, &sid, "stage_id")?;
@@ -1827,8 +1837,8 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                     "duplicate grant_id {grant_id} in journal"
                 )));
             }
-            let (issued_at, expires_at) = parse_validity_window(&m, "GRANTED")?;
-            if issued_at < staged.issued_at || expires_at > staged.expires_at {
+            let (issued_at, expires_at) = parse_validity_window(&m, "GRANTED", ts, GRANT_TTL_SECS)?;
+            if issued_at >= staged.expires_at || expires_at > staged.expires_at {
                 return Err(Fail::Model(
                     "GRANTED validity window escapes STAGED window".into(),
                 ));
@@ -3255,15 +3265,15 @@ mod tests {
         let req_real = pyjson::loads(&std::fs::read_to_string(&req).unwrap()).unwrap();
         let pr = parse_request(&req_real).unwrap();
 
-        let write_stage = |sid: &str| {
+        let write_stage = |sid: &str, ts: i64| {
             let st_p = state_syn.join("stages").join(format!("{sid}.json"));
             let obj = Json::Object(vec![
                 ("schema_version".into(), Json::Int(1.into())),
                 ("stage_id".into(), Json::str_obj(sid)),
                 ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
                 ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("issued_at".into(), Json::Int(100.into())),
-                ("expires_at".into(), Json::Int(1900.into())),
+                ("issued_at".into(), Json::Int(ts.into())),
+                ("expires_at".into(), Json::Int((ts + STAGE_TTL_SECS).into())),
             ]);
             create_stage_file(
                 &st_p,
@@ -3271,8 +3281,8 @@ mod tests {
             )
             .unwrap();
         };
-        write_stage(&sid_a);
-        write_stage(&sid_b);
+        write_stage(&sid_a, 100);
+        write_stage(&sid_b, 101);
 
         let l1 = sign_record(
             vec![
@@ -3309,8 +3319,8 @@ mod tests {
                     "postcondition_hash".into(),
                     Json::str_obj(&pr.postcondition_hash),
                 ),
-                ("issued_at".into(), Json::Int(100.into())),
-                ("expires_at".into(), Json::Int(1900.into())),
+                ("issued_at".into(), Json::Int(101.into())),
+                ("expires_at".into(), Json::Int(1901.into())),
             ],
             &h_l1,
             2,
@@ -3412,27 +3422,36 @@ mod tests {
         drop(jf);
 
         // Journal replay invariants:
-        // STAGED with issued_at > expires_at is rejected.
-        let bad_stage_times = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("STAGED")),
-                ("timestamp".into(), Json::Int(1.into())),
-                ("stage_id".into(), Json::str_obj(&sid_a)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                (
-                    "postcondition_hash".into(),
-                    Json::str_obj(&pr.postcondition_hash),
-                ),
-                ("issued_at".into(), Json::Int(20.into())),
-                ("expires_at".into(), Json::Int(10.into())),
-            ],
-            &z,
-            1,
-        );
-        assert!(parse_journal_text(&format!("{bad_stage_times}\n")).is_err());
+        // STAGED with issued_at > expires_at, issued_at != record_ts, or expires_at > issued_at + STAGE_TTL_SECS is rejected.
+        let mk_stage = |ts: i64, iat: i64, exp: i64| {
+            sign_record(
+                vec![
+                    ("kind".into(), Json::str_obj("STAGED")),
+                    ("timestamp".into(), Json::Int(ts.into())),
+                    ("stage_id".into(), Json::str_obj(&sid_a)),
+                    ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                    ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                    (
+                        "postcondition_hash".into(),
+                        Json::str_obj(&pr.postcondition_hash),
+                    ),
+                    ("issued_at".into(), Json::Int(iat.into())),
+                    ("expires_at".into(), Json::Int(exp.into())),
+                ],
+                &z,
+                1,
+            )
+        };
+        for bad_st in [
+            mk_stage(20, 20, 10),
+            mk_stage(10, 11, 100),
+            mk_stage(10, 9, 100),
+            mk_stage(100, 100, 100 + STAGE_TTL_SECS + 1),
+        ] {
+            assert!(parse_journal_text(&format!("{bad_st}\n")).is_err());
+        }
 
-        // GRANTED referencing nonexistent stage, invalid window, or mismatched operation_hash/stage_hash is rejected.
+        // GRANTED referencing nonexistent stage, invalid window/TTL, timestamp mismatch, or mismatched digests is rejected.
         let orphan_grant = mk_grant(
             3,
             &h_l2,
@@ -3447,7 +3466,7 @@ mod tests {
         let bad_grant_times = mk_grant(
             3,
             &h_l2,
-            102,
+            800,
             &gid_shared,
             &sid_a,
             &pr.operation_hash,
@@ -3455,7 +3474,29 @@ mod tests {
             800,
             702,
         );
-        let grant_escape_ttl = mk_grant(
+        let grant_iat_gt_ts = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            103,
+            703,
+        );
+        let grant_iat_lt_ts = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            101,
+            701,
+        );
+        let grant_over_ttl = mk_grant(
             3,
             &h_l2,
             102,
@@ -3464,7 +3505,29 @@ mod tests {
             &pr.operation_hash,
             &pr.stage_hash,
             102,
+            102 + GRANT_TTL_SECS + 1,
+        );
+        let grant_escape_ttl = mk_grant(
+            3,
+            &h_l2,
+            1500,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            1500,
             1901,
+        );
+        let grant_at_stage_exp = mk_grant(
+            3,
+            &h_l2,
+            1900,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            1900,
+            1900,
         );
         let grant_bad_op = mk_grant(
             3,
@@ -3491,7 +3554,11 @@ mod tests {
         for bad in [
             &orphan_grant,
             &bad_grant_times,
+            &grant_iat_gt_ts,
+            &grant_iat_lt_ts,
+            &grant_over_ttl,
             &grant_escape_ttl,
+            &grant_at_stage_exp,
             &grant_bad_op,
             &grant_bad_st,
         ] {
