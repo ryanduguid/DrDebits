@@ -19,7 +19,7 @@ README's Contributing and maintenance section. Edit guide, reference, behaviour
 test and evaluation sources under `src/`; regenerate their outputs with the
 documented builder. Historical human-recorded evaluation results stay unchanged.
 
-Changes are verified before handoff using the checks under Checks a change must pass in [CONTRIBUTING.md](CONTRIBUTING.md); if a check cannot run, the gap and reason are recorded in the handoff.
+Verification checks before handoff are listed in [CONTRIBUTING.md](CONTRIBUTING.md) (report any skipped check or blocker).
 
 For source currency, run
 `cargo run --manifest-path tools/drdebits_build/Cargo.toml --locked --release -- sources --root .`.
