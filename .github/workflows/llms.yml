@@ -1,0 +1,38 @@
+name: llms
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check-llms:
+    name: Check llms.txt
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check llms.txt
+        env:
+          POLICY_VERSION: "0.9.0"
+          POLICY_SHA256: "d181319a7ac28508f138c138275458185f51a616eb3ba1f1c30cb6b06a431677"
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/release-policy-${POLICY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$archive" \
+            "https://github.com/ryanduguid/release-policy/releases/download/v${POLICY_VERSION}/release-policy-${POLICY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' "$POLICY_SHA256" "$archive" | sha256sum --check --strict -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" release-policy
+          "$RUNNER_TEMP/release-policy" check-llms --repository ryanduguid/DrDebits

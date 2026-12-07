@@ -391,6 +391,30 @@ reviewer resolves it). A file-tool `PreToolUse` hook checks only file-writing
 tools and does not intercept shell writes unless shell tools are restricted
 separately, and exit 0 still requires human review.
 
+### Stage, grant and outbox control for external writes
+
+For state-changing external writes, `drdebits` provides a 5-part local control plane that keeps staging, interactive human approval, pre-dispatch fencing, settlement and crash recovery fail-closed:
+
+```text
+drdebits_build stage --request-from REQUEST.json --state-dir DIR [--json]
+drdebits_build grant STAGE_ID --request-from REQUEST.json --state-dir DIR [--json]
+drdebits_build fence STAGE_ID --request-from REQUEST.json --state-dir DIR [--json]
+drdebits_build settle ATTEMPT_ID --evidence-from EVIDENCE.json --state-dir DIR [--json]
+drdebits_build recover --state-dir DIR [--json]
+```
+
+Every input JSON file must be a single-link (`nlink == 1`) UTF-8 non-symlink regular file without floats, duplicate keys or unknown fields (closed `schema_version: 1` schemas), canonicalised with UTF-8 byte-order object-key sorting (without Unicode NFC normalisation) before domain-separated SHA-256 hashing (`drdebits.control.operation.v1`, `drdebits.control.stage_request.v1`, `drdebits.control.postcondition.v1`, `drdebits.control.evidence.v1`, `drdebits.control.journal_record.v1`):
+
+1. **Request schema (`REQUEST.json`)**: `schema_version` (`1`), `operation` (`system`, `tool`, `tenant`, `environment`, `target_key`), `desired` (`action`, `mutation`, `expected_postcondition`), `facts` and `preconditions` (`target_version`, `constraints`).
+2. **`stage`**: writes an immutable `stages/<stage_id>.json` record (`stage_ttl = 1800` s) and hash-chained `STAGED` entry in `journal.jsonl`, then exits `3` (pending human grant).
+3. **`grant`**: checks the stage under a brief shared lock, releases the lock during interactive terminal confirmation (`stdin` and `stderr` TTYs; never honours `--yes`, `--approve` or environment overrides), escapes control characters in the summary, requires typing `APPROVE <first 8 hex chars of stage_id>`, then re-reads the UTC clock and re-verifies the request, stage integrity, unconsumed status and expiry under an exclusive lock before recording `GRANTED` (`grant_ttl = 600` s capped at stage expiry, monotonic UTC clock `>=` high-water mark).
+4. **`fence`**: consumes the `stage_id` once inside an exclusive flock/lock-protected `journal.jsonl` transaction, checks stage, grant and live `target_version` / constraint preconditions against the staged hash, and appends a durable `PENDING` `OUTBOX` entry returning `attempt_id`, `stage_id`, `grant_id`, `operation_hash` and `stage_hash` before the external write runs.
+5. **`settle` & `recover`**: records `OUTBOX` settlement from an `EVIDENCE.json` (`schema_version`, `attempt_id`, `status`, optional `read_back_verified`, `observed_postcondition`, `non_application_confirmed`, `error_code`). `SUCCEEDED` requires `read_back_verified: true`, no `error_code` and an `observed_postcondition` hash matching `expected_postcondition`; `FAILED` requires `non_application_confirmed: true`, `error_code` and no verified read-back; `OUTCOME_UNKNOWN` freezes retries until a later `SUCCEEDED` or `FAILED` settlement. `recover` inspects all attempts cleanly and exits `3` whilst `PENDING` or `OUTCOME_UNKNOWN` entries remain unresolved.
+
+Exit codes: `0` granted/fenced/succeeded/clean recovery, `1` contract/expiry/precondition block, `2` malformed input, unsafe filesystem permissions, clock rollback, journal tampering or OS failure, `3` pending human grant or unresolved attempt. With `--json`, blocked or pending outcomes without a command payload emit `{"schema_version":1,"status":"BLOCKED"|"PENDING","message":"..."}`.
+
+**Deployment boundary**: the CLI verifies a pre-provisioned private `state_dir` (no `..` components, absolute resolution, no hardlinks, no symlinks or Windows reparse points, Unix `0700` state/`stages` dirs and `0600` `journal.jsonl`/stage files without writable group/other ancestors; Windows protected owner-only DACLs excluding untrusted writable ACEs via handle-based `FILE_FLAG_OPEN_REPARSE_POINT` and `GetSecurityInfo` checks). Because a same-principal CLI cannot isolate credentials or forge-proof approval from an automated agent running as the same OS user, deploy external-write credentials and write access to `state_dir` under a separate trusted principal, mint grants from an independently authenticated human surface and dispatch conditional writes using the verified `target_version` inside that trusted adapter only after `fence` returns exit `0`.
+
 ## Ethical routing and boundary architecture
 
 ```mermaid

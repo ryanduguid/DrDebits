@@ -278,7 +278,9 @@ dependencies = [
  "clap",
  "dns-lookup",
  "fancy-regex",
+ "getrandom 0.4.3",
  "jiff",
+ "libc",
  "num-bigint",
  "num-traits",
  "regex",
@@ -287,6 +289,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
