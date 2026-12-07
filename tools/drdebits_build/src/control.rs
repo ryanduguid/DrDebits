@@ -48,16 +48,15 @@ const DOMAIN_STAGE_REQUEST: &str = "drdebits.control.stage_request.v1";
 const DOMAIN_POSTCONDITION: &str = "drdebits.control.postcondition.v1";
 const DOMAIN_EVIDENCE: &str = "drdebits.control.evidence.v1";
 const DOMAIN_JOURNAL_RECORD: &str = "drdebits.control.journal_record.v1";
+const DOMAIN_HOST_POLICY: &str = "drdebits.control.host_policy.v1";
+const HOST_POLICY_FILENAME: &str = "host-policy.json";
 
 #[derive(clap::Args)]
 pub struct StageArgs {
     /// Path to the versioned stage request JSON file, or '-' to read stdin in memory before persistence.
     #[arg(long)]
     request_from: String,
-    /// Path to the host-owned execution policy JSON file.
-    #[arg(long)]
-    policy: String,
-    /// Path to the pre-provisioned private control state directory.
+    /// Path to the pre-provisioned private control state directory holding `host-policy.json`.
     #[arg(long)]
     state_dir: String,
     /// Print structured JSON output.
@@ -72,10 +71,7 @@ pub struct GrantArgs {
     /// Path to the versioned request JSON file being approved.
     #[arg(long)]
     request_from: String,
-    /// Path to the host-owned execution policy JSON file.
-    #[arg(long)]
-    policy: String,
-    /// Path to the pre-provisioned private control state directory.
+    /// Path to the pre-provisioned private control state directory holding `host-policy.json`.
     #[arg(long)]
     state_dir: String,
     /// Print structured JSON output.
@@ -90,10 +86,7 @@ pub struct FenceArgs {
     /// Path to the live-checked request JSON file at dispatch time, or '-' to read stdin in memory.
     #[arg(long)]
     request_from: String,
-    /// Path to the host-owned execution policy JSON file.
-    #[arg(long)]
-    policy: String,
-    /// Path to the pre-provisioned private control state directory.
+    /// Path to the pre-provisioned private control state directory holding `host-policy.json`.
     #[arg(long)]
     state_dir: String,
     /// Print structured JSON output.
@@ -816,9 +809,48 @@ pub fn parse_host_policy(val: &Json) -> Result<HostExecutionPolicy, Fail> {
     })
 }
 
-pub fn read_host_policy_file(path: &Path) -> Result<HostExecutionPolicy, Fail> {
-    let json = read_strict_json_file(path, "policy")?;
-    parse_host_policy(&json)
+fn host_policy_to_json(policy: &HostExecutionPolicy) -> Result<Json, Fail> {
+    let bound = non_empty_ident_str(&policy.bound_entity, MAX_IDENT_CHARS, "policy.bound_entity")?;
+    let lock_date = match policy.lock_date.as_deref() {
+        Some(d) => Json::str_obj(strict_iso_date_str(d, "policy.lock_date")?.1),
+        None => Json::Null,
+    };
+    Ok(Json::Object(vec![
+        ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
+        ("bound_entity".into(), Json::str_obj(&bound)),
+        ("lock_closed".into(), Json::Bool(policy.lock_closed)),
+        ("lock_date".into(), lock_date),
+        (
+            "require_draft_status".into(),
+            Json::Bool(policy.require_draft_status),
+        ),
+    ]))
+}
+
+fn compute_policy_hash(policy: &HostExecutionPolicy) -> Result<String, Fail> {
+    let canon = canonical_json(&host_policy_to_json(policy)?)?;
+    Ok(domain_sha256(DOMAIN_HOST_POLICY, canon.as_bytes()))
+}
+
+fn load_host_policy_from_abs(abs_state: &Path) -> Result<(HostExecutionPolicy, String), Fail> {
+    let policy_path = abs_state.join(HOST_POLICY_FILENAME);
+    preflight_regular_file(&policy_path, HOST_POLICY_FILENAME)?;
+    let mut f = open_no_follow(&policy_path, true, HOST_POLICY_FILENAME)?;
+    check_open_file_private(&f, &policy_path)?;
+    let text = read_limited_utf8(&mut f, MAX_INPUT_BYTES, HOST_POLICY_FILENAME)?;
+    let json = parse_strict_json_str(&text, HOST_POLICY_FILENAME)?;
+    let policy = parse_host_policy(&json)?;
+    let hash = compute_policy_hash(&policy)?;
+    Ok((policy, hash))
+}
+
+pub fn write_host_policy_file(state_dir: &Path, policy: &HostExecutionPolicy) -> Result<(), Fail> {
+    let abs = resolve_abs_no_parent_dot(state_dir)?;
+    let identity = verify_dir_tree_and_identity(&abs)?;
+    let bytes = format!("{}\n", canonical_json(&host_policy_to_json(policy)?)?);
+    let path = abs.join(HOST_POLICY_FILENAME);
+    write_private_file(&path, bytes.as_bytes(), false)?;
+    verify_state_not_swapped(&abs, identity)
 }
 
 fn check_bound_entity(
@@ -1329,10 +1361,6 @@ fn read_strict_json_input(input: JsonInput<'_>, label: &str) -> Result<Json, Fai
     parse_strict_json_str(&text, label)
 }
 
-fn read_strict_json_file(path: &Path, label: &str) -> Result<Json, Fail> {
-    read_strict_json_input(JsonInput::File(path), label)
-}
-
 #[cfg(unix)]
 fn open_no_follow(path: &Path, read_only: bool, label: &str) -> Result<File, Fail> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -1545,9 +1573,31 @@ pub fn init_private_state_dir(dir: &Path) -> Result<(), Fail> {
 }
 
 #[cfg(unix)]
-fn create_stage_file(path: &Path, content: &[u8]) -> Result<(), Fail> {
-    let mut f = open_create_new_private(path)?;
+fn write_private_file(path: &Path, content: &[u8], create_new_only: bool) -> Result<(), Fail> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut opts = OpenOptions::new();
+    opts.write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    if create_new_only {
+        opts.create_new(true);
+    } else {
+        opts.create(true);
+    }
+    let mut f = io_err(opts.open(path), "create", path)?;
+    io_err(
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)),
+        "chmod",
+        path,
+    )?;
+    check_open_file_private(&f, path)?;
+    if !create_new_only {
+        io_err(f.set_len(0), "truncate", path)?;
+    }
     write_and_sync_file(&mut f, content, "control_stage_sync", path)
+}
+
+#[cfg(unix)]
+fn create_stage_file(path: &Path, content: &[u8]) -> Result<(), Fail> {
+    write_private_file(path, content, true)
 }
 
 #[cfg(windows)]
@@ -2022,22 +2072,32 @@ pub fn init_private_state_dir(dir: &Path) -> Result<(), Fail> {
 }
 
 #[cfg(windows)]
-fn create_stage_file(path: &Path, content: &[u8]) -> Result<(), Fail> {
+fn write_private_file(path: &Path, content: &[u8], create_new_only: bool) -> Result<(), Fail> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-    let mut f = io_err(
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path),
-        "create",
-        path,
-    )?;
+    let mut opts = OpenOptions::new();
+    opts.read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    if create_new_only {
+        opts.create_new(true);
+    } else {
+        opts.create(true);
+    }
+    let mut f = io_err(opts.open(path), "create", path)?;
+    let info = win_acl::handle_file_info(&f, path)?;
+    win_acl::reject_handle_reparse(&info, "private control file")?;
     win_acl::set_owner_only_dacl(path, false)?;
     check_open_file_private(&f, path)?;
+    if !create_new_only {
+        io_err(f.set_len(0), "truncate", path)?;
+    }
     write_and_sync_file(&mut f, content, "control_stage_sync", path)
+}
+
+#[cfg(windows)]
+fn create_stage_file(path: &Path, content: &[u8]) -> Result<(), Fail> {
+    write_private_file(path, content, true)
 }
 
 // --- Journal & outbox state machine ---
@@ -2076,6 +2136,7 @@ struct StagedEntry {
     stage_id: String,
     operation_hash: String,
     stage_hash: String,
+    policy_hash: String,
     postcondition_hash: String,
     issued_at: i64,
     expires_at: i64,
@@ -2087,6 +2148,7 @@ struct GrantedEntry {
     stage_id: String,
     operation_hash: String,
     stage_hash: String,
+    policy_hash: String,
     expires_at: i64,
 }
 
@@ -2098,6 +2160,7 @@ struct OutboxEntry {
     grant_id: String,
     operation_hash: String,
     stage_hash: String,
+    policy_hash: String,
     timestamp: i64,
     status: OutboxStatus,
     evidence_hash: Option<String>,
@@ -2199,16 +2262,21 @@ fn parse_validity_window(
     Ok((issued_at, expires_at))
 }
 
-fn check_digest_pair(
+fn check_digest_triple(
     label: &str,
     expected_op: &str,
     expected_stage: &str,
+    expected_policy: &str,
     actual_op: &str,
     actual_stage: &str,
+    actual_policy: &str,
 ) -> Result<(), Fail> {
-    if actual_op != expected_op || actual_stage != expected_stage {
+    if actual_op != expected_op
+        || actual_stage != expected_stage
+        || actual_policy != expected_policy
+    {
         return Err(Fail::Model(format!(
-            "{label} operation_hash or stage_hash mismatch in journal"
+            "{label} operation_hash, stage_hash or policy_hash mismatch in journal"
         )));
     }
     Ok(())
@@ -2231,19 +2299,23 @@ fn verify_outbox_ownership<'a>(
             entry.grant_id, entry.stage_id
         )));
     }
-    check_digest_pair(
+    check_digest_triple(
         "OUTBOX staged",
         &staged.operation_hash,
         &staged.stage_hash,
+        &staged.policy_hash,
         &entry.operation_hash,
         &entry.stage_hash,
+        &entry.policy_hash,
     )?;
-    check_digest_pair(
+    check_digest_triple(
         "OUTBOX granted",
         &granted.operation_hash,
         &granted.stage_hash,
+        &granted.policy_hash,
         &entry.operation_hash,
         &entry.stage_hash,
+        &entry.policy_hash,
     )?;
     Ok((staged, granted))
 }
@@ -2301,6 +2373,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                     "stage_id",
                     "operation_hash",
                     "stage_hash",
+                    "policy_hash",
                     "postcondition_hash",
                     "issued_at",
                     "expires_at",
@@ -2322,6 +2395,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                     stage_id: sid,
                     operation_hash: require_hex_field(m["operation_hash"], "operation_hash")?,
                     stage_hash: require_hex_field(m["stage_hash"], "stage_hash")?,
+                    policy_hash: require_hex_field(m["policy_hash"], "policy_hash")?,
                     postcondition_hash: require_hex_field(
                         m["postcondition_hash"],
                         "postcondition_hash",
@@ -2343,6 +2417,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                     "stage_id",
                     "operation_hash",
                     "stage_hash",
+                    "policy_hash",
                     "issued_at",
                     "expires_at",
                     "prev_hash",
@@ -2369,18 +2444,22 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
             }
             let operation_hash = require_hex_field(m["operation_hash"], "operation_hash")?;
             let stage_hash = require_hex_field(m["stage_hash"], "stage_hash")?;
-            check_digest_pair(
+            let policy_hash = require_hex_field(m["policy_hash"], "policy_hash")?;
+            check_digest_triple(
                 "GRANTED",
                 &staged.operation_hash,
                 &staged.stage_hash,
+                &staged.policy_hash,
                 &operation_hash,
                 &stage_hash,
+                &policy_hash,
             )?;
             let granted = GrantedEntry {
                 grant_id: grant_id.clone(),
                 stage_id: sid.clone(),
                 operation_hash,
                 stage_hash,
+                policy_hash,
                 expires_at,
             };
             state.grants_by_id.insert(grant_id, granted.clone());
@@ -2398,6 +2477,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                     "grant_id",
                     "operation_hash",
                     "stage_hash",
+                    "policy_hash",
                     "timestamp",
                     "status",
                     "evidence_hash",
@@ -2421,6 +2501,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 grant_id: grant_id.clone(),
                 operation_hash: require_hex_field(m["operation_hash"], "operation_hash")?,
                 stage_hash: require_hex_field(m["stage_hash"], "stage_hash")?,
+                policy_hash: require_hex_field(m["policy_hash"], "policy_hash")?,
                 timestamp: ts,
                 status,
                 evidence_hash: opt_hex_or_null(m["evidence_hash"], "evidence_hash")?,
@@ -2460,6 +2541,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                             || prev.grant_id != grant_id
                             || prev.operation_hash != entry.operation_hash
                             || prev.stage_hash != entry.stage_hash
+                            || prev.policy_hash != entry.policy_hash
                     }) {
                         return Err(Fail::Model(
                             "OUTBOX settlement metadata mismatch against attempt".into(),
@@ -2536,6 +2618,16 @@ fn open_locked_journal(
     Ok((abs, file, parsed))
 }
 
+fn open_locked_state_with_policy(
+    state_dir: &Path,
+    read_only: bool,
+) -> Result<(PathBuf, File, JournalState, HostExecutionPolicy, String), Fail> {
+    let (abs, file, jstate) = open_locked_journal(state_dir, read_only)?;
+    let (policy, policy_hash) = load_host_policy_from_abs(&abs)?;
+    verify_dir_tree_and_identity(&abs)?;
+    Ok((abs, file, jstate, policy, policy_hash))
+}
+
 fn append_journal_record(
     file: &mut File,
     state: &mut JournalState,
@@ -2595,6 +2687,7 @@ fn load_verified_stage_file(
             "stage_id",
             "operation_hash",
             "stage_hash",
+            "policy_hash",
             "issued_at",
             "expires_at",
         ],
@@ -2605,6 +2698,7 @@ fn load_verified_stage_file(
     let matches = require_hex_field(m["stage_id"], "stage_id")? == expected.stage_id
         && require_hex_field(m["operation_hash"], "operation_hash")? == expected.operation_hash
         && require_hex_field(m["stage_hash"], "stage_hash")? == expected.stage_hash
+        && require_hex_field(m["policy_hash"], "policy_hash")? == expected.policy_hash
         && require_i64(m["issued_at"], "issued_at")? == expected.issued_at
         && require_i64(m["expires_at"], "expires_at")? == expected.expires_at;
     if !matches {
@@ -2627,6 +2721,7 @@ fn outbox_payload(entry: &OutboxEntry) -> Json {
             Json::str_obj(&entry.operation_hash),
         ),
         ("stage_hash".into(), Json::str_obj(&entry.stage_hash)),
+        ("policy_hash".into(), Json::str_obj(&entry.policy_hash)),
         ("timestamp".into(), Json::Int(entry.timestamp.into())),
         ("status".into(), Json::str_obj(entry.status.as_str())),
         (
@@ -2679,6 +2774,7 @@ fn record_outbox_entry(
             Json::str_obj(&entry.operation_hash),
         ),
         ("stage_hash".into(), Json::str_obj(&entry.stage_hash)),
+        ("policy_hash".into(), Json::str_obj(&entry.policy_hash)),
         ("timestamp".into(), Json::Int(entry.timestamp.into())),
         ("status".into(), Json::str_obj(entry.status.as_str())),
         (
@@ -2752,6 +2848,7 @@ fn ensure_not_consumed(set: &BTreeSet<String>, id: &str, label: &str) -> Result<
 
 struct StageOpData {
     parsed: ParsedRequest,
+    policy: HostExecutionPolicy,
     now: i64,
     journal_file: File,
     jstate: JournalState,
@@ -2768,23 +2865,30 @@ fn prepare_stage_op(
     stage_id: &str,
     request_input: JsonInput<'_>,
     state_dir: &Path,
-    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     read_only: bool,
 ) -> Result<StageOpPrep, Fail> {
     valid_hex_id(stage_id, "STAGE_ID")?;
     let req_json = read_strict_json_input(request_input, "request")?;
     let parsed = parse_request(&req_json)?;
-    if let Some(refused) = enforce_execution_policy(&req_json, cmd, &parsed, policy)? {
-        return Ok(StageOpPrep::Refused(refused));
-    }
     let now = clock.now_utc()?;
-    let (abs_state, journal_file, jstate) = open_locked_journal(state_dir, read_only)?;
+    let (abs_state, journal_file, jstate, policy, policy_hash) =
+        open_locked_state_with_policy(state_dir, read_only)?;
     jstate.check_hwm(now)?;
     let staged = require_staged(&jstate.stages, stage_id)?.clone();
     load_verified_stage_file(&abs_state, stage_id, &staged)?;
+    if policy_hash != staged.policy_hash {
+        return Ok(StageOpPrep::Refused(blocked_outcome(
+            cmd,
+            "host policy changed since request was staged",
+        )));
+    }
+    if let Some(refused) = enforce_execution_policy(&req_json, cmd, &parsed, &policy)? {
+        return Ok(StageOpPrep::Refused(refused));
+    }
     Ok(StageOpPrep::Ready(Box::new(StageOpData {
         parsed,
+        policy,
         now,
         journal_file,
         jstate,
@@ -2797,18 +2901,18 @@ fn prepare_stage_op(
 fn stage_inner(
     request_input: JsonInput<'_>,
     state_dir: &Path,
-    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
 ) -> Result<Outcome, Fail> {
     let req_json = read_strict_json_input(request_input, "request")?;
     let parsed = parse_request(&req_json)?;
-    if let Some(refused) = enforce_execution_policy(&req_json, "stage", &parsed, policy)? {
+    let now = clock.now_utc()?;
+    let (abs_state, mut journal_file, mut jstate, policy, policy_hash) =
+        open_locked_state_with_policy(state_dir, false)?;
+    jstate.check_hwm(now)?;
+    if let Some(refused) = enforce_execution_policy(&req_json, "stage", &parsed, &policy)? {
         return Ok(refused);
     }
-    let now = clock.now_utc()?;
-    let (abs_state, mut journal_file, mut jstate) = open_locked_journal(state_dir, false)?;
-    jstate.check_hwm(now)?;
     let stage_id = generate_hex_id(entropy, "stage_id")?;
     let expires_at = now.saturating_add(STAGE_TTL_SECS);
     let stage_obj = Json::Object(vec![
@@ -2819,6 +2923,7 @@ fn stage_inner(
             Json::str_obj(&parsed.operation_hash),
         ),
         ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
+        ("policy_hash".into(), Json::str_obj(&policy_hash)),
         ("issued_at".into(), Json::Int(now.into())),
         ("expires_at".into(), Json::Int(expires_at.into())),
     ]);
@@ -2834,6 +2939,7 @@ fn stage_inner(
             Json::str_obj(&parsed.operation_hash),
         ),
         ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
+        ("policy_hash".into(), Json::str_obj(&policy_hash)),
         (
             "postcondition_hash".into(),
             Json::str_obj(&parsed.postcondition_hash),
@@ -2850,6 +2956,7 @@ fn stage_inner(
             Json::str_obj(&parsed.operation_hash),
         ),
         ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
+        ("policy_hash".into(), Json::str_obj(&policy_hash)),
         ("issued_at".into(), Json::Int(now.into())),
         ("expires_at".into(), Json::Int(expires_at.into())),
         ("status".into(), Json::str_obj("STAGED_AWAITING_APPROVAL")),
@@ -2864,36 +2971,22 @@ fn stage_inner(
 pub fn stage_with(
     request_from: &Path,
     state_dir: &Path,
-    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
 ) -> Outcome {
     run_outcome("stage", || {
-        stage_inner(
-            JsonInput::File(request_from),
-            state_dir,
-            policy,
-            clock,
-            entropy,
-        )
+        stage_inner(JsonInput::File(request_from), state_dir, clock, entropy)
     })
 }
 
 pub fn stage_bytes_with(
     request_bytes: &[u8],
     state_dir: &Path,
-    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
 ) -> Outcome {
     run_outcome("stage", || {
-        stage_inner(
-            JsonInput::Bytes(request_bytes),
-            state_dir,
-            policy,
-            clock,
-            entropy,
-        )
+        stage_inner(JsonInput::Bytes(request_bytes), state_dir, clock, entropy)
     })
 }
 
@@ -2901,7 +2994,6 @@ pub fn grant_with(
     stage_id: &str,
     request_from: &Path,
     state_dir: &Path,
-    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
     prompt: &mut dyn ApprovalPrompt,
@@ -2910,6 +3002,7 @@ pub fn grant_with(
         let (now0, summary, phrase) = {
             let StageOpData {
                 parsed,
+                policy,
                 now: now0,
                 journal_file: jf,
                 mut jstate,
@@ -2919,7 +3012,6 @@ pub fn grant_with(
                 stage_id,
                 JsonInput::File(request_from),
                 state_dir,
-                policy,
                 clock,
                 true,
             )? {
@@ -2936,7 +3028,6 @@ pub fn grant_with(
                         stage_id,
                         JsonInput::File(request_from),
                         state_dir,
-                        policy,
                         clock,
                         false,
                     )?
@@ -2949,9 +3040,10 @@ pub fn grant_with(
             (
                 now0,
                 format!(
-                    "{}\n  host_bound_entity: {}\n  stage_id: {stage_id}\n  expires_at: {}",
+                    "{}\n  host_bound_entity: {}\n  policy_hash: {}\n  stage_id: {stage_id}\n  expires_at: {}",
                     parsed.summary,
                     escape_terminal(&policy.bound_entity),
+                    staged.policy_hash,
                     staged.expires_at
                 ),
                 format!("APPROVE {}", &stage_id[..8]),
@@ -2962,6 +3054,7 @@ pub fn grant_with(
         }
         let StageOpData {
             parsed,
+            policy: _,
             now,
             mut journal_file,
             mut jstate,
@@ -2971,7 +3064,6 @@ pub fn grant_with(
             stage_id,
             JsonInput::File(request_from),
             state_dir,
-            policy,
             clock,
             false,
         )? {
@@ -3006,6 +3098,7 @@ pub fn grant_with(
                 Json::str_obj(&staged.operation_hash),
             ),
             ("stage_hash".into(), Json::str_obj(&staged.stage_hash)),
+            ("policy_hash".into(), Json::str_obj(&staged.policy_hash)),
             ("issued_at".into(), Json::Int(now.into())),
             ("expires_at".into(), Json::Int(expires_at.into())),
         ];
@@ -3019,6 +3112,7 @@ pub fn grant_with(
                 "operation_hash".into(),
                 Json::str_obj(&staged.operation_hash),
             ),
+            ("policy_hash".into(), Json::str_obj(&staged.policy_hash)),
             ("issued_at".into(), Json::Int(now.into())),
             ("expires_at".into(), Json::Int(expires_at.into())),
             ("status".into(), Json::str_obj("GRANTED")),
@@ -3035,25 +3129,17 @@ fn fence_inner(
     stage_id: &str,
     request_input: JsonInput<'_>,
     state_dir: &Path,
-    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
 ) -> Result<Outcome, Fail> {
     let StageOpData {
         parsed,
+        policy: _,
         now,
         mut journal_file,
         mut jstate,
         staged,
-    } = match prepare_stage_op(
-        "fence",
-        stage_id,
-        request_input,
-        state_dir,
-        policy,
-        clock,
-        false,
-    )? {
+    } = match prepare_stage_op("fence", stage_id, request_input, state_dir, clock, false)? {
         StageOpPrep::Ready(data) => *data,
         StageOpPrep::Refused(refused) => return Ok(refused),
     };
@@ -3096,6 +3182,7 @@ fn fence_inner(
             grant_id: grant.grant_id,
             operation_hash: staged.operation_hash,
             stage_hash: staged.stage_hash,
+            policy_hash: staged.policy_hash,
             timestamp: now,
             status: OutboxStatus::Pending,
             evidence_hash: None,
@@ -3113,7 +3200,6 @@ pub fn fence_with(
     stage_id: &str,
     request_from: &Path,
     state_dir: &Path,
-    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
 ) -> Outcome {
@@ -3122,7 +3208,6 @@ pub fn fence_with(
             stage_id,
             JsonInput::File(request_from),
             state_dir,
-            policy,
             clock,
             entropy,
         )
@@ -3196,6 +3281,7 @@ fn settle_inner(
             grant_id: last.grant_id,
             operation_hash: last.operation_hash,
             stage_hash: last.stage_hash,
+            policy_hash: last.policy_hash,
             timestamp: now,
             status,
             evidence_hash: Some(evidence_hash),
@@ -3321,11 +3407,9 @@ fn cli_json_input(arg: &str) -> JsonInput<'_> {
 
 pub fn stage_main(args: StageArgs) -> u8 {
     let out = run_outcome("stage", || {
-        let policy = read_host_policy_file(Path::new(&args.policy))?;
         stage_inner(
             cli_json_input(&args.request_from),
             Path::new(&args.state_dir),
-            &policy,
             &SystemClock,
             &OsEntropy,
         )
@@ -3341,13 +3425,11 @@ pub fn grant_main(args: GrantArgs) -> u8 {
                     .into(),
             ));
         }
-        let policy = read_host_policy_file(Path::new(&args.policy))?;
         let mut prompt = TerminalApproval;
         Ok(grant_with(
             &args.stage_id,
             Path::new(&args.request_from),
             Path::new(&args.state_dir),
-            &policy,
             &SystemClock,
             &OsEntropy,
             &mut prompt,
@@ -3358,12 +3440,10 @@ pub fn grant_main(args: GrantArgs) -> u8 {
 
 pub fn fence_main(args: FenceArgs) -> u8 {
     let out = run_outcome("fence", || {
-        let policy = read_host_policy_file(Path::new(&args.policy))?;
         fence_inner(
             &args.stage_id,
             cli_json_input(&args.request_from),
             Path::new(&args.state_dir),
-            &policy,
             &SystemClock,
             &OsEntropy,
         )
@@ -3455,6 +3535,11 @@ mod tests {
             lock_date: None,
             require_draft_status: false,
         }
+    }
+
+    fn init_state_with_sample_policy(dir: &Path) {
+        init_private_state_dir(dir).unwrap();
+        write_host_policy_file(dir, &sample_policy()).unwrap();
     }
 
     fn write_sample_req(dir: &Path, name: &str) -> PathBuf {
@@ -3609,7 +3694,7 @@ mod tests {
             .unwrap(),
             "{\"\u{E000}\":2,\"\u{10000}\":1}"
         );
-        assert!(read_strict_json_file(dir.path(), "req").is_err());
+        assert!(read_strict_json_input(JsonInput::File(dir.path()), "req").is_err());
         assert!(resolve_abs_no_parent_dot(Path::new("")).is_err());
         assert!(resolve_abs_no_parent_dot(Path::new("../bad")).is_err());
         assert!(resolve_abs_no_parent_dot(Path::new("./rel")).is_ok());
@@ -3640,54 +3725,54 @@ mod tests {
     fn fault_injection_evidence_errors_and_control_branches_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("st");
-        init_private_state_dir(&state).unwrap();
+        init_state_with_sample_policy(&state);
         let req = write_sample_req(dir.path(), "req.json");
         let clk = TestClock(Cell::new(500));
         let ent = ConstEntropy("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
-        let pol = sample_policy();
-
         for fault_name in ["control_entropy", "control_read", "control_stage_sync"] {
             arm_fault(fault_name);
             assert_eq!(
-                stage_with(&req, &state, &pol, &clk, &OsEntropy).code,
+                stage_with(&req, &state, &clk, &OsEntropy).code,
                 EXIT_INVALID
             );
         }
 
         let state2 = dir.path().join("st2");
-        init_private_state_dir(&state2).unwrap();
+        init_state_with_sample_policy(&state2);
         for fault_name in ["control_lock", "control_journal_sync"] {
             arm_fault(fault_name);
-            assert_eq!(
-                stage_with(&req, &state2, &pol, &clk, &ent).code,
-                EXIT_INVALID
-            );
+            assert_eq!(stage_with(&req, &state2, &clk, &ent).code, EXIT_INVALID);
         }
+
+        // Missing host-policy.json in state_dir fails closed (EXIT_INVALID).
+        let state_no_pol = dir.path().join("st_no_pol");
+        init_private_state_dir(&state_no_pol).unwrap();
+        assert_eq!(
+            stage_with(&req, &state_no_pol, &clk, &ent).code,
+            EXIT_INVALID
+        );
 
         // Non-regular file & oversized file rejected.
         assert_eq!(
-            stage_with(dir.path(), &state2, &pol, &clk, &ent).code,
+            stage_with(dir.path(), &state2, &clk, &ent).code,
             EXIT_INVALID
         );
         let huge = dir.path().join("huge.json");
         std::fs::write(&huge, vec![b' '; (MAX_INPUT_BYTES + 16) as usize]).unwrap();
-        assert_eq!(
-            stage_with(&huge, &state2, &pol, &clk, &ent).code,
-            EXIT_INVALID
-        );
+        assert_eq!(stage_with(&huge, &state2, &clk, &ent).code, EXIT_INVALID);
 
         // Error clock / entropy / ID checks.
         assert_eq!(
-            stage_with(&req, &state2, &pol, &ErrClock, &OsEntropy).code,
+            stage_with(&req, &state2, &ErrClock, &OsEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(
-            stage_with(&req, &state2, &pol, &clk, &ErrEntropy).code,
+            stage_with(&req, &state2, &clk, &ErrEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(
-            stage_with(&req, &state2, &pol, &clk, &ConstEntropy("bad")).code,
+            stage_with(&req, &state2, &clk, &ConstEntropy("bad")).code,
             EXIT_INVALID
         );
         assert_eq!(
@@ -3695,7 +3780,6 @@ mod tests {
                 "bad",
                 &req,
                 &state2,
-                &pol,
                 &clk,
                 &OsEntropy,
                 &mut FixedPrompt(Ok(true))
@@ -3704,7 +3788,7 @@ mod tests {
             EXIT_INVALID
         );
         assert_eq!(
-            fence_with("bad", &req, &state2, &pol, &clk, &OsEntropy).code,
+            fence_with("bad", &req, &state2, &clk, &OsEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(settle_with("bad", &req, &state2, &clk).code, EXIT_INVALID);
@@ -3760,12 +3844,11 @@ mod tests {
     fn lifecycle_blockers_and_journal_corruption_cases_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("st");
-        init_private_state_dir(&state).unwrap();
+        init_state_with_sample_policy(&state);
         let req = write_sample_req(dir.path(), "req.json");
-        let pol = sample_policy();
         let clk = TestClock(Cell::new(1000));
         let ent = ConstEntropy("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-        let out = stage_with(&req, &state, &pol, &clk, &ent);
+        let out = stage_with(&req, &state, &clk, &ent);
         assert_eq!(out.code, EXIT_PENDING);
 
         let sid = out
@@ -3785,35 +3868,35 @@ mod tests {
         .unwrap();
         let mut ok_p = FixedPrompt(Ok(true));
         assert_eq!(
-            grant_with(&sid, &req2, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid, &req2, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_BLOCKED
         );
         let mut err_p = FixedPrompt(Err(Fail::Harness("no tty".into())));
         assert_eq!(
-            grant_with(&sid, &req, &state, &pol, &clk, &OsEntropy, &mut err_p).code,
+            grant_with(&sid, &req, &state, &clk, &OsEntropy, &mut err_p).code,
             EXIT_INVALID
         );
         let missing = "c".repeat(64);
         assert_eq!(
-            grant_with(&missing, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&missing, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
         assert_eq!(
-            fence_with(&missing, &req, &state, &pol, &clk, &OsEntropy).code,
+            fence_with(&missing, &req, &state, &clk, &OsEntropy).code,
             EXIT_INVALID
         );
 
         // Stage expired before grant -> EXIT_BLOCKED + persists clock.
         clk.0.set(1000 + STAGE_TTL_SECS);
         assert_eq!(
-            grant_with(&sid, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_BLOCKED
         );
 
         // New stage at 5000, grant, fence, then test replay on grant_with(consumed) and settle transitions.
         clk.0.set(5000);
         let ent2 = ConstEntropy("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
-        let s2 = stage_with(&req, &state, &pol, &clk, &ent2);
+        let s2 = stage_with(&req, &state, &clk, &ent2);
         let sid2 = s2
             .payload
             .get("stage_id")
@@ -3822,10 +3905,10 @@ mod tests {
             .unwrap()
             .to_string();
         assert_eq!(
-            grant_with(&sid2, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid2, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_OK
         );
-        let fenced = fence_with(&sid2, &req, &state, &pol, &clk, &OsEntropy);
+        let fenced = fence_with(&sid2, &req, &state, &clk, &OsEntropy);
         assert_eq!(fenced.code, EXIT_OK);
         let aid = fenced
             .payload
@@ -3835,7 +3918,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert_eq!(
-            grant_with(&sid2, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid2, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_BLOCKED
         );
 
@@ -3858,7 +3941,6 @@ mod tests {
         let s3 = stage_with(
             &req,
             &state,
-            &pol,
             &clk,
             &ConstEntropy("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
         );
@@ -3873,7 +3955,7 @@ mod tests {
         let orig = std::fs::read_to_string(&stage_path).unwrap();
         std::fs::write(&stage_path, orig.replace("5000", "5001")).unwrap();
         assert_eq!(
-            grant_with(&sid3, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid3, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
         std::fs::write(&stage_path, orig).unwrap();
@@ -3917,6 +3999,7 @@ mod tests {
                 ("stage_id".into(), Json::str_obj(&"b".repeat(64))),
                 ("operation_hash".into(), Json::str_obj(&"c".repeat(64))),
                 ("stage_hash".into(), Json::str_obj(&"d".repeat(64))),
+                ("policy_hash".into(), Json::str_obj(&"e".repeat(64))),
                 ("issued_at".into(), Json::Int(20.into())),
                 ("expires_at".into(), Json::Int(10.into())),
             ],
@@ -3932,6 +4015,7 @@ mod tests {
                 ("grant_id".into(), Json::str_obj(&"c".repeat(64))),
                 ("operation_hash".into(), Json::str_obj(&"d".repeat(64))),
                 ("stage_hash".into(), Json::str_obj(&"e".repeat(64))),
+                ("policy_hash".into(), Json::str_obj(&"f".repeat(64))),
                 ("timestamp".into(), Json::Int(1.into())),
                 ("status".into(), Json::str_obj("SUCCEEDED")),
                 ("evidence_hash".into(), Json::Null),
@@ -3948,6 +4032,7 @@ mod tests {
                 ("stage_id".into(), Json::str_obj(&"a".repeat(64))),
                 ("operation_hash".into(), Json::str_obj(&"b".repeat(64))),
                 ("stage_hash".into(), Json::str_obj(&"c".repeat(64))),
+                ("policy_hash".into(), Json::str_obj(&"e".repeat(64))),
                 ("postcondition_hash".into(), Json::str_obj(&"d".repeat(64))),
                 ("issued_at".into(), Json::Int(1.into())),
                 ("expires_at".into(), Json::Int(10.into())),
@@ -3969,6 +4054,7 @@ mod tests {
                 ("stage_id".into(), Json::str_obj(&"a".repeat(64))),
                 ("operation_hash".into(), Json::str_obj(&"b".repeat(64))),
                 ("stage_hash".into(), Json::str_obj(&"c".repeat(64))),
+                ("policy_hash".into(), Json::str_obj(&"e".repeat(64))),
                 ("postcondition_hash".into(), Json::str_obj(&"d".repeat(64))),
                 ("issued_at".into(), Json::Int(2.into())),
                 ("expires_at".into(), Json::Int(10.into())),
@@ -3991,7 +4077,7 @@ mod tests {
 
         // Synthetic cross-stage grant reuse, grant digest mismatch, missing STAGED on settle & noop clock persist.
         let state_syn = dir.path().join("st_syn");
-        init_private_state_dir(&state_syn).unwrap();
+        init_state_with_sample_policy(&state_syn);
         let sid_a = "1".repeat(64);
         let sid_b = "2".repeat(64);
         let gid_shared = "3".repeat(64);
@@ -4000,6 +4086,8 @@ mod tests {
         let aid_orphan = "5".repeat(64);
         let h_op = "a".repeat(64);
         let h_req = "b".repeat(64);
+        let h_pol = compute_policy_hash(&sample_policy()).unwrap();
+        let h_pol_bad = "f".repeat(64);
         let h_post = "c".repeat(64);
         let req_real = pyjson::loads(&std::fs::read_to_string(&req).unwrap()).unwrap();
         let pr = parse_request(&req_real).unwrap();
@@ -4011,6 +4099,7 @@ mod tests {
                 ("stage_id".into(), Json::str_obj(sid)),
                 ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
                 ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("policy_hash".into(), Json::str_obj(&h_pol)),
                 ("issued_at".into(), Json::Int(ts.into())),
                 ("expires_at".into(), Json::Int((ts + STAGE_TTL_SECS).into())),
             ]);
@@ -4030,6 +4119,7 @@ mod tests {
                 ("stage_id".into(), Json::str_obj(&sid_a)),
                 ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
                 ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("policy_hash".into(), Json::str_obj(&h_pol)),
                 (
                     "postcondition_hash".into(),
                     Json::str_obj(&pr.postcondition_hash),
@@ -4054,6 +4144,7 @@ mod tests {
                 ("stage_id".into(), Json::str_obj(&sid_b)),
                 ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
                 ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("policy_hash".into(), Json::str_obj(&h_pol)),
                 (
                     "postcondition_hash".into(),
                     Json::str_obj(&pr.postcondition_hash),
@@ -4087,6 +4178,7 @@ mod tests {
                         sid: &str,
                         op: &str,
                         st: &str,
+                        pol_h: &str,
                         iat: i64,
                         exp: i64| {
             sign_record(
@@ -4097,6 +4189,7 @@ mod tests {
                     ("stage_id".into(), Json::str_obj(sid)),
                     ("operation_hash".into(), Json::str_obj(op)),
                     ("stage_hash".into(), Json::str_obj(st)),
+                    ("policy_hash".into(), Json::str_obj(pol_h)),
                     ("issued_at".into(), Json::Int(iat.into())),
                     ("expires_at".into(), Json::Int(exp.into())),
                 ],
@@ -4112,6 +4205,7 @@ mod tests {
                          gid: &str,
                          op: &str,
                          st: &str,
+                         pol_h: &str,
                          status: &str,
                          ev: Option<&str>,
                          err: Option<&str>| {
@@ -4123,6 +4217,7 @@ mod tests {
                     ("grant_id".into(), Json::str_obj(gid)),
                     ("operation_hash".into(), Json::str_obj(op)),
                     ("stage_hash".into(), Json::str_obj(st)),
+                    ("policy_hash".into(), Json::str_obj(pol_h)),
                     ("timestamp".into(), Json::Int(ts.into())),
                     ("status".into(), Json::str_obj(status)),
                     ("evidence_hash".into(), ev.map_or(Json::Null, Json::str_obj)),
@@ -4132,14 +4227,16 @@ mod tests {
                 seq,
             )
         };
-        let l3 = mk_grant(3, &h_l2, 102, &gid_bad, &sid_a, &h_op, &h_req, 102, 702);
+        let l3 = mk_grant(
+            3, &h_l2, 102, &gid_bad, &sid_a, &h_op, &h_req, &h_pol, 102, 702,
+        );
         let syn_j = state_syn.join("journal.jsonl");
         std::fs::write(&syn_j, format!("{l1}\n{l2}\n{l3}\n")).unwrap();
 
         let syn_clk = TestClock(Cell::new(105));
         // sid_a has digest-mismatched GRANTED -> rejected on replay (EXIT_INVALID).
         assert_eq!(
-            fence_with(&sid_a, &req, &state_syn, &pol, &syn_clk, &OsEntropy).code,
+            fence_with(&sid_a, &req, &state_syn, &syn_clk, &OsEntropy).code,
             EXIT_INVALID
         );
 
@@ -4151,6 +4248,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             102,
             702,
         );
@@ -4170,6 +4268,7 @@ mod tests {
                     ("stage_id".into(), Json::str_obj(&sid_a)),
                     ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
                     ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                    ("policy_hash".into(), Json::str_obj(&h_pol)),
                     (
                         "postcondition_hash".into(),
                         Json::str_obj(&pr.postcondition_hash),
@@ -4199,6 +4298,7 @@ mod tests {
             &"9".repeat(64),
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             102,
             702,
         );
@@ -4210,6 +4310,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             800,
             702,
         );
@@ -4221,6 +4322,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             103,
             703,
         );
@@ -4232,6 +4334,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             101,
             701,
         );
@@ -4243,6 +4346,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             102,
             102 + GRANT_TTL_SECS + 1,
         );
@@ -4254,6 +4358,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             1500,
             1901,
         );
@@ -4265,6 +4370,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             1900,
             1900,
         );
@@ -4276,6 +4382,7 @@ mod tests {
             &sid_a,
             &h_op,
             &pr.stage_hash,
+            &h_pol,
             102,
             702,
         );
@@ -4287,6 +4394,19 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &h_req,
+            &h_pol,
+            102,
+            702,
+        );
+        let grant_bad_pol = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            &h_pol_bad,
             102,
             702,
         );
@@ -4300,6 +4420,7 @@ mod tests {
             &grant_at_stage_exp,
             &grant_bad_op,
             &grant_bad_st,
+            &grant_bad_pol,
         ] {
             assert!(parse_journal_text(&format!("{l1}\n{l2}\n{bad}\n")).is_err());
         }
@@ -4313,6 +4434,7 @@ mod tests {
             &sid_b,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             103,
             703,
         );
@@ -4328,6 +4450,7 @@ mod tests {
             &gid_bad,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4341,6 +4464,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4354,6 +4478,7 @@ mod tests {
             &gid_shared,
             &h_op,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4367,6 +4492,21 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &h_req,
+            &h_pol,
+            "PENDING",
+            None,
+            None,
+        );
+        let o_pending_bad_pol = mk_outbox(
+            4,
+            &h_ga1,
+            103,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            &h_pol_bad,
             "PENDING",
             None,
             None,
@@ -4380,6 +4520,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4393,6 +4534,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             Some(&h_post),
             None,
@@ -4406,6 +4548,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "SUCCEEDED",
             Some(&h_post),
             None,
@@ -4415,6 +4558,7 @@ mod tests {
             &o_wrong_stage,
             &o_pending_bad_op,
             &o_pending_bad_st,
+            &o_pending_bad_pol,
             &o_pending_expired,
             &o_pending_extra,
             &o_no_pending,
@@ -4433,6 +4577,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             103,
             703,
         );
@@ -4445,6 +4590,7 @@ mod tests {
             &sid_b,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             103,
             703,
         );
@@ -4458,6 +4604,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4472,6 +4619,7 @@ mod tests {
             &gid_b,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4487,6 +4635,7 @@ mod tests {
             &sid_a,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             105,
             705,
         );
@@ -4499,6 +4648,7 @@ mod tests {
             &gid_bad,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4512,6 +4662,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "PENDING",
             None,
             None,
@@ -4526,6 +4677,7 @@ mod tests {
             &gid_shared,
             &h_op,
             &pr.stage_hash,
+            &h_pol,
             "SUCCEEDED",
             Some(&h_post),
             None,
@@ -4539,6 +4691,21 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &h_req,
+            &h_pol,
+            "SUCCEEDED",
+            Some(&h_post),
+            None,
+        );
+        let o_settle_bad_pol = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            &h_pol_bad,
             "SUCCEEDED",
             Some(&h_post),
             None,
@@ -4552,6 +4719,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "SUCCEEDED",
             Some(&h_post),
             None,
@@ -4565,6 +4733,7 @@ mod tests {
             &gid_b,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "SUCCEEDED",
             Some(&h_post),
             None,
@@ -4578,6 +4747,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "SUCCEEDED",
             None,
             None,
@@ -4591,6 +4761,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "SUCCEEDED",
             Some(&h_post),
             Some("E"),
@@ -4604,6 +4775,7 @@ mod tests {
             &gid_shared,
             &pr.operation_hash,
             &pr.stage_hash,
+            &h_pol,
             "FAILED",
             Some(&h_post),
             None,
@@ -4614,6 +4786,7 @@ mod tests {
             &o_dup_grant,
             &o_settle_bad_op,
             &o_settle_bad_st,
+            &o_settle_bad_pol,
             &o_settle_bad_grant_stage,
             &o_settle_switch_stage,
             &o_settle_no_ev,
@@ -4642,6 +4815,7 @@ mod tests {
             grant_id: gid_shared.clone(),
             operation_hash: pr.operation_hash.clone(),
             stage_hash: pr.stage_hash.clone(),
+            policy_hash: h_pol.clone(),
             timestamp: 103,
             status: OutboxStatus::Pending,
             evidence_hash: None,
@@ -4655,12 +4829,11 @@ mod tests {
 
         // Missing stages/<id>.json fails closed on both grant and fence; direct clock rollbacks fail closed.
         let st_extra = dir.path().join("st_extra");
-        init_private_state_dir(&st_extra).unwrap();
+        init_state_with_sample_policy(&st_extra);
         let ex_clk = TestClock(Cell::new(10_000));
         let ex_s = stage_with(
             &req,
             &st_extra,
-            &pol,
             &ex_clk,
             &ConstEntropy("f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"),
         );
@@ -4675,14 +4848,11 @@ mod tests {
         let ex_sp_bak = dir.path().join("stage_bak.json");
         std::fs::rename(&ex_sp, &ex_sp_bak).unwrap();
         assert_eq!(
-            grant_with(
-                &ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy, &mut ok_p
-            )
-            .code,
+            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
         assert_eq!(
-            fence_with(&ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy).code,
+            fence_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy).code,
             EXIT_INVALID
         );
         std::fs::rename(&ex_sp_bak, &ex_sp).unwrap();
@@ -4702,11 +4872,10 @@ mod tests {
         }
         let rb_clk = TestClock(Cell::new(10_000));
         let st_rb = dir.path().join("st_rb");
-        init_private_state_dir(&st_rb).unwrap();
+        init_state_with_sample_policy(&st_rb);
         let rb_s = stage_with(
             &req,
             &st_rb,
-            &pol,
             &rb_clk,
             &ConstEntropy("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"),
         );
@@ -4724,21 +4893,12 @@ mod tests {
             new_time: 10_499,
         };
         assert_eq!(
-            grant_with(
-                &rb_sid,
-                &req,
-                &st_rb,
-                &pol,
-                &rb_clk,
-                &OsEntropy,
-                &mut rollback_p
-            )
-            .code,
+            grant_with(&rb_sid, &req, &st_rb, &rb_clk, &OsEntropy, &mut rollback_p).code,
             EXIT_INVALID
         );
         rb_clk.0.set(10_500);
         assert_eq!(
-            fence_with(&rb_sid, &req, &st_rb, &pol, &rb_clk, &OsEntropy).code,
+            fence_with(&rb_sid, &req, &st_rb, &rb_clk, &OsEntropy).code,
             EXIT_PENDING
         );
 
@@ -4749,24 +4909,18 @@ mod tests {
             new_time: 10_000 + STAGE_TTL_SECS,
         };
         assert_eq!(
-            grant_with(
-                &ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy, &mut adv_p
-            )
-            .code,
+            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut adv_p).code,
             EXIT_BLOCKED
         );
 
         // Direct clock rollback on stage, grant and settle -> EXIT_INVALID.
         ex_clk.0.set(10_000 + STAGE_TTL_SECS - 1);
         assert_eq!(
-            stage_with(&req, &st_extra, &pol, &ex_clk, &OsEntropy).code,
+            stage_with(&req, &st_extra, &ex_clk, &OsEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(
-            grant_with(
-                &ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy, &mut ok_p
-            )
-            .code,
+            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
         assert_eq!(
@@ -4778,7 +4932,7 @@ mod tests {
         let hard_req = dir.path().join("hard_req.json");
         std::fs::hard_link(&req, &hard_req).unwrap();
         assert_eq!(
-            stage_with(&hard_req, &st_extra, &pol, &ex_clk, &OsEntropy).code,
+            stage_with(&hard_req, &st_extra, &ex_clk, &OsEntropy).code,
             EXIT_INVALID
         );
         let hard_j = dir.path().join("hard_journal.jsonl");
@@ -4802,9 +4956,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("st");
-        init_private_state_dir(&state).unwrap();
+        init_state_with_sample_policy(&state);
         let req = write_sample_req(dir.path(), "req.json");
-        let pol = sample_policy();
         let clk = TestClock(Cell::new(1000));
 
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -4816,6 +4969,25 @@ mod tests {
         assert_eq!(recover_with(&state).code, EXIT_INVALID);
         std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o600)).unwrap();
 
+        // Permissive permissions or symlink on host-policy.json fail closed (EXIT_INVALID).
+        let hp = state.join(HOST_POLICY_FILENAME);
+        std::fs::set_permissions(&hp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            stage_with(&req, &state, &clk, &OsEntropy).code,
+            EXIT_INVALID
+        );
+        std::fs::set_permissions(&hp, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let outside_pol = dir.path().join("outside_pol.json");
+        std::fs::rename(&hp, &outside_pol).unwrap();
+        std::os::unix::fs::symlink(&outside_pol, &hp).unwrap();
+        assert_eq!(
+            stage_with(&req, &state, &clk, &OsEntropy).code,
+            EXIT_INVALID
+        );
+        std::fs::remove_file(&hp).unwrap();
+        write_host_policy_file(&state, &sample_policy()).unwrap();
+
         let parent = dir.path().join("world_parent");
         std::fs::create_dir(&parent).unwrap();
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -4824,7 +4996,7 @@ mod tests {
         let sym_req = dir.path().join("sym_req.json");
         std::os::unix::fs::symlink(&req, &sym_req).unwrap();
         assert_eq!(
-            stage_with(&sym_req, &state, &pol, &clk, &OsEntropy).code,
+            stage_with(&sym_req, &state, &clk, &OsEntropy).code,
             EXIT_INVALID
         );
 
@@ -4840,7 +5012,7 @@ mod tests {
         );
 
         // Symlinked <stage_id>.json stage file is rejected.
-        let staged = stage_with(&req, &state, &pol, &clk, &OsEntropy);
+        let staged = stage_with(&req, &state, &clk, &OsEntropy);
         let sid = staged
             .payload
             .get("stage_id")
@@ -4854,7 +5026,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &sp).unwrap();
         let mut ok_p = FixedPrompt(Ok(true));
         assert_eq!(
-            grant_with(&sid, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
     }
@@ -4920,15 +5092,17 @@ mod tests {
         assert_eq!(find_raw_pii(&safe_float, "request"), None);
 
         let dir = tempfile::tempdir().unwrap();
-        let pol_p = dir.path().join("policy.json");
-        std::fs::write(
-            &pol_p,
-            r#"{"schema_version": 1, "bound_entity": "client-a", "lock_closed": false, "require_draft_status": true, "lock_date": "2026-09-30"}"#,
-        )
-        .unwrap();
-        let parsed_pol = read_host_policy_file(&pol_p).unwrap();
-        assert_eq!(parsed_pol.bound_entity, "client-a");
-        assert_eq!(parsed_pol.lock_date.as_deref(), Some("2026-09-30"));
+        let state = dir.path().join("st");
+        init_private_state_dir(&state).unwrap();
+        let pol = HostExecutionPolicy {
+            bound_entity: "client-a".into(),
+            lock_closed: false,
+            lock_date: Some("2026-09-30".into()),
+            require_draft_status: true,
+        };
+        write_host_policy_file(&state, &pol).unwrap();
+        let (loaded_pol, _) = load_host_policy_from_abs(&state).unwrap();
+        assert_eq!(loaded_pol, pol);
         let pol_no_date = pyjson::loads(
             r#"{"schema_version": 1, "bound_entity": "client-a", "lock_closed": false, "require_draft_status": true}"#,
         )
@@ -4949,17 +5123,9 @@ mod tests {
   "preconditions": {"target_version": 1, "constraints": {}}
 }"#;
         std::fs::write(&req_p, valid_body).unwrap();
-        let state = dir.path().join("st");
-        init_private_state_dir(&state).unwrap();
         let clk = TestClock(Cell::new(1000));
         let ent = ConstEntropy("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-        let pol = HostExecutionPolicy {
-            bound_entity: "client-a".into(),
-            lock_closed: false,
-            lock_date: Some("2026-09-30".into()),
-            require_draft_status: true,
-        };
-        let staged = stage_bytes_with(valid_body.as_bytes(), &state, &pol, &clk, &ent);
+        let staged = stage_bytes_with(valid_body.as_bytes(), &state, &clk, &ent);
         assert_eq!(staged.code, EXIT_PENDING, "{}", staged.message);
         let sid = staged
             .payload
@@ -4968,6 +5134,29 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
+
+        // Weakening host-policy.json mid-approval fails grant post-prompt check with EXIT_BLOCKED.
+        struct WeakenPolicyOnConfirm(PathBuf);
+        impl ApprovalPrompt for WeakenPolicyOnConfirm {
+            fn confirm(&mut self, _: &str, _: &str) -> Result<bool, Fail> {
+                write_host_policy_file(
+                    &self.0,
+                    &HostExecutionPolicy {
+                        bound_entity: "client-a".into(),
+                        lock_closed: false,
+                        lock_date: None,
+                        require_draft_status: false,
+                    },
+                )
+                .unwrap();
+                Ok(true)
+            }
+        }
+        let mut weaken = WeakenPolicyOnConfirm(state.clone());
+        let res_pol = grant_with(&sid, &req_p, &state, &clk, &ent, &mut weaken);
+        assert_eq!(res_pol.code, EXIT_BLOCKED);
+        assert!(res_pol.message.contains("host policy changed"));
+        write_host_policy_file(&state, &pol).unwrap();
 
         struct SwapOnConfirm(PathBuf);
         impl ApprovalPrompt for SwapOnConfirm {
@@ -4980,7 +5169,7 @@ mod tests {
             }
         }
         let mut swap = SwapOnConfirm(req_p.clone());
-        let res = grant_with(&sid, &req_p, &state, &pol, &clk, &ent, &mut swap);
+        let res = grant_with(&sid, &req_p, &state, &clk, &ent, &mut swap);
         assert_eq!(res.code, EXIT_BLOCKED);
     }
 
@@ -5118,7 +5307,7 @@ mod tests {
         assert!(!uncreated.exists());
 
         let state_ok = dir.path().join("st_ok");
-        init_private_state_dir(&state_ok).unwrap();
+        init_state_with_sample_policy(&state_ok);
         let junc = dir.path().join("junc");
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -5131,16 +5320,34 @@ mod tests {
         assert!(win_acl::open_dir_handle_no_follow(&junc).is_err());
         assert!(open_no_follow(&junc, true, "x").is_err());
         assert_eq!(
-            stage_with(
-                &junc,
-                &state_ok,
-                &sample_policy(),
-                &TestClock(Cell::new(100)),
-                &OsEntropy
-            )
-            .code,
+            stage_with(&junc, &state_ok, &TestClock(Cell::new(100)), &OsEntropy).code,
             EXIT_INVALID
         );
+        // Missing or permissive-DACL host-policy.json on Windows fails closed (EXIT_INVALID).
+        let hp_ok = state_ok.join(HOST_POLICY_FILENAME);
+        let req_win = write_sample_req(dir.path(), "req_win.json");
+        let wide_hp: Vec<u16> = hp_ok
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let rc_hp = unsafe {
+            SetNamedSecurityInfoW(
+                wide_hp.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                pacl,
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(rc_hp, 0);
+        assert_eq!(
+            stage_with(&req_win, &state_ok, &TestClock(Cell::new(100)), &OsEntropy).code,
+            EXIT_INVALID
+        );
+        write_host_policy_file(&state_ok, &sample_policy()).unwrap();
         assert_eq!(recover_with(&state_ok).code, EXIT_OK);
 
         let dir_handle = OpenOptions::new()

@@ -14,6 +14,7 @@ use drdebits::control::{
     ApprovalPrompt, Clock, EXIT_BLOCKED, EXIT_INVALID, EXIT_OK, EXIT_PENDING, Entropy,
     GRANT_TTL_SECS, HostExecutionPolicy, STAGE_TTL_SECS, fence_with, grant_with,
     init_private_state_dir, recover_with, settle_with, stage_bytes_with, stage_with,
+    write_host_policy_file,
 };
 use drdebits::error::Fail;
 
@@ -127,21 +128,15 @@ fn write_file(dir: &Path, name: &str, body: &str) -> PathBuf {
     p
 }
 
-fn setup_policy(base: &Path, entity: &str) -> (PathBuf, HostExecutionPolicy) {
+fn setup_policy(state: &Path, entity: &str) -> HostExecutionPolicy {
     let policy = HostExecutionPolicy {
         bound_entity: entity.to_string(),
         lock_closed: false,
         lock_date: None,
         require_draft_status: false,
     };
-    let path = write_file(
-        base,
-        &format!("policy_{entity}.json"),
-        &format!(
-            r#"{{"schema_version": 1, "bound_entity": "{entity}", "lock_closed": false, "require_draft_status": false}}"#
-        ),
-    );
-    (path, policy)
+    write_host_policy_file(state, &policy).unwrap();
+    policy
 }
 
 fn sample_request_json(version: &str, amount: &str, note: &str) -> String {
@@ -176,7 +171,7 @@ fn sample_request_json(version: &str, amount: &str, note: &str) -> String {
 fn full_lifecycle_and_cli_gate_compatibility() {
     let dir = tempfile::tempdir().unwrap();
     let state = setup_state(dir.path());
-    let (policy_path, policy) = setup_policy(dir.path(), "sample-client");
+    let _policy = setup_policy(&state, "sample-client");
     let req = write_file(
         dir.path(),
         "req.json",
@@ -185,7 +180,7 @@ fn full_lifecycle_and_cli_gate_compatibility() {
     let clock = FixedClock::new(1_800_000_000);
     let entropy = SeqEntropy::new(0x11);
 
-    let staged = stage_with(&req, &state, &policy, &clock, &entropy);
+    let staged = stage_with(&req, &state, &clock, &entropy);
     assert_eq!(staged.code, EXIT_PENDING, "{}", staged.message);
     let stage_id = staged
         .payload
@@ -203,7 +198,7 @@ fn full_lifecycle_and_cli_gate_compatibility() {
     assert!(!stage_disk.contains("fictional-practice-01"));
 
     // Fence before human grant must exit 3 (missing grant).
-    let pre_fence = fence_with(&stage_id, &req, &state, &policy, &clock, &entropy);
+    let pre_fence = fence_with(&stage_id, &req, &state, &clock, &entropy);
     assert_eq!(pre_fence.code, EXIT_PENDING);
 
     // CLI grant rejects '--request-from -' (stdin reserved for interactive confirmation) AND non-TTY stdin.
@@ -213,8 +208,6 @@ fn full_lifecycle_and_cli_gate_compatibility() {
             &stage_id,
             "--request-from",
             "-",
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
         ],
@@ -233,8 +226,6 @@ fn full_lifecycle_and_cli_gate_compatibility() {
             &stage_id,
             "--request-from",
             req.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
         ],
@@ -245,22 +236,14 @@ fn full_lifecycle_and_cli_gate_compatibility() {
     // Human interactive confirmation succeeds, surfaces host_bound_entity, and caps grant expiry cleanly.
     let mut prompt = ScriptedPrompt::approve_expected();
     clock.set(1_800_000_100);
-    let granted = grant_with(
-        &stage_id,
-        &req,
-        &state,
-        &policy,
-        &clock,
-        &entropy,
-        &mut prompt,
-    );
+    let granted = grant_with(&stage_id, &req, &state, &clock, &entropy, &mut prompt);
     assert_eq!(granted.code, EXIT_OK, "{}", granted.message);
     assert_eq!(prompt.seen_phrases, vec![phrase]);
     assert!(prompt.seen_summaries[0].contains("host_bound_entity: sample-client"));
 
     // Fence atomically consumes stage + grant and appends PENDING outbox event.
     clock.set(1_800_000_200);
-    let fenced = fence_with(&stage_id, &req, &state, &policy, &clock, &entropy);
+    let fenced = fence_with(&stage_id, &req, &state, &clock, &entropy);
     assert_eq!(fenced.code, EXIT_OK, "{}", fenced.message);
     let attempt_id = fenced
         .payload
@@ -271,7 +254,7 @@ fn full_lifecycle_and_cli_gate_compatibility() {
         .to_string();
 
     // Replay of second fence on consumed stage blocks with exit 1.
-    let replayed = fence_with(&stage_id, &req, &state, &policy, &clock, &entropy);
+    let replayed = fence_with(&stage_id, &req, &state, &clock, &entropy);
     assert_eq!(replayed.code, EXIT_BLOCKED);
 
     // Recovery before settlement classifies unresolved PENDING as outcome_unknown (exit 3).
@@ -321,7 +304,7 @@ fn full_lifecycle_and_cli_gate_compatibility() {
 fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
     let dir = tempfile::tempdir().unwrap();
     let state = setup_state(dir.path());
-    let (_, policy) = setup_policy(dir.path(), "sample-client");
+    let _policy = setup_policy(&state, "sample-client");
     let clock = FixedClock::new(10_000);
     let entropy = SeqEntropy::new(0x41);
 
@@ -342,9 +325,9 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
   "schema_version": 1
 }"#,
     );
-    let s1 = stage_with(&req_a, &state, &policy, &clock, &entropy);
+    let s1 = stage_with(&req_a, &state, &clock, &entropy);
     assert_eq!(s1.code, EXIT_PENDING);
-    let s2 = stage_with(&req_b, &state, &policy, &clock, &entropy);
+    let s2 = stage_with(&req_b, &state, &clock, &entropy);
     assert_eq!(s2.code, EXIT_PENDING);
     assert_eq!(s1.payload.get("stage_hash"), s2.payload.get("stage_hash"));
     assert_eq!(
@@ -373,7 +356,7 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
         "esc.json",
         &sample_request_json("v1", "500.00", r"line\u001b[31mred\rfake"),
     );
-    let s_esc = stage_with(&esc_req, &state, &policy, &clock, &entropy);
+    let s_esc = stage_with(&esc_req, &state, &clock, &entropy);
     assert_eq!(s_esc.code, EXIT_PENDING, "{}", s_esc.message);
     let id_esc = s_esc
         .payload
@@ -384,16 +367,7 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
         .to_string();
     let mut esc_prompt = ScriptedPrompt::approve_expected();
     assert_eq!(
-        grant_with(
-            &id_esc,
-            &esc_req,
-            &state,
-            &policy,
-            &clock,
-            &entropy,
-            &mut esc_prompt
-        )
-        .code,
+        grant_with(&id_esc, &esc_req, &state, &clock, &entropy, &mut esc_prompt).code,
         EXIT_OK
     );
     assert!(
@@ -405,7 +379,7 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
     // Grant capped at stage expiry, and exact boundary now >= expires_at rejects.
     clock.set(10_000 + STAGE_TTL_SECS - 120);
     let mut p = ScriptedPrompt::approve_expected();
-    let g1 = grant_with(&id1, &req_a, &state, &policy, &clock, &entropy, &mut p);
+    let g1 = grant_with(&id1, &req_a, &state, &clock, &entropy, &mut p);
     assert_eq!(g1.code, EXIT_OK);
     assert_eq!(
         g1.payload.get("expires_at"),
@@ -417,14 +391,14 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
     // Grant expiry at now == expires_at fails AND persists expiry HWM.
     clock.set(10_000 + STAGE_TTL_SECS);
     assert_eq!(
-        fence_with(&id1, &req_a, &state, &policy, &clock, &entropy).code,
+        fence_with(&id1, &req_a, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
     // Clock rollback after expiry observation fails with EXIT_INVALID (2).
     clock.set(10_000 + STAGE_TTL_SECS - 1);
     assert_eq!(
-        fence_with(&id2, &req_b, &state, &policy, &clock, &entropy).code,
+        fence_with(&id2, &req_b, &state, &clock, &entropy).code,
         EXIT_INVALID
     );
 
@@ -435,7 +409,7 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
         "c.json",
         &sample_request_json("v2", "500.00", "gamma"),
     );
-    let s3 = stage_with(&req_c, &state, &policy, &clock, &entropy);
+    let s3 = stage_with(&req_c, &state, &clock, &entropy);
     let id3 = s3
         .payload
         .get("stage_id")
@@ -445,22 +419,13 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
         .to_string();
     let mut decline_p = ScriptedPrompt::decline();
     assert_eq!(
-        grant_with(
-            &id3,
-            &req_c,
-            &state,
-            &policy,
-            &clock,
-            &entropy,
-            &mut decline_p
-        )
-        .code,
+        grant_with(&id3, &req_c, &state, &clock, &entropy, &mut decline_p).code,
         EXIT_BLOCKED
     );
 
     let mut p3 = ScriptedPrompt::approve_expected();
     assert_eq!(
-        grant_with(&id3, &req_c, &state, &policy, &clock, &entropy, &mut p3).code,
+        grant_with(&id3, &req_c, &state, &clock, &entropy, &mut p3).code,
         EXIT_OK
     );
     // Changed target_version at fence blocks cleanly.
@@ -471,13 +436,13 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
     );
     clock.set(20_000 + GRANT_TTL_SECS - 1);
     assert_eq!(
-        fence_with(&id3, &req_changed, &state, &policy, &clock, &entropy).code,
+        fence_with(&id3, &req_changed, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
     // Exact boundary grant_issued + GRANT_TTL_SECS blocks.
     clock.set(20_000 + GRANT_TTL_SECS);
     assert_eq!(
-        fence_with(&id3, &req_c, &state, &policy, &clock, &entropy).code,
+        fence_with(&id3, &req_c, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -502,7 +467,7 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
     ] {
         let p_bad = write_file(dir.path(), name, &bad);
         assert_eq!(
-            stage_with(&p_bad, &state, &policy, &clock, &entropy).code,
+            stage_with(&p_bad, &state, &clock, &entropy).code,
             EXIT_INVALID,
             "{name}"
         );
@@ -513,7 +478,7 @@ fn canonicalisation_expiry_clock_rollback_and_replay_invariants() {
 fn concurrent_fence_allows_at_most_one_and_recovery_precedence_holds() {
     let dir = tempfile::tempdir().unwrap();
     let state = setup_state(dir.path());
-    let (_, policy) = setup_policy(dir.path(), "sample-client");
+    let _policy = setup_policy(&state, "sample-client");
     let req = write_file(
         dir.path(),
         "req.json",
@@ -522,7 +487,7 @@ fn concurrent_fence_allows_at_most_one_and_recovery_precedence_holds() {
     let clock = FixedClock::new(50_000);
     let entropy = SeqEntropy::new(0x70);
 
-    let s = stage_with(&req, &state, &policy, &clock, &entropy);
+    let s = stage_with(&req, &state, &clock, &entropy);
     let stage_id = s
         .payload
         .get("stage_id")
@@ -532,16 +497,7 @@ fn concurrent_fence_allows_at_most_one_and_recovery_precedence_holds() {
         .to_string();
     let mut prompt = ScriptedPrompt::approve_expected();
     assert_eq!(
-        grant_with(
-            &stage_id,
-            &req,
-            &state,
-            &policy,
-            &clock,
-            &entropy,
-            &mut prompt
-        )
-        .code,
+        grant_with(&stage_id, &req, &state, &clock, &entropy, &mut prompt).code,
         EXIT_OK
     );
 
@@ -553,13 +509,12 @@ fn concurrent_fence_allows_at_most_one_and_recovery_precedence_holds() {
                 let b = Arc::clone(&barrier);
                 let req_p = req.clone();
                 let st_p = state.clone();
-                let pol_p = policy.clone();
                 let sid = stage_id.clone();
                 scope.spawn(move || {
                     let c = FixedClock::new(50_010);
                     let e = SeqEntropy::new(0x80 + i);
                     b.wait();
-                    fence_with(&sid, &req_p, &st_p, &pol_p, &c, &e).code
+                    fence_with(&sid, &req_p, &st_p, &c, &e).code
                 })
             })
             .collect();
@@ -580,7 +535,7 @@ fn concurrent_fence_allows_at_most_one_and_recovery_precedence_holds() {
 
     // Second stage settles OUTCOME_UNKNOWN -> FAILED; recover mixed precedence 2, 3, 1, 0.
     clock.set(50_020);
-    let s_fail = stage_with(&req, &state, &policy, &clock, &entropy);
+    let s_fail = stage_with(&req, &state, &clock, &entropy);
     assert_eq!(s_fail.code, EXIT_PENDING, "{}", s_fail.message);
     let sid_fail = s_fail
         .payload
@@ -591,10 +546,10 @@ fn concurrent_fence_allows_at_most_one_and_recovery_precedence_holds() {
         .to_string();
     let mut p2 = ScriptedPrompt::approve_expected();
     assert_eq!(
-        grant_with(&sid_fail, &req, &state, &policy, &clock, &entropy, &mut p2).code,
+        grant_with(&sid_fail, &req, &state, &clock, &entropy, &mut p2).code,
         EXIT_OK
     );
-    let f_fail = fence_with(&sid_fail, &req, &state, &policy, &clock, &entropy);
+    let f_fail = fence_with(&sid_fail, &req, &state, &clock, &entropy);
     let aid_fail = f_fail
         .payload
         .get("attempt_id")
@@ -646,7 +601,7 @@ fn concurrent_fence_allows_at_most_one_and_recovery_precedence_holds() {
 fn cli_subcommands_cover_text_and_json_modes() {
     let dir = tempfile::tempdir().unwrap();
     let state = setup_state(dir.path());
-    let (policy_path, _) = setup_policy(dir.path(), "sample-client");
+    let _policy = setup_policy(&state, "sample-client");
     let req_body = sample_request_json("v1", "10.00", "cli");
     let req = write_file(dir.path(), "req.json", &req_body);
 
@@ -656,8 +611,6 @@ fn cli_subcommands_cover_text_and_json_modes() {
             "stage",
             "--request-from",
             "-",
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
         ],
@@ -671,8 +624,6 @@ fn cli_subcommands_cover_text_and_json_modes() {
             "stage",
             "--request-from",
             req.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
             "--json",
@@ -688,6 +639,27 @@ fn cli_subcommands_cover_text_and_json_modes() {
         .unwrap()
         .to_string();
 
+    // Removed caller-selected --policy CLI flag is rejected cleanly.
+    let ext_policy = write_file(
+        dir.path(),
+        "ext_policy.json",
+        r#"{"schema_version": 1, "bound_entity": "other-client", "lock_closed": false, "require_draft_status": false}"#,
+    );
+    let (c_removed, _, err_removed) = bin_run(
+        &[
+            "stage",
+            "--request-from",
+            req.to_str().unwrap(),
+            "--policy",
+            ext_policy.to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_ne!(c_removed, 0);
+    assert!(err_removed.contains("--policy"), "{err_removed}");
+
     // Fence via CLI with missing grant exits 3 in both text and structured JSON modes (including '--request-from -').
     let (c_fence, out_fence, _) = bin_run(
         &[
@@ -695,8 +667,6 @@ fn cli_subcommands_cover_text_and_json_modes() {
             &stage_id,
             "--request-from",
             "-",
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
         ],
@@ -711,8 +681,6 @@ fn cli_subcommands_cover_text_and_json_modes() {
             &stage_id,
             "--request-from",
             req.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
             "--json",
@@ -739,8 +707,6 @@ fn cli_subcommands_cover_text_and_json_modes() {
             &stage_id,
             "--request-from",
             req_mismatch.to_str().unwrap(),
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
             "--json",
@@ -766,8 +732,6 @@ fn cli_subcommands_cover_text_and_json_modes() {
             "stage",
             "--request-from",
             "-",
-            "--policy",
-            policy_path.to_str().unwrap(),
             "--state-dir",
             state.to_str().unwrap(),
         ],
@@ -821,6 +785,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         lock_date: Some("2026-09-30".into()),
         require_draft_status: true,
     };
+    write_host_policy_file(&state, &host_policy).unwrap();
 
     let make_req =
         |name: &str, target_key: &str, mutation: &str, facts: &str, constraints: &str| {
@@ -860,7 +825,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{"total": "440.00"}"#,
         r#"{"bound_entity": "client-b"}"#,
     );
-    let r_ent = stage_with(&wrong_entity, &state, &host_policy, &clock, &entropy);
+    let r_ent = stage_with(&wrong_entity, &state, &clock, &entropy);
     assert_eq!(r_ent.code, EXIT_BLOCKED, "{}", r_ent.message);
     assert!(r_ent.message.contains("cannot override host-bound entity"));
 
@@ -873,7 +838,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
         r#"{}"#,
     );
-    let r_mt = stage_with(&mismatch_target, &state, &host_policy, &clock, &entropy);
+    let r_mt = stage_with(&mismatch_target, &state, &clock, &entropy);
     assert_eq!(r_mt.code, EXIT_BLOCKED, "{}", r_mt.message);
     assert!(r_mt.message.contains("wrong-entity write refused"));
 
@@ -885,7 +850,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
     );
     assert_eq!(
-        stage_with(&mismatch_mut, &state, &host_policy, &clock, &entropy).code,
+        stage_with(&mismatch_mut, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -904,7 +869,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
     ] {
         let p = make_req(name, tk, mut_body, r#"{}"#, r#"{}"#);
         assert_eq!(
-            stage_with(&p, &state, &host_policy, &clock, &entropy).code,
+            stage_with(&p, &state, &clock, &entropy).code,
             EXIT_BLOCKED,
             "{name}"
         );
@@ -925,7 +890,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
     ] {
         let p = make_req(name, tk, mut_body, r#"{}"#, r#"{}"#);
         assert_eq!(
-            stage_with(&p, &state, &host_policy, &clock, &entropy).code,
+            stage_with(&p, &state, &clock, &entropy).code,
             EXIT_INVALID,
             "{name}"
         );
@@ -937,6 +902,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         lock_closed: true,
         ..host_policy.clone()
     };
+    write_host_policy_file(&state, &closed_host_policy).unwrap();
     let omit_constraints_req = make_req(
         "omit_constraints.json",
         r#"{"entity": "client-a"}"#,
@@ -945,14 +911,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
     );
     assert_eq!(
-        stage_with(
-            &omit_constraints_req,
-            &state,
-            &closed_host_policy,
-            &clock,
-            &entropy
-        )
-        .code,
+        stage_with(&omit_constraints_req, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -964,16 +923,10 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{"lock_closed": false}"#,
     );
     assert_eq!(
-        stage_with(
-            &try_open_lock,
-            &state,
-            &closed_host_policy,
-            &clock,
-            &entropy
-        )
-        .code,
+        stage_with(&try_open_lock, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
+    write_host_policy_file(&state, &host_policy).unwrap();
 
     let caller_closed_lock = make_req(
         "caller_closed_lock.json",
@@ -983,7 +936,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{"lock_closed": true}"#,
     );
     assert_eq!(
-        stage_with(&caller_closed_lock, &state, &host_policy, &clock, &entropy).code,
+        stage_with(&caller_closed_lock, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -994,7 +947,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
         r#"{"transaction_date": "2026-10-05"}"#,
     );
-    let r_cd = stage_with(&conflict_dates, &state, &host_policy, &clock, &entropy);
+    let r_cd = stage_with(&conflict_dates, &state, &clock, &entropy);
     assert_eq!(r_cd.code, EXIT_BLOCKED);
     assert!(r_cd.message.contains("conflicting transaction dates"));
 
@@ -1005,7 +958,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
         r#"{}"#,
     );
-    let r_lock = stage_with(&pre_lock, &state, &host_policy, &clock, &entropy);
+    let r_lock = stage_with(&pre_lock, &state, &clock, &entropy);
     assert_eq!(r_lock.code, EXIT_BLOCKED, "{}", r_lock.message);
     assert!(r_lock.message.contains("pre-lock-date write refused"));
 
@@ -1017,7 +970,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{"lock_date": "2026-09-01"}"#,
     );
     assert_eq!(
-        stage_with(&weaker_lock_date, &state, &host_policy, &clock, &entropy).code,
+        stage_with(&weaker_lock_date, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -1031,7 +984,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{"transaction_date": "2026-10-05"}"#,
     );
     assert_eq!(
-        stage_with(&shadowed_date, &state, &host_policy, &clock, &entropy).code,
+        stage_with(&shadowed_date, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -1043,7 +996,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
     );
     assert_eq!(
-        stage_with(&missing_tx_date, &state, &host_policy, &clock, &entropy).code,
+        stage_with(&missing_tx_date, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -1055,7 +1008,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
         r#"{}"#,
     );
-    let r_draft = stage_with(&non_draft_omitted, &state, &host_policy, &clock, &entropy);
+    let r_draft = stage_with(&non_draft_omitted, &state, &clock, &entropy);
     assert_eq!(r_draft.code, EXIT_BLOCKED, "{}", r_draft.message);
     assert!(r_draft.message.contains("draft-by-default"));
 
@@ -1067,7 +1020,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{"require_draft_status": false}"#,
     );
     assert_eq!(
-        stage_with(&non_draft_weaken, &state, &host_policy, &clock, &entropy).code,
+        stage_with(&non_draft_weaken, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
@@ -1079,7 +1032,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
     );
     assert_eq!(
-        stage_with(&bad_status_type, &state, &host_policy, &clock, &entropy).code,
+        stage_with(&bad_status_type, &state, &clock, &entropy).code,
         EXIT_INVALID
     );
 
@@ -1091,7 +1044,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{}"#,
         r#"{"existing_bill_keys": ["sup-01-inv-9042"]}"#,
     );
-    let r_dup = stage_with(&dup_key, &state, &host_policy, &clock, &entropy);
+    let r_dup = stage_with(&dup_key, &state, &clock, &entropy);
     assert_eq!(r_dup.code, EXIT_PENDING, "{}", r_dup.message);
     assert_eq!(
         r_dup.payload.get("status").and_then(|v| v.as_str()),
@@ -1107,7 +1060,6 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
                 r#"{"duplicate_detected": true}"#,
             ),
             &state,
-            &host_policy,
             &clock,
             &entropy
         )
@@ -1134,7 +1086,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
             con_json,
         );
         assert_eq!(
-            stage_with(&p, &state, &host_policy, &clock, &entropy).code,
+            stage_with(&p, &state, &clock, &entropy).code,
             EXIT_INVALID,
             "{name}"
         );
@@ -1222,8 +1174,8 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
             r#"{}"#,
         );
         let bytes = std::fs::read(&pii_req).unwrap();
-        let res_mem = stage_bytes_with(&bytes, &state, &host_policy, &clock, &entropy);
-        let res = stage_with(&pii_req, &state, &host_policy, &clock, &entropy);
+        let res_mem = stage_bytes_with(&bytes, &state, &clock, &entropy);
+        let res = stage_with(&pii_req, &state, &clock, &entropy);
         for outcome in [&res_mem, &res] {
             assert_eq!(outcome.code, EXIT_BLOCKED, "{label}: {}", outcome.message);
             assert!(
@@ -1269,7 +1221,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
             bad_c,
         );
         assert_eq!(
-            stage_with(&bad_req, &state, &host_policy, &clock, &entropy).code,
+            stage_with(&bad_req, &state, &clock, &entropy).code,
             EXIT_INVALID,
             "{name}"
         );
@@ -1277,7 +1229,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
 
     // 7. Properly masked PII (including pure mask on name + masked digits + safe decimal amounts)
     //    and valid post-lock-date DRAFT bound-entity request succeeds end-to-end;
-    //    host policy tightening between stage and fence blocks fence fail-closed;
+    //    host policy drift (tightening OR weakening) between stage/grant and fence blocks fail-closed;
     //    evidence carrying raw PII fails settle before journal write.
     let valid = make_req(
         "valid_masked.json",
@@ -1286,7 +1238,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         r#"{"tfn": "[REDACTED]", "bsb": "***-000", "contact_name": "****", "amount": "123456789.00", "epoch": "1850000000", "items": ["ok"], "extra": null}"#,
         r#"{"bound_entity": "client-a", "lock_closed": false, "lock_date": "2026-09-30", "require_draft_status": true, "existing_bill_keys": ["other-bill"]}"#,
     );
-    let staged = stage_with(&valid, &state, &host_policy, &clock, &entropy);
+    let staged = stage_with(&valid, &state, &clock, &entropy);
     assert_eq!(staged.code, EXIT_PENDING, "{}", staged.message);
     let stage_id = staged
         .payload
@@ -1296,7 +1248,7 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         .unwrap()
         .to_string();
 
-    // Grant & fence reject a swapped request violating execution policy or tightened host policy.
+    // Grant & fence reject a swapped request violating execution policy or drifted host policy.
     let swapped = make_req(
         "swapped_bad.json",
         r#"{"entity": "client-b"}"#,
@@ -1306,53 +1258,68 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
     );
     let mut prompt = ScriptedPrompt::approve_expected();
     assert_eq!(
-        grant_with(
-            &stage_id,
-            &swapped,
-            &state,
-            &host_policy,
-            &clock,
-            &entropy,
-            &mut prompt
-        )
-        .code,
+        grant_with(&stage_id, &swapped, &state, &clock, &entropy, &mut prompt).code,
         EXIT_BLOCKED
     );
     assert_eq!(
-        fence_with(&stage_id, &swapped, &state, &host_policy, &clock, &entropy).code,
+        fence_with(&stage_id, &swapped, &state, &clock, &entropy).code,
         EXIT_BLOCKED
     );
 
-    let g = grant_with(
-        &stage_id,
-        &valid,
-        &state,
-        &host_policy,
-        &clock,
-        &entropy,
-        &mut prompt,
-    );
-    assert_eq!(g.code, EXIT_OK, "{}", g.message);
-
-    // If the deploying host advances lock_date past transaction_date before dispatch, fence fails closed!
-    let tightened_policy = HostExecutionPolicy {
-        lock_date: Some("2026-10-02".into()),
+    // Weakening host-policy.json between stage and grant blocks grant fail-closed.
+    let weakened_between_stage_and_grant = HostExecutionPolicy {
+        lock_date: None,
+        require_draft_status: false,
         ..host_policy.clone()
     };
+    write_host_policy_file(&state, &weakened_between_stage_and_grant).unwrap();
+    let r_grant_drift = grant_with(&stage_id, &valid, &state, &clock, &entropy, &mut prompt);
     assert_eq!(
-        fence_with(
-            &stage_id,
-            &valid,
-            &state,
-            &tightened_policy,
-            &clock,
-            &entropy
-        )
-        .code,
-        EXIT_BLOCKED
+        r_grant_drift.code, EXIT_BLOCKED,
+        "{}",
+        r_grant_drift.message
     );
+    assert!(
+        r_grant_drift
+            .message
+            .contains("host policy changed since request was staged")
+    );
+    write_host_policy_file(&state, &host_policy).unwrap();
 
-    let f = fence_with(&stage_id, &valid, &state, &host_policy, &clock, &entropy);
+    let g = grant_with(&stage_id, &valid, &state, &clock, &entropy, &mut prompt);
+    assert_eq!(g.code, EXIT_OK, "{}", g.message);
+
+    // If host-policy.json drifts (either tightened or weakened) between grant and fence, fence fails closed!
+    for drifted in [
+        HostExecutionPolicy {
+            lock_date: Some("2026-10-02".into()),
+            ..host_policy.clone()
+        },
+        HostExecutionPolicy {
+            require_draft_status: false,
+            ..host_policy.clone()
+        },
+        HostExecutionPolicy {
+            bound_entity: "client-b".into(),
+            ..host_policy.clone()
+        },
+    ] {
+        write_host_policy_file(&state, &drifted).unwrap();
+        let r_fence_drift = fence_with(&stage_id, &valid, &state, &clock, &entropy);
+        assert_eq!(
+            r_fence_drift.code, EXIT_BLOCKED,
+            "{}",
+            r_fence_drift.message
+        );
+        assert!(
+            r_fence_drift
+                .message
+                .contains("host policy changed since request was staged")
+        );
+    }
+    write_host_policy_file(&state, &host_policy).unwrap();
+
+    let f = fence_with(&stage_id, &valid, &state, &clock, &entropy);
     assert_eq!(f.code, EXIT_OK, "{}", f.message);
     let attempt_id = f
         .payload
@@ -1373,5 +1340,95 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
     assert_eq!(
         settle_with(&attempt_id, &pii_ev, &state, &clock).code,
         EXIT_BLOCKED
+    );
+}
+
+#[test]
+fn state_anchored_host_policy_missing_hardlink_and_tamper_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = setup_state(dir.path());
+    let clock = FixedClock::new(1_860_000_000);
+    let entropy = SeqEntropy::new(0xc0);
+    let req = write_file(
+        dir.path(),
+        "req.json",
+        &sample_request_json("v1", "100.00", "anchored"),
+    );
+
+    // 1. Missing <state_dir>/host-policy.json fails closed (EXIT_INVALID) on both API and CLI.
+    assert_eq!(
+        stage_with(&req, &state, &clock, &entropy).code,
+        EXIT_INVALID
+    );
+    let (cli_missing, _, err_missing) = bin_run(
+        &[
+            "stage",
+            "--request-from",
+            req.to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(cli_missing, i32::from(EXIT_INVALID), "{err_missing}");
+    assert!(err_missing.contains("host-policy.json"), "{err_missing}");
+
+    // 2. Extra hardlink to <state_dir>/host-policy.json (nlink > 1) fails closed (EXIT_INVALID).
+    let policy = setup_policy(&state, "sample-client");
+    let alias = dir.path().join("host-policy-hardlink.json");
+    std::fs::hard_link(state.join("host-policy.json"), &alias).unwrap();
+    assert_eq!(
+        stage_with(&req, &state, &clock, &entropy).code,
+        EXIT_INVALID
+    );
+    std::fs::remove_file(&alias).unwrap();
+
+    // 3. Stage, grant and fence bind identical policy_hash end-to-end.
+    let staged = stage_with(&req, &state, &clock, &entropy);
+    assert_eq!(staged.code, EXIT_PENDING, "{}", staged.message);
+    let stage_id = staged
+        .payload
+        .get("stage_id")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    let staged_policy_hash = staged
+        .payload
+        .get("policy_hash")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(staged_policy_hash.len(), 64);
+
+    let mut prompt = ScriptedPrompt::approve_expected();
+    let granted = grant_with(&stage_id, &req, &state, &clock, &entropy, &mut prompt);
+    assert_eq!(granted.code, EXIT_OK, "{}", granted.message);
+    assert_eq!(
+        granted.payload.get("policy_hash").and_then(|v| v.as_str()),
+        Some(staged_policy_hash.as_str())
+    );
+
+    // 4. Weakening <state_dir>/host-policy.json before fence blocks even when request matches.
+    write_host_policy_file(
+        &state,
+        &HostExecutionPolicy {
+            lock_date: Some("2020-01-01".into()),
+            ..policy.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fence_with(&stage_id, &req, &state, &clock, &entropy).code,
+        EXIT_BLOCKED
+    );
+
+    write_host_policy_file(&state, &policy).unwrap();
+    let fenced = fence_with(&stage_id, &req, &state, &clock, &entropy);
+    assert_eq!(fenced.code, EXIT_OK, "{}", fenced.message);
+    assert_eq!(
+        fenced.payload.get("policy_hash").and_then(|v| v.as_str()),
+        Some(staged_policy_hash.as_str())
     );
 }
