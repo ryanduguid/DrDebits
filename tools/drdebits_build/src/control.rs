@@ -989,7 +989,8 @@ mod win_acl {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+        CloseHandle, ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, GetLastError, HANDLE, HLOCAL,
+        INVALID_HANDLE_VALUE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
         GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT, SetNamedSecurityInfoW,
@@ -1006,9 +1007,7 @@ mod win_acl {
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
     };
-    use windows_sys::Win32::System::SystemServices::{
-        ACCESS_ALLOWED_ACE_TYPE, GENERIC_ALL, GENERIC_WRITE,
-    };
+    use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     struct LocalSd(PSECURITY_DESCRIPTOR);
@@ -1060,7 +1059,7 @@ mod win_acl {
             .collect()
     }
 
-    struct TrustedSids {
+    pub(super) struct TrustedSids {
         user_buf: Vec<u8>,
         owner_buf: Vec<u8>,
         system_buf: Vec<u8>,
@@ -1068,7 +1067,7 @@ mod win_acl {
     }
 
     impl TrustedSids {
-        fn user_psid(&self) -> PSID {
+        pub(super) fn user_psid(&self) -> PSID {
             // SAFETY: `user_buf` holds a `TOKEN_USER` retrieved from `GetTokenInformation`.
             unsafe { (*(self.user_buf.as_ptr() as *const TOKEN_USER)).User.Sid }
         }
@@ -1239,6 +1238,7 @@ mod win_acl {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn trusted_sids_for_test() -> Result<TrustedSids, Fail> {
         trusted_sids()
     }
@@ -1369,12 +1369,16 @@ fn check_open_file_private(file: &File, path: &Path) -> Result<(), Fail> {
 }
 
 #[cfg(windows)]
-fn verify_dir_tree_and_identity(abs_state: &Path) -> Result<(), Fail> {
-    win_acl::verify_dir_tree_win(abs_state)
+struct WinDirToken;
+
+#[cfg(windows)]
+fn verify_dir_tree_and_identity(abs_state: &Path) -> Result<WinDirToken, Fail> {
+    win_acl::verify_dir_tree_win(abs_state)?;
+    Ok(WinDirToken)
 }
 
 #[cfg(windows)]
-fn verify_state_not_swapped(abs_state: &Path, _: ()) -> Result<(), Fail> {
+fn verify_state_not_swapped(abs_state: &Path, _: WinDirToken) -> Result<(), Fail> {
     win_acl::verify_dir_tree_win(abs_state)
 }
 
@@ -3408,6 +3412,7 @@ mod tests {
         );
         let mut raw_ace: *mut core::ffi::c_void = std::ptr::null_mut();
         assert_ne!(unsafe { GetAce(bad_pacl, 0, &mut raw_ace) }, 0);
+        // SAFETY: `raw_ace` points to the single ACE inside `bad_ace_acl`.
         unsafe {
             (*(raw_ace as *mut ACE_HEADER)).AceType = 1;
         }
