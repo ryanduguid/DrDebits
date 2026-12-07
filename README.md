@@ -321,12 +321,18 @@ rewrite that adds one or changes a paragraph to hold one blocks.
 recorded Claude Code (`tool_result` blocks) and Codex (`function_call_output`,
 `custom_tool_call_output`, `command_execution` and `mcp_tool_call` results)
 JSONL tool results, then runs the same `--facts` check against the draft. It
+accepts only read-only built-ins (`Read`, `read_file`, `view_file`, `glob`,
+`grep`, `ls`, `web_fetch`, `web_search` and resource readers), shell command
+outputs (`Bash`, `exec` and `command_execution`) and structured lowercase
+read-only MCP or custom query tools (`get_*`, `fetch_*`, `read_*`, `list_*`,
+`lookup_*`, `search_*`, `find_*`, `query_*`, `inspect_*` and `view_*` with no
+mutating or execution segment), rejecting write, mutating, unrecognised,
+missing, unmatched, duplicated call-ID or unsafe tool names by default. It
 skips user and assistant draft prose, tool arguments and inputs, `toolUseResult`
-blobs, failed or errored tool calls (`is_error`, `isError`, failed statuses,
-non-null errors and non-zero exit codes) and file-write tools (`Write`, `Edit`,
-`MultiEdit`, `NotebookEdit`, `apply_patch`, `write_file`, `edit_file` and
-`ledger_write`), ignores missing, unmatched or untrusted tool names and never opens paths named
-inside the transcript. Amounts are read whole by the same rule as `--facts`, so
+blobs and failed or errored tool calls (`is_error`, `isError`, failed or
+incomplete statuses, non-null errors and non-zero exit codes), and never
+opens paths named inside the transcript. Amounts are read whole by the same
+rule as `--facts`, so
 plain numbers, foreign-currency prefixes such as `US$100`, scaled text such as
 `$1.2 million` and rounded or unshown sums are never harvested or treated as
 traced; DrDebits' exact arithmetic and rounding refusal stay unchanged. When

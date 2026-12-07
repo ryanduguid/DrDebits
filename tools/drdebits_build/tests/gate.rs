@@ -9768,6 +9768,33 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"tool_use","id":"w_colon","name":"fs:write_file"}"#,
         r#"{"type":"tool_use","id":"w_dot","name":"fs.edit_file"}"#,
         r#"{"type":"tool_use","id":"w_mix","name":"mcp__v1.srv__fs:apply_patch"}"#,
+        r#"{"type":"tool_use","id":"ro_view","name":"view_file"}"#,
+        r#"{"type":"tool_use","id":"ro_hyphen","name":"mcp__xero__get-tax"}"#,
+        // Blocker B1: duplicate call IDs (Write->Read, Read->result->Write, Codex function/custom, cross-format).
+        r#"{"type":"tool_use","id":"dup_wr","name":"Write"}"#,
+        r#"{"type":"tool_use","id":"dup_wr","name":"Read"}"#,
+        r#"{"type":"tool_use","id":"dup_rw","name":"Read"}"#,
+        r#"{"type":"tool_result","tool_use_id":"dup_rw","content":"Skip early read before later reuse $730"}"#,
+        r#"{"type":"tool_use","id":"dup_rw","name":"Write"}"#,
+        r#"{"type":"tool_result","tool_use_id":"dup_rw","content":"Skip late dup result $729"}"#,
+        r#"{"type":"tool_result","tool_use_id":"dup_wr","content":"Skip write-then-read dup $731"}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"dup_fc","name":"get_ledger","arguments":"{}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"dup_fc","name":"apply_patch","input":"x"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"dup_fc","output":"Skip dup fc $728"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"dup_fc","output":"Skip dup custom $727"}}"#,
+        r#"{"type":"tool_use","id":"dup_cross","name":"Read"}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"dup_cross","name":"Bash","arguments":"{}"}}"#,
+        r#"{"type":"tool_result","tool_use_id":"dup_cross","content":"Skip cross tool_result $726"}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"dup_cross","output":"Skip cross function_call_output $725"}}"#,
+        // Blocker B2: fail-closed non-allowlisted / mutating / exec / unknown tools.
+        r#"{"type":"tool_use","id":"bad_upd","name":"mcp__xero__update_invoice"}"#,
+        r#"{"type":"tool_use","id":"bad_create","name":"create_invoice"}"#,
+        r#"{"type":"tool_use","id":"bad_unknown","name":"unknown_tool"}"#,
+        r#"{"type":"tool_result","tool_use_id":"ro_view","content":"View builtin $110.00"}"#,
+        r#"{"type":"tool_result","tool_use_id":"ro_hyphen","content":"Hyphen get-tax $112.00"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_upd","content":"Skip tool_use update_invoice $723"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_create","content":"Skip create_invoice $718"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_unknown","content":"Skip unknown_tool $716"}"#,
         r#"{"type":"tool_result","tool_use_id":"s1","content":{"content":[{"type":"text","text":"Alpha $101.00; \\r$102.00; \\t$103.00; $$104; a1$105; x10%; $101.00; \\n13.5% \\r14.5% \\t15.5%; $0 and $0.00"},{"type":"audio","data":"$999"},{"type":"resource_link","uri":"file:///$888"},null,42],"structuredContent":{"nested":[{"val":"$106.00"},true,null],"bad_err":{"isError":true,"error":"Failed $747"},"bad_status":{"status":"FAILED","text":"$746"},"bad_exit":{"exitCode":1,"text":"$745"},"bad_media":{"type":"image","text":"$744"}},"structured_content":{"rate":"12.5%"}}}"#,
         r#"{"type":"tool_result","tool_use_id":"s1","content":null,"output":"Fallback tool $402.00"}"#,
         unicode_prose,
@@ -9802,9 +9829,11 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"user","message":{"content":[{"type":"text","text":"Ignore $769"}]}}"#,
         // Codex response_item edge cases.
         r#"{"type":"response_item"}"#,
-        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc1","name":"exec_sql","input":"$768"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc1","name":"lookup_tax","input":"$768"}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc1","output":[{"type":"input_text","text":"Beta $201.00"},123]}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc1","status":"error","output":"Skip $767"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc_exec_sql","name":"exec_sql","input":"SELECT 1"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc_exec_sql","output":"Skip exec_sql $724"}}"#,
         r#"{"type":"response_item","payload":{"type":"function_call","call_id":"fc_w","name":"ledger_write","arguments":"$766"}}"#,
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"fc_w","output":"Skip ledger_write $766"}}"#,
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"unknown_call","output":"Skip unknown call $753"}}"#,
@@ -9820,6 +9849,14 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","result":{"output":"Delta $401.00","exit_code":0},"error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"Write","result":"Skip write $764","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fs:write_file","result":"Skip colon mcp $733","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__xero__update_invoice","result":"Skip mcp update_invoice $722","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__fs__delete_file","result":"Skip mcp delete_file $721","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__xero__get_or_update","result":"Skip mcp get_or_update $720","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__srv__getDelete","result":"Skip mcp getDelete $719","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"post_journal","result":"Skip mcp post_journal $717","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"unknown_tool","result":"Skip mcp unknown_tool $713","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"get_","result":"Skip mcp empty tail $715","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"get","result":"Skip mcp single verb $714","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","result":"Skip omitted mcp tool $751","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":123,"result":"Skip int mcp tool $750","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":null,"result":"Skip null mcp tool $749","error":null,"status":"completed"}}"#,
@@ -9832,7 +9869,7 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
     .join("\n");
 
     let harvested = load_facts_from(&transcript).unwrap();
-    let check_text = "- $101.00, $102.00, $103.00, 13.5%, 14.5%, 15.5%, $0, $106.00, 12.5%, $402.00, $107.00, $109.00, $108.00, $201.00, $302.00, $301.00, $401.00.";
+    let check_text = "- $101.00, $102.00, $103.00, 13.5%, 14.5%, 15.5%, $0, $106.00, 12.5%, $402.00, $107.00, $109.00, $108.00, $110.00, $112.00, $201.00, $302.00, $301.00, $401.00.";
     let mut report = check(check_text, &conclusions());
     check_facts(check_text, &harvested, &mut report);
     assert!(
@@ -9847,7 +9884,9 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         "$771", "$770", "$769", "$768", "$767", "$766", "$765", "$764", "$763", "$762", "$758",
         "$757", "$756", "$755", "$754", "$753", "$752", "$751", "$750", "$749", "$748", "$747",
         "$746", "$745", "$744", "$743", "$742", "$741", "$740", "$739", "$738", "$737", "$736",
-        "$735", "$734", "$733", "$732", "$111",
+        "$735", "$734", "$733", "$732", "$731", "$730", "$729", "$728", "$727", "$726", "$725",
+        "$724", "$723", "$722", "$721", "$720", "$719", "$718", "$717", "$716", "$715", "$714",
+        "$713", "$111",
     ] {
         let mut r = check(skipped, &conclusions());
         check_facts(skipped, &harvested, &mut r);
@@ -9877,7 +9916,7 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
     assert_eq!(only_tx.len(), harvested.len());
     let explicit = load_facts(r#"{"facts":{"a":"$101.00","b":"101"}}"#).unwrap();
     let merged = merge_facts(Some(explicit), Some(harvested)).unwrap();
-    assert_eq!(merged.len(), 18);
+    assert_eq!(merged.len(), 20);
 
     let mut amb_report = check("$101.00 and $201.00", &conclusions());
     check_facts("$101.00 and $201.00", &merged, &mut amb_report);

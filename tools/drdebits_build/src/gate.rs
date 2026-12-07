@@ -1665,27 +1665,28 @@ fn for_each_draft_amount(response: &str, visit: impl FnMut(&str)) {
     for_each_amount(response, false, visit);
 }
 
-fn is_write_tool(name: &str) -> bool {
-    let short = ["__", ":", "."]
-        .into_iter()
-        .filter_map(|sep| {
-            name.rsplit_once(sep)
-                .map(|(prefix, tool)| (prefix.len() + sep.len(), tool))
-        })
-        .max_by_key(|(pos, _)| *pos)
-        .map_or(name, |(_, tool)| tool);
-    matches!(
-        short.to_ascii_lowercase().as_str(),
-        "write"
-            | "edit"
-            | "multiedit"
-            | "notebookedit"
-            | "apply_patch"
-            | "write_file"
-            | "edit_file"
-            | "ledger_write"
-    )
-}
+const READ_ONLY_TOOLS: [&str; 18] = [
+    "read",
+    "read_file",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "glob",
+    "grep",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+    "ls",
+    "webfetch",
+    "websearch",
+    "web_fetch",
+    "web_search",
+    "search_web",
+    "read_resource",
+    "list_resources",
+];
+
+const SHELL_TOOLS: [&str; 2] = ["bash", "exec"];
 
 fn is_safe_tool_name(name: &str) -> bool {
     !name.is_empty()
@@ -1697,16 +1698,111 @@ fn is_safe_tool_name(name: &str) -> bool {
 }
 
 fn tool_allowed(name: &str) -> bool {
-    is_safe_tool_name(name) && !is_write_tool(name)
+    if !is_safe_tool_name(name) {
+        return false;
+    }
+    let short = ["__", ":", "."]
+        .into_iter()
+        .filter_map(|sep| {
+            name.rsplit_once(sep)
+                .map(|(prefix, tool)| (prefix.len() + sep.len(), tool))
+        })
+        .max_by_key(|(pos, _)| *pos)
+        .map_or(name, |(_, tool)| tool);
+    let lower = short.to_ascii_lowercase();
+    if READ_ONLY_TOOLS.contains(&lower.as_str()) || SHELL_TOOLS.contains(&lower.as_str()) {
+        return true;
+    }
+    if !short
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return false;
+    }
+    let mut segments = short.split(['_', '-']);
+    if !segments.next().is_some_and(|s| {
+        matches!(
+            s,
+            "get"
+                | "fetch"
+                | "read"
+                | "list"
+                | "lookup"
+                | "search"
+                | "find"
+                | "query"
+                | "inspect"
+                | "view"
+        )
+    }) {
+        return false;
+    }
+    let mut has_tail = false;
+    for seg in segments {
+        if seg.is_empty()
+            || matches!(
+                seg,
+                "write"
+                    | "edit"
+                    | "multiedit"
+                    | "notebookedit"
+                    | "patch"
+                    | "update"
+                    | "create"
+                    | "delete"
+                    | "remove"
+                    | "rm"
+                    | "drop"
+                    | "insert"
+                    | "upsert"
+                    | "post"
+                    | "put"
+                    | "set"
+                    | "save"
+                    | "apply"
+                    | "exec"
+                    | "execute"
+                    | "run"
+                    | "mutate"
+                    | "modify"
+                    | "send"
+                    | "submit"
+                    | "grant"
+                    | "settle"
+                    | "approve"
+                    | "void"
+                    | "pay"
+                    | "transfer"
+                    | "merge"
+                    | "commit"
+                    | "push"
+                    | "reset"
+                    | "kill"
+            )
+        {
+            return false;
+        }
+        has_tail = true;
+    }
+    has_tail
 }
 
 fn record_tool_call(
-    tools: &mut std::collections::HashMap<String, String>,
+    tools: &mut std::collections::HashMap<String, Option<String>>,
     id: Option<&str>,
     name: Option<&str>,
 ) {
     if let Some(id) = id.filter(|s| !s.is_empty()) {
-        tools.insert(id.to_string(), name.unwrap_or("").to_string());
+        use std::collections::hash_map::Entry;
+        match tools.entry(id.to_string()) {
+            Entry::Vacant(slot) => {
+                slot.insert(name.map(str::to_string));
+            }
+            Entry::Occupied(mut slot) => {
+                // Duplicate call IDs are permanently ambiguous and fail closed.
+                *slot.get_mut() = None;
+            }
+        }
     }
 }
 
@@ -1826,7 +1922,7 @@ fn harvest_tool_result(
     obj: &Json,
     id_key: &str,
     line_no: usize,
-    tools: &std::collections::HashMap<String, String>,
+    tools: &std::collections::HashMap<String, Option<String>>,
     facts: &mut Vec<Fact>,
     seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
 ) {
@@ -1837,7 +1933,7 @@ fn harvest_tool_result(
         .get(id_key)
         .and_then(Json::as_str)
         .and_then(|id| tools.get(id))
-        .map(String::as_str)
+        .and_then(Option::as_deref)
     else {
         return;
     };
@@ -1850,12 +1946,9 @@ fn harvest_tool_result(
     }
 }
 
-fn harvest_record(
+fn register_record_tools(
     record: &Json,
-    line_no: usize,
-    tools: &mut std::collections::HashMap<String, String>,
-    facts: &mut Vec<Fact>,
-    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+    tools: &mut std::collections::HashMap<String, Option<String>>,
 ) {
     match record.get("type").and_then(Json::as_str) {
         Some("assistant") => {
@@ -1872,6 +1965,37 @@ fn harvest_record(
                 }
             }
         }
+        Some("tool_use") => record_tool_call(
+            tools,
+            record.get("id").and_then(Json::as_str),
+            record.get("name").and_then(Json::as_str),
+        ),
+        Some("response_item") => {
+            if let Some(payload) = record.get("payload")
+                && matches!(
+                    payload.get("type").and_then(Json::as_str),
+                    Some("function_call" | "custom_tool_call")
+                )
+            {
+                record_tool_call(
+                    tools,
+                    payload.get("call_id").and_then(Json::as_str),
+                    payload.get("name").and_then(Json::as_str),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn harvest_record(
+    record: &Json,
+    line_no: usize,
+    tools: &std::collections::HashMap<String, Option<String>>,
+    facts: &mut Vec<Fact>,
+    seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
+) {
+    match record.get("type").and_then(Json::as_str) {
         Some("user") => {
             if let Some(Json::Array(blocks)) = record.get("message").and_then(|m| m.get("content"))
             {
@@ -1882,27 +2006,17 @@ fn harvest_record(
                 }
             }
         }
-        Some("tool_use") => record_tool_call(
-            tools,
-            record.get("id").and_then(Json::as_str),
-            record.get("name").and_then(Json::as_str),
-        ),
         Some("tool_result") => {
             harvest_tool_result(record, "tool_use_id", line_no, tools, facts, seen);
         }
         Some("response_item") => {
-            if let Some(payload) = record.get("payload") {
-                match payload.get("type").and_then(Json::as_str) {
-                    Some("function_call" | "custom_tool_call") => record_tool_call(
-                        tools,
-                        payload.get("call_id").and_then(Json::as_str),
-                        payload.get("name").and_then(Json::as_str),
-                    ),
-                    Some("function_call_output" | "custom_tool_call_output") => {
-                        harvest_tool_result(payload, "call_id", line_no, tools, facts, seen);
-                    }
-                    _ => {}
-                }
+            if let Some(payload) = record.get("payload")
+                && matches!(
+                    payload.get("type").and_then(Json::as_str),
+                    Some("function_call_output" | "custom_tool_call_output")
+                )
+            {
+                harvest_tool_result(payload, "call_id", line_no, tools, facts, seen);
             }
         }
         Some("item.completed") => {
@@ -1933,15 +2047,14 @@ fn harvest_record(
 }
 
 /// Read a Claude Code or Codex JSONL transcript, harvesting exact dollar
-/// amounts and percentages from recorded successful non-write tool results.
-/// User and assistant prose, tool inputs, errors, write tools and untrusted
-/// tool names or paths are ignored; missing, unreadable or malformed JSONL
-/// stops with an error (exit 2).
+/// amounts and percentages only from recorded successful read-only and shell
+/// command (`Bash`, `exec`, `command_execution`) tool results whose tool call
+/// IDs and names are unambiguous. User and assistant prose, tool inputs,
+/// `toolUseResult` blobs, errors, write/mutating or unknown tools, duplicate
+/// tool call IDs and untrusted tool names or paths are ignored; missing,
+/// unreadable, over-deep or malformed JSONL stops with an error (exit 2).
 pub fn load_facts_from(text: &str) -> Result<Vec<Fact>, String> {
-    let mut facts: Vec<Fact> = Vec::new();
-    let mut seen: std::collections::HashSet<(BigInt, BigInt, bool)> =
-        std::collections::HashSet::new();
-    let mut tools: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut records: Vec<(usize, Json)> = Vec::new();
     for (idx, raw_line) in text.lines().enumerate() {
         let line_no = idx + 1;
         if raw_line.trim().is_empty() {
@@ -1954,7 +2067,18 @@ pub fn load_facts_from(text: &str) -> Result<Vec<Fact>, String> {
                 "facts-from file: line {line_no}: each line must be a JSON object"
             ));
         }
-        harvest_record(&record, line_no, &mut tools, &mut facts, &mut seen);
+        records.push((line_no, record));
+    }
+    let mut tools: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for (_, record) in &records {
+        register_record_tools(record, &mut tools);
+    }
+    let mut facts: Vec<Fact> = Vec::new();
+    let mut seen: std::collections::HashSet<(BigInt, BigInt, bool)> =
+        std::collections::HashSet::new();
+    for (line_no, record) in &records {
+        harvest_record(record, *line_no, &tools, &mut facts, &mut seen);
     }
     Ok(facts)
 }
