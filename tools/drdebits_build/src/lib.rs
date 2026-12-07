@@ -38,6 +38,7 @@ pub mod bench;
 pub mod builder;
 pub mod bundle;
 pub mod compare;
+pub mod control;
 pub mod docs_only;
 pub mod error;
 pub mod evals;
@@ -171,6 +172,16 @@ enum Command {
     Quote(quotecheck::Args),
     /// Check a high-impact draft against the output contract and reperform its arithmetic.
     Gate(gate::Args),
+    /// Stage a write request bound to its canonical facts and preconditions hash.
+    Stage(control::StageArgs),
+    /// Mint a human-approved single-use grant for a staged request.
+    Grant(control::GrantArgs),
+    /// Atomically consume a grant and log a PENDING outbox attempt before dispatch.
+    Fence(control::FenceArgs),
+    /// Record settlement evidence (SUCCEEDED, FAILED or OUTCOME_UNKNOWN) for an attempt.
+    Settle(control::SettleArgs),
+    /// Report confirmed, failed and outcome-unknown outbox attempts without retrying.
+    Recover(control::RecoverArgs),
     /// Reproduce the benchmark's keys, or mark a file of answers.
     Bench(bench::Args),
     /// Skip CI jobs on a documentation-only pull request, and check the gate.
@@ -351,6 +362,11 @@ fn dispatch(cli: Cli) -> u8 {
         Command::ReadSource(args) => harness::read_source_main(args),
         Command::Quote(args) => quotecheck::main(args),
         Command::Gate(args) => gate::main(cli.root.as_deref(), args),
+        Command::Stage(args) => control::stage_main(args),
+        Command::Grant(args) => control::grant_main(args),
+        Command::Fence(args) => control::fence_main(args),
+        Command::Settle(args) => control::settle_main(args),
+        Command::Recover(args) => control::recover_main(args),
         Command::Bench(args) => bench::main(cli.root.as_deref(), args),
         Command::DocsOnly(args) => docs_only::main(args),
         Command::InspectExport { out } => run_inspect_export(cli.root.as_deref(), &out),

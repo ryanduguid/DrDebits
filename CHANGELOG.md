@@ -10,6 +10,8 @@ release.
 
 ### Added
 
+- `stage`, `grant`, `fence`, `settle` and `recover` CLI subcommands (`tools/drdebits_build/src/control.rs`) providing fail-closed two-phase staging, interactive TTY human grant approval, single-use pre-dispatch outbox fencing, postcondition-verified settlement and crash recovery with hash-chained journaling and private filesystem checks across Linux and Windows.
+- Standalone `.github/workflows/llms.yml` (`Check llms.txt`) enforcing `release-policy` `v0.9.0` metadata validation in CI.
 - `gate --facts-from <transcript.jsonl>` harvests exact dollar amounts and
   percentages from recorded Claude Code (`tool_result`) and Codex
   (`function_call_output`, `custom_tool_call_output`, `command_execution` and

@@ -20,6 +20,7 @@ anstream = "1.0.0"
 clap = { version = "4.6.7", features = ["derive"] }
 dns-lookup = "4"
 fancy-regex = "0.20.0"
+getrandom = "0.4.3"
 # The system time zone, read from the zoneinfo files or, on Windows, a bundled copy.
 jiff = { version = "1.0.0", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 num-bigint = "0.5.1"
@@ -29,6 +30,12 @@ sha2 = "0.11.1"
 unicode-normalization = "0.1.25"
 ureq = { version = "3.4.2", features = ["platform-verifier"] }
 url = "2.5.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
