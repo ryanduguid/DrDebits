@@ -766,16 +766,22 @@ fn reject_redirect(path: &Path, msg: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+fn ensure_regular(meta: &Metadata, msg: &str) -> Result<(), Fail> {
+    if !meta.is_file() {
+        return Err(Fail::Os(msg.to_string()));
+    }
+    Ok(())
+}
+
 fn read_strict_json_file(path: &Path, label: &str) -> Result<Json, Fail> {
+    let regular_msg = format!("{label}: must be a regular file");
     reject_redirect(
         path,
         &format!("{label}: symbolic links or reparse points are refused"),
     )?;
+    ensure_regular(&fs_symlink_meta(path)?, &regular_msg)?;
     let mut f = open_no_follow(path, true, label)?;
-    let meta = io_err(f.metadata(), "stat", path)?;
-    if !meta.is_file() {
-        return Err(Fail::Os(format!("{label}: must be a regular file")));
-    }
+    ensure_regular(&io_err(f.metadata(), "stat", path)?, &regular_msg)?;
     let text = read_limited_utf8(&mut f, MAX_INPUT_BYTES, label)?;
     let parsed = pyjson::loads(&text).map_err(|e| Fail::Model(format!("{label}: {e}")))?;
     canonical_json(&parsed)?;
@@ -1010,7 +1016,7 @@ mod win_acl {
     use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    struct LocalSd(PSECURITY_DESCRIPTOR);
+    pub(super) struct LocalSd(pub(super) PSECURITY_DESCRIPTOR);
     impl Drop for LocalSd {
         fn drop(&mut self) {
             if !self.0.is_null() {
@@ -1022,7 +1028,7 @@ mod win_acl {
         }
     }
 
-    struct OwnedHandle(HANDLE);
+    pub(super) struct OwnedHandle(pub(super) HANDLE);
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
@@ -1370,12 +1376,10 @@ mod win_acl {
 #[cfg(windows)]
 fn check_open_file_private(file: &File, path: &Path) -> Result<(), Fail> {
     let meta = io_err(file.metadata(), "stat", path)?;
-    if !meta.is_file() {
-        return Err(Fail::Os(format!(
-            "control file must be a regular file: {}",
-            path.display()
-        )));
-    }
+    ensure_regular(
+        &meta,
+        &format!("control file must be a regular file: {}", path.display()),
+    )?;
     reject_redirect(
         path,
         &format!("control file reparse point refused: {}", path.display()),
@@ -2623,6 +2627,13 @@ mod tests {
         assert!(validate_non_null_value(&Json::str_obj(" "), "x").is_err());
 
         let dir = tempfile::tempdir().unwrap();
+        assert!(read_strict_json_file(dir.path(), "req").is_err());
+        assert!(resolve_abs_no_parent_dot(Path::new("")).is_err());
+        assert!(resolve_abs_no_parent_dot(Path::new("../bad")).is_err());
+        assert!(resolve_abs_no_parent_dot(Path::new("./rel")).is_ok());
+        arm_fault("control_cwd");
+        assert!(resolve_abs_no_parent_dot(Path::new("rel")).is_err());
+
         let req_p = write_sample_req(dir.path(), "req.json");
         let base_req = std::fs::read_to_string(&req_p).unwrap();
         let bad_tk = pyjson::loads(&base_req.replace(r#""acc-42""#, "5")).unwrap();
@@ -3237,11 +3248,6 @@ mod tests {
         std::os::unix::fs::symlink(&state, &state_link).unwrap();
         assert_eq!(recover_with(&state_link).code, EXIT_INVALID);
 
-        assert!(resolve_abs_no_parent_dot(Path::new("")).is_err());
-        assert!(resolve_abs_no_parent_dot(Path::new("../bad")).is_err());
-        assert!(resolve_abs_no_parent_dot(Path::new("./rel")).is_ok());
-        arm_fault("control_cwd");
-        assert!(resolve_abs_no_parent_dot(Path::new("rel")).is_err());
         assert!(check_ancestor_uid(999_999, 1000, Path::new("/x")).is_err());
         assert!(check_same_identity((1, 2), (1, 3)).is_err());
 
@@ -3451,5 +3457,10 @@ mod tests {
         let ti_psid = win_acl::TRUSTED_INSTALLER_SID.as_ptr() as windows_sys::Win32::Security::PSID;
         assert!(sids.is_trusted_sid(ti_psid, true));
         assert!(!sids.is_trusted_sid(ti_psid, false));
+        drop(win_acl::LocalSd(std::ptr::null_mut()));
+        drop(win_acl::OwnedHandle(std::ptr::null_mut()));
+        drop(win_acl::OwnedHandle(
+            windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE,
+        ));
     }
 }
