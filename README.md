@@ -321,18 +321,20 @@ rewrite that adds one or changes a paragraph to hold one blocks.
 recorded Claude Code (`tool_result` blocks) and Codex (`function_call_output`,
 `custom_tool_call_output`, `command_execution` and `mcp_tool_call` results)
 JSONL tool results, then runs the same `--facts` check against the draft. It
-accepts only read-only built-ins (`Read`, `read_file`, `view_file`, `glob`,
-`grep`, `ls`, `web_fetch`, `web_search` and resource readers), shell command
-outputs (`Bash`, `exec` and `command_execution`) and structured lowercase
-read-only MCP or custom query tools (`get_*`, `fetch_*`, `read_*`, `list_*`,
-`lookup_*`, `search_*`, `find_*`, `query_*`, `inspect_*` and `view_*` with no
-mutating or execution segment), rejecting write, mutating, unrecognised,
-missing, unmatched, duplicated call-ID or unsafe tool names by default. It
-skips user and assistant draft prose, tool arguments and inputs, `toolUseResult`
-blobs and failed or errored tool calls (`is_error`, `isError`, failed or
-incomplete statuses, non-null errors and non-zero exit codes), and never
-opens paths named inside the transcript. Amounts are read whole by the same
-rule as `--facts`, so
+accepts only a closed canonical allowlist: exact case-insensitive read-only
+built-in names (`Read`, `read_file`, `view_file`, `view_file_outline`,
+`view_code_item`, `glob`, `grep`, `grep_search`, `find_by_name`, `list_dir`,
+`ls`, `webfetch`, `websearch`, `web_fetch`, `web_search`, `search_web`,
+`read_resource` and `list_resources`) and exact shell command outputs
+(`Bash`, `exec` and `command_execution`); `mcp_tool_call` accepts only the
+canonical read-only names, never `Bash` or `exec`. Write, mutating,
+namespaced, unrecognised, missing, unmatched and duplicated call-ID tools are
+rejected by default (supply figures from custom or external MCP tools via
+`--facts` alongside `--facts-from`). It skips user and assistant draft prose,
+tool arguments and inputs, `toolUseResult` blobs and failed or errored tool
+calls (`is_error`, `isError`, failed or incomplete statuses, non-null errors
+and non-zero exit codes), and never opens paths named inside the
+transcript. Amounts are read whole by the same rule as `--facts`, so
 plain numbers, foreign-currency prefixes such as `US$100`, scaled text such as
 `$1.2 million` and rounded or unshown sums are never harvested or treated as
 traced; DrDebits' exact arithmetic and rounding refusal stay unchanged. When

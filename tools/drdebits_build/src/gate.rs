@@ -1688,103 +1688,14 @@ const READ_ONLY_TOOLS: [&str; 18] = [
 
 const SHELL_TOOLS: [&str; 2] = ["bash", "exec"];
 
-fn is_safe_tool_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && !name.contains("..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+fn read_only_tool_allowed(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    READ_ONLY_TOOLS.contains(&lower.as_str())
 }
 
 fn tool_allowed(name: &str) -> bool {
-    if !is_safe_tool_name(name) {
-        return false;
-    }
-    let short = ["__", ":", "."]
-        .into_iter()
-        .filter_map(|sep| {
-            name.rsplit_once(sep)
-                .map(|(prefix, tool)| (prefix.len() + sep.len(), tool))
-        })
-        .max_by_key(|(pos, _)| *pos)
-        .map_or(name, |(_, tool)| tool);
-    let lower = short.to_ascii_lowercase();
-    if READ_ONLY_TOOLS.contains(&lower.as_str()) || SHELL_TOOLS.contains(&lower.as_str()) {
-        return true;
-    }
-    if !short
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-    {
-        return false;
-    }
-    let mut segments = short.split(['_', '-']);
-    if !segments.next().is_some_and(|s| {
-        matches!(
-            s,
-            "get"
-                | "fetch"
-                | "read"
-                | "list"
-                | "lookup"
-                | "search"
-                | "find"
-                | "query"
-                | "inspect"
-                | "view"
-        )
-    }) {
-        return false;
-    }
-    let mut has_tail = false;
-    for seg in segments {
-        if seg.is_empty()
-            || matches!(
-                seg,
-                "write"
-                    | "edit"
-                    | "multiedit"
-                    | "notebookedit"
-                    | "patch"
-                    | "update"
-                    | "create"
-                    | "delete"
-                    | "remove"
-                    | "rm"
-                    | "drop"
-                    | "insert"
-                    | "upsert"
-                    | "post"
-                    | "put"
-                    | "set"
-                    | "save"
-                    | "apply"
-                    | "exec"
-                    | "execute"
-                    | "run"
-                    | "mutate"
-                    | "modify"
-                    | "send"
-                    | "submit"
-                    | "grant"
-                    | "settle"
-                    | "approve"
-                    | "void"
-                    | "pay"
-                    | "transfer"
-                    | "merge"
-                    | "commit"
-                    | "push"
-                    | "reset"
-                    | "kill"
-            )
-        {
-            return false;
-        }
-        has_tail = true;
-    }
-    has_tail
+    let lower = name.to_ascii_lowercase();
+    READ_ONLY_TOOLS.contains(&lower.as_str()) || SHELL_TOOLS.contains(&lower.as_str())
 }
 
 fn record_tool_call(
@@ -2032,7 +1943,7 @@ fn harvest_record(
                     }
                     Some("mcp_tool_call") => {
                         if let Some(tool) = item.get("tool").and_then(Json::as_str)
-                            && tool_allowed(tool)
+                            && read_only_tool_allowed(tool)
                             && let Some(result) = first_non_null(item, &["result"])
                         {
                             harvest_content_value(result, &tool_label(line_no, tool), facts, seen);
@@ -2047,12 +1958,14 @@ fn harvest_record(
 }
 
 /// Read a Claude Code or Codex JSONL transcript, harvesting exact dollar
-/// amounts and percentages only from recorded successful read-only and shell
-/// command (`Bash`, `exec`, `command_execution`) tool results whose tool call
-/// IDs and names are unambiguous. User and assistant prose, tool inputs,
-/// `toolUseResult` blobs, errors, write/mutating or unknown tools, duplicate
-/// tool call IDs and untrusted tool names or paths are ignored; missing,
-/// unreadable, over-deep or malformed JSONL stops with an error (exit 2).
+/// amounts and percentages only from recorded successful canonical read-only
+/// (`READ_ONLY_TOOLS`) and exact shell command (`Bash`, `exec`,
+/// `command_execution`) tool results whose tool call IDs and names are
+/// unambiguous; `mcp_tool_call` accepts exact `READ_ONLY_TOOLS` names only.
+/// User and assistant prose, tool inputs, `toolUseResult` blobs, errors,
+/// write, mutating, namespaced or unrecognised tools and duplicate tool call
+/// IDs are ignored; missing, unreadable, over-deep or malformed JSONL stops
+/// with an error (exit 2).
 pub fn load_facts_from(text: &str) -> Result<Vec<Fact>, String> {
     let mut records: Vec<(usize, Json)> = Vec::new();
     for (idx, raw_line) in text.lines().enumerate() {
@@ -3804,9 +3717,12 @@ pub struct Args {
     #[arg(long)]
     facts: Option<String>,
     /// A Claude Code or Codex JSONL transcript; harvests exact dollar amounts
-    /// and percentages from recorded tool results (skipping user/assistant
-    /// prose, tool inputs, errors and file-write tools) and combines cleanly
-    /// with `--facts` when both are supplied.
+    /// and percentages from recorded successful canonical read-only and exact
+    /// shell command (`Bash`, `exec`, `command_execution`) tool results
+    /// (accepting exact canonical read-only names on `mcp_tool_call`, rejecting
+    /// duplicate call IDs, mutating, namespaced or unrecognised tools, user or
+    /// assistant prose, tool inputs and errors) and combines cleanly with
+    /// `--facts` when both are supplied.
     #[arg(long = "facts-from")]
     facts_from: Option<String>,
     /// A JSON authorities file; each section of a named Act or ruling id the

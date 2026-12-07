@@ -9601,7 +9601,7 @@ fn the_command_harvests_facts_from_claude_and_codex_transcripts() {
         r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c2","output":"Patched +$66,666"}}"#,
         r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"echo $55,555","aggregated_output":"Rate 10%","exit_code":0,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"id":"i2","type":"command_execution","command":"fail","aggregated_output":"Fail $44,444","exit_code":1,"status":"failed"}}"#,
-        r#"{"type":"item.completed","item":{"id":"i3","type":"mcp_tool_call","tool":"get_ledger","arguments":{"q":"$33,333"},"result":{"content":[{"type":"text","text":"Credit $200.50"}]},"error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"id":"i3","type":"mcp_tool_call","tool":"read_resource","arguments":{"q":"$33,333"},"result":{"content":[{"type":"text","text":"Credit $200.50"}]},"error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"id":"i4","type":"agent_message","text":"Done $11,111"}}"#,
     ]
     .join("\n")
@@ -9758,8 +9758,8 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
     let unicode_prose = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Line\u{2028}break\u{2029}next\u{0085}$748\"}]}}";
     let unicode_tool = "{\"type\":\"tool_result\",\"tool_use_id\":\"s1\",\"content\":\"ok\u{2028}$107.00\u{2029}next\u{0085}$109.00\"}";
     let transcript = [
-        // Top-level stream-json tool_use & tool_result, plus MCP/namespace write tools, invalid names and non-string name.
-        r#"{"type":"tool_use","id":"s1","name":"mcp__xero__get_invoice","input":{"id":"$111"}}"#,
+        // Top-level stream-json tool_use & tool_result, canonical read-only/shell tools, invalid names and non-string name.
+        r#"{"type":"tool_use","id":"s1","name":"read_file","input":{"id":"$111"}}"#,
         r#"{"type":"tool_use","id":"s2","name":"mcp__fs__write_file","input":{}}"#,
         r#"{"type":"tool_use","id":"s3","name":123}"#,
         r#"{"type":"tool_use","id":"s4","name":"bad..tool"}"#,
@@ -9769,7 +9769,8 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"tool_use","id":"w_dot","name":"fs.edit_file"}"#,
         r#"{"type":"tool_use","id":"w_mix","name":"mcp__v1.srv__fs:apply_patch"}"#,
         r#"{"type":"tool_use","id":"ro_view","name":"view_file"}"#,
-        r#"{"type":"tool_use","id":"ro_hyphen","name":"mcp__xero__get-tax"}"#,
+        r#"{"type":"tool_use","id":"ro_res","name":"read_resource"}"#,
+        r#"{"type":"tool_use","id":"ro_bash","name":"Bash"}"#,
         // Blocker B1: duplicate call IDs (Write->Read, Read->result->Write, Codex function/custom, cross-format).
         r#"{"type":"tool_use","id":"dup_wr","name":"Write"}"#,
         r#"{"type":"tool_use","id":"dup_wr","name":"Read"}"#,
@@ -9778,7 +9779,7 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"tool_use","id":"dup_rw","name":"Write"}"#,
         r#"{"type":"tool_result","tool_use_id":"dup_rw","content":"Skip late dup result $729"}"#,
         r#"{"type":"tool_result","tool_use_id":"dup_wr","content":"Skip write-then-read dup $731"}"#,
-        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"dup_fc","name":"get_ledger","arguments":"{}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","call_id":"dup_fc","name":"read_file","arguments":"{}"}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"dup_fc","name":"apply_patch","input":"x"}}"#,
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"dup_fc","output":"Skip dup fc $728"}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"dup_fc","output":"Skip dup custom $727"}}"#,
@@ -9786,12 +9787,25 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"response_item","payload":{"type":"function_call","call_id":"dup_cross","name":"Bash","arguments":"{}"}}"#,
         r#"{"type":"tool_result","tool_use_id":"dup_cross","content":"Skip cross tool_result $726"}"#,
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"dup_cross","output":"Skip cross function_call_output $725"}}"#,
-        // Blocker B2: fail-closed non-allowlisted / mutating / exec / unknown tools.
+        // Blocker B2: fail-closed non-canonical, mutating, namespaced, exec and unrecognised tools.
+        r#"{"type":"tool_use","id":"bad_get_cancel","name":"mcp__xero__get_or_cancel_invoice"}"#,
+        r#"{"type":"tool_use","id":"bad_mcp_exec","name":"mcp__xero__exec"}"#,
+        r#"{"type":"tool_use","id":"bad_get_inv","name":"mcp__xero__get_invoice"}"#,
+        r#"{"type":"tool_use","id":"bad_get_tax","name":"get-tax"}"#,
+        r#"{"type":"tool_use","id":"bad_del","name":"mcp__fs__delete_file"}"#,
+        r#"{"type":"tool_use","id":"bad_post","name":"post_journal"}"#,
         r#"{"type":"tool_use","id":"bad_upd","name":"mcp__xero__update_invoice"}"#,
         r#"{"type":"tool_use","id":"bad_create","name":"create_invoice"}"#,
         r#"{"type":"tool_use","id":"bad_unknown","name":"unknown_tool"}"#,
         r#"{"type":"tool_result","tool_use_id":"ro_view","content":"View builtin $110.00"}"#,
-        r#"{"type":"tool_result","tool_use_id":"ro_hyphen","content":"Hyphen get-tax $112.00"}"#,
+        r#"{"type":"tool_result","tool_use_id":"ro_res","content":"Resource read_resource $112.00"}"#,
+        r#"{"type":"tool_result","tool_use_id":"ro_bash","content":"Shell Bash $113.00"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_get_cancel","content":"Skip get_or_cancel_invoice $712"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_mcp_exec","content":"Skip mcp__xero__exec $711"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_get_inv","content":"Skip get_invoice $710"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_get_tax","content":"Skip get-tax $709"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_del","content":"Skip delete_file $708"}"#,
+        r#"{"type":"tool_result","tool_use_id":"bad_post","content":"Skip post_journal $707"}"#,
         r#"{"type":"tool_result","tool_use_id":"bad_upd","content":"Skip tool_use update_invoice $723"}"#,
         r#"{"type":"tool_result","tool_use_id":"bad_create","content":"Skip create_invoice $718"}"#,
         r#"{"type":"tool_result","tool_use_id":"bad_unknown","content":"Skip unknown_tool $716"}"#,
@@ -9829,9 +9843,11 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"user","message":{"content":[{"type":"text","text":"Ignore $769"}]}}"#,
         // Codex response_item edge cases.
         r#"{"type":"response_item"}"#,
-        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc1","name":"lookup_tax","input":"$768"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc1","name":"read_file","input":"$768"}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc1","output":[{"type":"input_text","text":"Beta $201.00"},123]}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc1","status":"error","output":"Skip $767"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc_lookup","name":"lookup_tax","input":"q"}}"#,
+        r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc_lookup","output":"Skip custom lookup_tax $706"}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"cc_exec_sql","name":"exec_sql","input":"SELECT 1"}}"#,
         r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"cc_exec_sql","output":"Skip exec_sql $724"}}"#,
         r#"{"type":"response_item","payload":{"type":"function_call","call_id":"fc_w","name":"ledger_write","arguments":"$766"}}"#,
@@ -9846,9 +9862,18 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"item.completed","item":{"type":"command_execution","output":"Skip in_progress $765","status":"in_progress"}}"#,
         r#"{"type":"item.completed","item":{"type":"command_execution","output":"Skip omitted status $743"}}"#,
         r#"{"type":"item.completed","item":{"type":"command_execution","output":"Skip null status $742","status":null}}"#,
-        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","result":{"output":"Delta $401.00","exit_code":0},"error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"read_file","result":{"output":"Delta $401.00","exit_code":0},"error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"Write","result":"Skip write $764","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fs:write_file","result":"Skip colon mcp $733","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__xero__get_or_cancel_invoice","result":"Skip mcp get_or_cancel_invoice $705","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__xero__exec","result":"Skip mcp__xero__exec $704","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"exec","result":"Skip mcp bare exec $703","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"Bash","result":"Skip mcp bare Bash $702","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__xero__get_invoice","result":"Skip mcp get_invoice $701","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"lookup_tax","result":"Skip mcp lookup_tax $700","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"get-tax","result":"Skip mcp get-tax $699","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"exec_sql","result":"Skip mcp exec_sql $698","error":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"create_invoice","result":"Skip mcp create_invoice $697","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__xero__update_invoice","result":"Skip mcp update_invoice $722","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__fs__delete_file","result":"Skip mcp delete_file $721","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"mcp__xero__get_or_update","result":"Skip mcp get_or_update $720","error":null,"status":"completed"}}"#,
@@ -9860,16 +9885,16 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","result":"Skip omitted mcp tool $751","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":123,"result":"Skip int mcp tool $750","error":null,"status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":null,"result":"Skip null mcp tool $749","error":null,"status":"completed"}}"#,
-        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","error":"boom","result":"Skip err $763","status":"completed"}}"#,
-        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","result":null,"status":"completed"}}"#,
-        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"fetch_tax","status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"read_file","error":"boom","result":"Skip err $763","status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"read_file","result":null,"status":"completed"}}"#,
+        r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"read_file","status":"completed"}}"#,
         r#"{"type":"item.completed","item":{"type":"file_change","path":"a.md","status":"completed","changes":"$732"}}"#,
         r#"{"type":"unknown_event","note":"$762"}"#,
     ]
     .join("\n");
 
     let harvested = load_facts_from(&transcript).unwrap();
-    let check_text = "- $101.00, $102.00, $103.00, 13.5%, 14.5%, 15.5%, $0, $106.00, 12.5%, $402.00, $107.00, $109.00, $108.00, $110.00, $112.00, $201.00, $302.00, $301.00, $401.00.";
+    let check_text = "- $101.00, $102.00, $103.00, 13.5%, 14.5%, 15.5%, $0, $106.00, 12.5%, $402.00, $107.00, $109.00, $108.00, $110.00, $112.00, $113.00, $201.00, $302.00, $301.00, $401.00.";
     let mut report = check(check_text, &conclusions());
     check_facts(check_text, &harvested, &mut report);
     assert!(
@@ -9886,7 +9911,8 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         "$746", "$745", "$744", "$743", "$742", "$741", "$740", "$739", "$738", "$737", "$736",
         "$735", "$734", "$733", "$732", "$731", "$730", "$729", "$728", "$727", "$726", "$725",
         "$724", "$723", "$722", "$721", "$720", "$719", "$718", "$717", "$716", "$715", "$714",
-        "$713", "$111",
+        "$713", "$712", "$711", "$710", "$709", "$708", "$707", "$706", "$705", "$704", "$703",
+        "$702", "$701", "$700", "$699", "$698", "$697", "$111",
     ] {
         let mut r = check(skipped, &conclusions());
         check_facts(skipped, &harvested, &mut r);
@@ -9916,7 +9942,7 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
     assert_eq!(only_tx.len(), harvested.len());
     let explicit = load_facts(r#"{"facts":{"a":"$101.00","b":"101"}}"#).unwrap();
     let merged = merge_facts(Some(explicit), Some(harvested)).unwrap();
-    assert_eq!(merged.len(), 20);
+    assert_eq!(merged.len(), 21);
 
     let mut amb_report = check("$101.00 and $201.00", &conclusions());
     check_facts("$101.00 and $201.00", &merged, &mut amb_report);
