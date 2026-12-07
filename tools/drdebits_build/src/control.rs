@@ -1560,6 +1560,7 @@ struct StagedEntry {
 #[derive(Clone)]
 struct GrantedEntry {
     grant_id: String,
+    stage_id: String,
     operation_hash: String,
     stage_hash: String,
     expires_at: i64,
@@ -1585,7 +1586,7 @@ struct JournalState {
     hwm: Option<i64>,
     stages: BTreeMap<String, StagedEntry>,
     grants: BTreeMap<String, Vec<GrantedEntry>>,
-    seen_grants: BTreeSet<String>,
+    grants_by_id: BTreeMap<String, GrantedEntry>,
     consumed_stages: BTreeSet<String>,
     consumed_grants: BTreeSet<String>,
     attempts: BTreeMap<String, Vec<OutboxEntry>>,
@@ -1599,7 +1600,7 @@ impl JournalState {
             hwm: None,
             stages: BTreeMap::new(),
             grants: BTreeMap::new(),
-            seen_grants: BTreeSet::new(),
+            grants_by_id: BTreeMap::new(),
             consumed_stages: BTreeSet::new(),
             consumed_grants: BTreeSet::new(),
             attempts: BTreeMap::new(),
@@ -1651,6 +1652,66 @@ fn verify_journal_envelope(
     state.check_hwm(ts)?;
     state.hwm = Some(ts);
     Ok(ts)
+}
+
+fn parse_validity_window(m: &BTreeMap<&str, &Json>, label: &str) -> Result<(i64, i64), Fail> {
+    let issued_at = require_i64(m["issued_at"], "issued_at")?;
+    let expires_at = require_i64(m["expires_at"], "expires_at")?;
+    if issued_at > expires_at {
+        return Err(Fail::Model(format!(
+            "{label} record issued_at exceeds expires_at"
+        )));
+    }
+    Ok((issued_at, expires_at))
+}
+
+fn check_digest_pair(
+    label: &str,
+    expected_op: &str,
+    expected_stage: &str,
+    actual_op: &str,
+    actual_stage: &str,
+) -> Result<(), Fail> {
+    if actual_op != expected_op || actual_stage != expected_stage {
+        return Err(Fail::Model(format!(
+            "{label} operation_hash or stage_hash mismatch in journal"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_outbox_ownership<'a>(
+    state: &'a JournalState,
+    entry: &OutboxEntry,
+) -> Result<(&'a StagedEntry, &'a GrantedEntry), Fail> {
+    let staged = require_staged(&state.stages, &entry.stage_id)?;
+    let granted = state.grants_by_id.get(&entry.grant_id).ok_or_else(|| {
+        Fail::Model(format!(
+            "OUTBOX references unknown grant_id {}",
+            entry.grant_id
+        ))
+    })?;
+    if granted.stage_id != entry.stage_id {
+        return Err(Fail::Model(format!(
+            "OUTBOX references grant {} not issued for stage {}",
+            entry.grant_id, entry.stage_id
+        )));
+    }
+    check_digest_pair(
+        "OUTBOX staged",
+        &staged.operation_hash,
+        &staged.stage_hash,
+        &entry.operation_hash,
+        &entry.stage_hash,
+    )?;
+    check_digest_pair(
+        "OUTBOX granted",
+        &granted.operation_hash,
+        &granted.stage_hash,
+        &entry.operation_hash,
+        &entry.stage_hash,
+    )?;
+    Ok((staged, granted))
 }
 
 fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fail> {
@@ -1720,8 +1781,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
             if state.stages.contains_key(&sid) {
                 return Err(Fail::Model("duplicate stage_id in journal".into()));
             }
-            let issued_at = require_i64(m["issued_at"], "issued_at")?;
-            let expires_at = require_i64(m["expires_at"], "expires_at")?;
+            let (issued_at, expires_at) = parse_validity_window(&m, "STAGED")?;
             state.stages.insert(
                 sid.clone(),
                 StagedEntry {
@@ -1759,23 +1819,38 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
             )?;
             verify_journal_envelope(&m, state)?;
             let sid = require_hex_field(m["stage_id"], "stage_id")?;
-            require_staged(&state.stages, &sid)?;
+            let staged = require_staged(&state.stages, &sid)?;
+            ensure_not_consumed(&state.consumed_stages, &sid, "stage_id")?;
             let grant_id = require_hex_field(m["grant_id"], "grant_id")?;
-            ensure_not_consumed(&state.seen_grants, &grant_id, "grant_id")?;
-            let issued_at = require_i64(m["issued_at"], "issued_at")?;
-            let expires_at = require_i64(m["expires_at"], "expires_at")?;
-            if issued_at > expires_at {
+            if state.grants_by_id.contains_key(&grant_id) {
+                return Err(Fail::Model(format!(
+                    "duplicate grant_id {grant_id} in journal"
+                )));
+            }
+            let (issued_at, expires_at) = parse_validity_window(&m, "GRANTED")?;
+            if issued_at < staged.issued_at || expires_at > staged.expires_at {
                 return Err(Fail::Model(
-                    "GRANTED record issued_at exceeds expires_at".into(),
+                    "GRANTED validity window escapes STAGED window".into(),
                 ));
             }
-            state.seen_grants.insert(grant_id.clone());
-            state.grants.entry(sid).or_default().push(GrantedEntry {
-                grant_id,
-                operation_hash: require_hex_field(m["operation_hash"], "operation_hash")?,
-                stage_hash: require_hex_field(m["stage_hash"], "stage_hash")?,
+            let operation_hash = require_hex_field(m["operation_hash"], "operation_hash")?;
+            let stage_hash = require_hex_field(m["stage_hash"], "stage_hash")?;
+            check_digest_pair(
+                "GRANTED",
+                &staged.operation_hash,
+                &staged.stage_hash,
+                &operation_hash,
+                &stage_hash,
+            )?;
+            let granted = GrantedEntry {
+                grant_id: grant_id.clone(),
+                stage_id: sid.clone(),
+                operation_hash,
+                stage_hash,
                 expires_at,
-            });
+            };
+            state.grants_by_id.insert(grant_id, granted.clone());
+            state.grants.entry(sid).or_default().push(granted);
         }
         "OUTBOX" => {
             let m = check_closed_keys(
@@ -1817,20 +1892,23 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 evidence_hash: opt_hex_or_null(m["evidence_hash"], "evidence_hash")?,
                 error_code: opt_str_or_null(m["error_code"], "error_code")?,
             };
+            let (staged, granted) = verify_outbox_ownership(state, &entry)?;
+            let grant_expires_at = granted.expires_at;
+            let stage_expires_at = staged.expires_at;
             let hist = state.attempts.entry(attempt_id).or_default();
             match (hist.last().map(|e| e.status), status) {
                 (None, OutboxStatus::Pending) => {
-                    require_staged(&state.stages, &stage_id)?;
                     ensure_not_consumed(&state.consumed_stages, &stage_id, "stage_id")?;
                     ensure_not_consumed(&state.consumed_grants, &grant_id, "grant_id")?;
-                    if !state
-                        .grants
-                        .get(&stage_id)
-                        .is_some_and(|list| list.iter().any(|g| g.grant_id == grant_id))
-                    {
-                        return Err(Fail::Model(format!(
-                            "OUTBOX PENDING references grant {grant_id} not issued for stage {stage_id}"
-                        )));
+                    if ts >= grant_expires_at || ts >= stage_expires_at {
+                        return Err(Fail::Model(
+                            "OUTBOX PENDING timestamp exceeds grant or stage expiry".into(),
+                        ));
+                    }
+                    if entry.evidence_hash.is_some() || entry.error_code.is_some() {
+                        return Err(Fail::Model(
+                            "OUTBOX PENDING cannot include evidence_hash or error_code".into(),
+                        ));
                     }
                     state.consumed_stages.insert(stage_id);
                     state.consumed_grants.insert(grant_id);
@@ -1851,6 +1929,15 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                     }) {
                         return Err(Fail::Model(
                             "OUTBOX settlement metadata mismatch against attempt".into(),
+                        ));
+                    }
+                    if entry.evidence_hash.is_none()
+                        || (status == OutboxStatus::Succeeded && entry.error_code.is_some())
+                        || (status == OutboxStatus::Failed && entry.error_code.is_none())
+                    {
+                        return Err(Fail::Model(
+                            "OUTBOX settlement evidence_hash or error_code invariant violated"
+                                .into(),
                         ));
                     }
                 }
@@ -2336,9 +2423,6 @@ pub fn fence_with(
             ));
         };
         ensure_not_consumed(&jstate.consumed_grants, &grant.grant_id, "grant_id")?;
-        if grant.operation_hash != staged.operation_hash || grant.stage_hash != staged.stage_hash {
-            return Err(Fail::Model("grant digest mismatch in journal".into()));
-        }
         if now >= grant.expires_at {
             persist_clock_if_newer(&mut journal_file, &mut jstate, now)?;
             return Ok(blocked_outcome("fence", "grant expired"));
@@ -3238,35 +3322,6 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let l3 = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("GRANTED")),
-                ("timestamp".into(), Json::Int(102.into())),
-                ("grant_id".into(), Json::str_obj(&gid_bad)),
-                ("stage_id".into(), Json::str_obj(&sid_a)),
-                ("operation_hash".into(), Json::str_obj(&h_op)),
-                ("stage_hash".into(), Json::str_obj(&h_req)),
-                ("issued_at".into(), Json::Int(102.into())),
-                ("expires_at".into(), Json::Int(702.into())),
-            ],
-            &h_l2,
-            3,
-        );
-        let syn_j = state_syn.join("journal.jsonl");
-        std::fs::write(&syn_j, format!("{l1}\n{l2}\n{l3}\n")).unwrap();
-
-        let syn_clk = TestClock(Cell::new(105));
-        // sid_a has digest-mismatched GRANTED -> EXIT_INVALID.
-        assert_eq!(
-            fence_with(&sid_a, &req, &state_syn, &syn_clk, &OsEntropy).code,
-            EXIT_INVALID
-        );
-
-        let (_abs, mut jf, mut js) = open_locked_journal(&state_syn, false).unwrap();
-        assert!(persist_clock_if_newer(&mut jf, &mut js, 102).is_ok());
-        drop(jf);
-
-        // Journal replay invariants:
         let hash_of = |rec: &str| {
             pyjson::loads(rec)
                 .unwrap()
@@ -3276,189 +3331,517 @@ mod tests {
                 .unwrap()
                 .to_string()
         };
-        // (d) GRANTED referencing nonexistent stage is rejected on replay.
-        let orphan_grant = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("GRANTED")),
-                ("timestamp".into(), Json::Int(102.into())),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("stage_id".into(), Json::str_obj(&"9".repeat(64))),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("issued_at".into(), Json::Int(102.into())),
-                ("expires_at".into(), Json::Int(702.into())),
-            ],
-            &h_l2,
-            3,
-        );
-        assert!(parse_journal_text(&format!("{l1}\n{l2}\n{orphan_grant}\n")).is_err());
+        let mk_grant = |seq: u64,
+                        prev: &str,
+                        ts: i64,
+                        gid: &str,
+                        sid: &str,
+                        op: &str,
+                        st: &str,
+                        iat: i64,
+                        exp: i64| {
+            sign_record(
+                vec![
+                    ("kind".into(), Json::str_obj("GRANTED")),
+                    ("timestamp".into(), Json::Int(ts.into())),
+                    ("grant_id".into(), Json::str_obj(gid)),
+                    ("stage_id".into(), Json::str_obj(sid)),
+                    ("operation_hash".into(), Json::str_obj(op)),
+                    ("stage_hash".into(), Json::str_obj(st)),
+                    ("issued_at".into(), Json::Int(iat.into())),
+                    ("expires_at".into(), Json::Int(exp.into())),
+                ],
+                prev,
+                seq,
+            )
+        };
+        let mk_outbox = |seq: u64,
+                         prev: &str,
+                         ts: i64,
+                         aid: &str,
+                         sid: &str,
+                         gid: &str,
+                         op: &str,
+                         st: &str,
+                         status: &str,
+                         ev: Option<&str>,
+                         err: Option<&str>| {
+            sign_record(
+                vec![
+                    ("kind".into(), Json::str_obj("OUTBOX")),
+                    ("attempt_id".into(), Json::str_obj(aid)),
+                    ("stage_id".into(), Json::str_obj(sid)),
+                    ("grant_id".into(), Json::str_obj(gid)),
+                    ("operation_hash".into(), Json::str_obj(op)),
+                    ("stage_hash".into(), Json::str_obj(st)),
+                    ("timestamp".into(), Json::Int(ts.into())),
+                    ("status".into(), Json::str_obj(status)),
+                    ("evidence_hash".into(), ev.map_or(Json::Null, Json::str_obj)),
+                    ("error_code".into(), err.map_or(Json::Null, Json::str_obj)),
+                ],
+                prev,
+                seq,
+            )
+        };
+        let l3 = mk_grant(3, &h_l2, 102, &gid_bad, &sid_a, &h_op, &h_req, 102, 702);
+        let syn_j = state_syn.join("journal.jsonl");
+        std::fs::write(&syn_j, format!("{l1}\n{l2}\n{l3}\n")).unwrap();
 
-        // GRANTED with issued_at > expires_at for an existing stage is rejected on replay.
-        let bad_grant_times = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("GRANTED")),
-                ("timestamp".into(), Json::Int(102.into())),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("stage_id".into(), Json::str_obj(&sid_a)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("issued_at".into(), Json::Int(800.into())),
-                ("expires_at".into(), Json::Int(702.into())),
-            ],
-            &h_l2,
-            3,
+        let syn_clk = TestClock(Cell::new(105));
+        // sid_a has digest-mismatched GRANTED -> rejected on replay (EXIT_INVALID).
+        assert_eq!(
+            fence_with(&sid_a, &req, &state_syn, &syn_clk, &OsEntropy).code,
+            EXIT_INVALID
         );
-        assert!(parse_journal_text(&format!("{l1}\n{l2}\n{bad_grant_times}\n")).is_err());
 
-        // Duplicate grant_id across GRANTED records is rejected on replay.
-        let g_a1 = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("GRANTED")),
-                ("timestamp".into(), Json::Int(102.into())),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("stage_id".into(), Json::str_obj(&sid_a)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("issued_at".into(), Json::Int(102.into())),
-                ("expires_at".into(), Json::Int(702.into())),
-            ],
-            &h_l2,
+        let g_a1 = mk_grant(
             3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            102,
+            702,
         );
         let h_ga1 = hash_of(&g_a1);
-        let g_dup = sign_record(
+        std::fs::write(&syn_j, format!("{l1}\n{l2}\n{g_a1}\n")).unwrap();
+        let (_abs, mut jf, mut js) = open_locked_journal(&state_syn, false).unwrap();
+        assert!(persist_clock_if_newer(&mut jf, &mut js, 102).is_ok());
+        drop(jf);
+
+        // Journal replay invariants:
+        // STAGED with issued_at > expires_at is rejected.
+        let bad_stage_times = sign_record(
             vec![
-                ("kind".into(), Json::str_obj("GRANTED")),
-                ("timestamp".into(), Json::Int(103.into())),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("stage_id".into(), Json::str_obj(&sid_b)),
+                ("kind".into(), Json::str_obj("STAGED")),
+                ("timestamp".into(), Json::Int(1.into())),
+                ("stage_id".into(), Json::str_obj(&sid_a)),
                 ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
                 ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("issued_at".into(), Json::Int(103.into())),
-                ("expires_at".into(), Json::Int(703.into())),
+                (
+                    "postcondition_hash".into(),
+                    Json::str_obj(&pr.postcondition_hash),
+                ),
+                ("issued_at".into(), Json::Int(20.into())),
+                ("expires_at".into(), Json::Int(10.into())),
             ],
-            &h_ga1,
+            &z,
+            1,
+        );
+        assert!(parse_journal_text(&format!("{bad_stage_times}\n")).is_err());
+
+        // GRANTED referencing nonexistent stage, invalid window, or mismatched operation_hash/stage_hash is rejected.
+        let orphan_grant = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &"9".repeat(64),
+            &pr.operation_hash,
+            &pr.stage_hash,
+            102,
+            702,
+        );
+        let bad_grant_times = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            800,
+            702,
+        );
+        let grant_escape_ttl = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            102,
+            1901,
+        );
+        let grant_bad_op = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &h_op,
+            &pr.stage_hash,
+            102,
+            702,
+        );
+        let grant_bad_st = mk_grant(
+            3,
+            &h_l2,
+            102,
+            &gid_shared,
+            &sid_a,
+            &pr.operation_hash,
+            &h_req,
+            102,
+            702,
+        );
+        for bad in [
+            &orphan_grant,
+            &bad_grant_times,
+            &grant_escape_ttl,
+            &grant_bad_op,
+            &grant_bad_st,
+        ] {
+            assert!(parse_journal_text(&format!("{l1}\n{l2}\n{bad}\n")).is_err());
+        }
+
+        // Duplicate grant_id across GRANTED records is rejected on replay.
+        let g_dup = mk_grant(
             4,
+            &h_ga1,
+            103,
+            &gid_shared,
+            &sid_b,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            103,
+            703,
         );
         assert!(parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{g_dup}\n")).is_err());
 
-        // (c) OUTBOX PENDING referencing grant belonging to another stage is rejected on replay.
-        let o_wrong_stage = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("OUTBOX")),
-                ("attempt_id".into(), Json::str_obj(&aid_a)),
-                ("stage_id".into(), Json::str_obj(&sid_b)),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("timestamp".into(), Json::Int(103.into())),
-                ("status".into(), Json::str_obj("PENDING")),
-                ("evidence_hash".into(), Json::Null),
-                ("error_code".into(), Json::Null),
-            ],
-            &h_ga1,
+        // OUTBOX referencing unknown grant_id, wrong stage, mismatched digests, expired grant, extra metadata, or invalid transition is rejected.
+        let o_unknown_grant = mk_outbox(
             4,
+            &h_ga1,
+            103,
+            &aid_a,
+            &sid_a,
+            &gid_bad,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
         );
-        assert!(parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{o_wrong_stage}\n")).is_err());
+        let o_wrong_stage = mk_outbox(
+            4,
+            &h_ga1,
+            103,
+            &aid_a,
+            &sid_b,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
+        );
+        let o_pending_bad_op = mk_outbox(
+            4,
+            &h_ga1,
+            103,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &h_op,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
+        );
+        let o_pending_bad_st = mk_outbox(
+            4,
+            &h_ga1,
+            103,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &h_req,
+            "PENDING",
+            None,
+            None,
+        );
+        let o_pending_expired = mk_outbox(
+            4,
+            &h_ga1,
+            702,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
+        );
+        let o_pending_extra = mk_outbox(
+            4,
+            &h_ga1,
+            103,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            Some(&h_post),
+            None,
+        );
+        let o_no_pending = mk_outbox(
+            4,
+            &h_ga1,
+            103,
+            &aid_orphan,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "SUCCEEDED",
+            Some(&h_post),
+            None,
+        );
+        for bad in [
+            &o_unknown_grant,
+            &o_wrong_stage,
+            &o_pending_bad_op,
+            &o_pending_bad_st,
+            &o_pending_expired,
+            &o_pending_extra,
+            &o_no_pending,
+        ] {
+            assert!(parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{bad}\n")).is_err());
+        }
 
-        // Valid consumption of sid_a + gid_shared, followed by (a) reused stage, (b) reused grant, and settlement metadata mismatch.
-        let o_a1 = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("OUTBOX")),
-                ("attempt_id".into(), Json::str_obj(&aid_a)),
-                ("stage_id".into(), Json::str_obj(&sid_a)),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("timestamp".into(), Json::Int(103.into())),
-                ("status".into(), Json::str_obj("PENDING")),
-                ("evidence_hash".into(), Json::Null),
-                ("error_code".into(), Json::Null),
-            ],
-            &h_ga1,
+        // Valid grants (g_a1, g_a2 on sid_a; g_b1 on sid_b) followed by consumption of sid_a + sid_b.
+        let gid_b = "7".repeat(64);
+        let aid_b = "8".repeat(64);
+        let g_a2 = mk_grant(
             4,
-        );
-        let h_oa1 = hash_of(&o_a1);
-        let g_a2 = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("GRANTED")),
-                ("timestamp".into(), Json::Int(104.into())),
-                ("grant_id".into(), Json::str_obj(&gid_bad)),
-                ("stage_id".into(), Json::str_obj(&sid_a)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("issued_at".into(), Json::Int(104.into())),
-                ("expires_at".into(), Json::Int(704.into())),
-            ],
-            &h_oa1,
-            5,
+            &h_ga1,
+            103,
+            &gid_bad,
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            103,
+            703,
         );
         let h_ga2 = hash_of(&g_a2);
-        // (a) PENDING consuming an already-consumed stage.
-        let o_dup_stage = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("OUTBOX")),
-                ("attempt_id".into(), Json::str_obj(&aid_orphan)),
-                ("stage_id".into(), Json::str_obj(&sid_a)),
-                ("grant_id".into(), Json::str_obj(&gid_bad)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("timestamp".into(), Json::Int(105.into())),
-                ("status".into(), Json::str_obj("PENDING")),
-                ("evidence_hash".into(), Json::Null),
-                ("error_code".into(), Json::Null),
-            ],
+        let g_b1 = mk_grant(
+            5,
             &h_ga2,
+            103,
+            &gid_b,
+            &sid_b,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            103,
+            703,
+        );
+        let h_gb1 = hash_of(&g_b1);
+        let o_a1 = mk_outbox(
             6,
+            &h_gb1,
+            104,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
         );
-        assert!(
-            parse_journal_text(&format!(
-                "{l1}\n{l2}\n{g_a1}\n{o_a1}\n{g_a2}\n{o_dup_stage}\n"
-            ))
-            .is_err()
-        );
-
-        // (b) PENDING reusing an already-consumed grant on another unconsumed stage.
-        let o_dup_grant = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("OUTBOX")),
-                ("attempt_id".into(), Json::str_obj(&aid_orphan)),
-                ("stage_id".into(), Json::str_obj(&sid_b)),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("timestamp".into(), Json::Int(104.into())),
-                ("status".into(), Json::str_obj("PENDING")),
-                ("evidence_hash".into(), Json::Null),
-                ("error_code".into(), Json::Null),
-            ],
+        let h_oa1 = hash_of(&o_a1);
+        let o_b1 = mk_outbox(
+            7,
             &h_oa1,
-            5,
+            104,
+            &aid_b,
+            &sid_b,
+            &gid_b,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
         );
-        assert!(
-            parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{o_a1}\n{o_dup_grant}\n")).is_err()
-        );
+        let h_ob1 = hash_of(&o_b1);
 
-        // Settlement referencing wrong stage_id / grant_id for the attempt is rejected on replay.
-        let o_settle_bad = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("OUTBOX")),
-                ("attempt_id".into(), Json::str_obj(&aid_a)),
-                ("stage_id".into(), Json::str_obj(&sid_b)),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("timestamp".into(), Json::Int(104.into())),
-                ("status".into(), Json::str_obj("SUCCEEDED")),
-                ("evidence_hash".into(), Json::str_obj(&h_post)),
-                ("error_code".into(), Json::Null),
-            ],
-            &h_oa1,
-            5,
+        // GRANTED after stage consumption, PENDING reusing consumed stage, and PENDING reusing consumed grant all fail replay.
+        let g_after_consume = mk_grant(
+            8,
+            &h_ob1,
+            105,
+            &"a".repeat(64),
+            &sid_a,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            105,
+            705,
         );
-        assert!(
-            parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{o_a1}\n{o_settle_bad}\n")).is_err()
+        let o_dup_stage = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_orphan,
+            &sid_a,
+            &gid_bad,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
         );
+        let o_dup_grant = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_orphan,
+            &sid_b,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "PENDING",
+            None,
+            None,
+        );
+        // Settlements: mismatched digests vs staged/granted, wrong stage vs grant, switched to other consumed (sid_b, gid_b), or missing evidence/error_code invariants.
+        let o_settle_bad_op = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &h_op,
+            &pr.stage_hash,
+            "SUCCEEDED",
+            Some(&h_post),
+            None,
+        );
+        let o_settle_bad_st = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &h_req,
+            "SUCCEEDED",
+            Some(&h_post),
+            None,
+        );
+        let o_settle_bad_grant_stage = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_b,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "SUCCEEDED",
+            Some(&h_post),
+            None,
+        );
+        let o_settle_switch_stage = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_b,
+            &gid_b,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "SUCCEEDED",
+            Some(&h_post),
+            None,
+        );
+        let o_settle_no_ev = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "SUCCEEDED",
+            None,
+            None,
+        );
+        let o_settle_succ_err = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "SUCCEEDED",
+            Some(&h_post),
+            Some("E"),
+        );
+        let o_settle_fail_no_err = mk_outbox(
+            8,
+            &h_ob1,
+            105,
+            &aid_a,
+            &sid_a,
+            &gid_shared,
+            &pr.operation_hash,
+            &pr.stage_hash,
+            "FAILED",
+            Some(&h_post),
+            None,
+        );
+        for bad in [
+            &g_after_consume,
+            &o_dup_stage,
+            &o_dup_grant,
+            &o_settle_bad_op,
+            &o_settle_bad_st,
+            &o_settle_bad_grant_stage,
+            &o_settle_switch_stage,
+            &o_settle_no_ev,
+            &o_settle_succ_err,
+            &o_settle_fail_no_err,
+        ] {
+            assert!(
+                parse_journal_text(&format!(
+                    "{l1}\n{l2}\n{g_a1}\n{g_a2}\n{g_b1}\n{o_a1}\n{o_b1}\n{bad}\n"
+                ))
+                .is_err()
+            );
+        }
+
+        // Defense-in-depth: verify_outbox_ownership also rejects a divergent GrantedEntry digest directly.
+        let mut div_state = parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n")).unwrap();
+        div_state
+            .grants_by_id
+            .get_mut(&gid_shared)
+            .unwrap()
+            .operation_hash = h_op;
+        let div_entry = OutboxEntry {
+            sequence: 4,
+            attempt_id: aid_a.clone(),
+            stage_id: sid_a.clone(),
+            grant_id: gid_shared.clone(),
+            operation_hash: pr.operation_hash.clone(),
+            stage_hash: pr.stage_hash.clone(),
+            timestamp: 103,
+            status: OutboxStatus::Pending,
+            evidence_hash: None,
+            error_code: None,
+        };
+        assert!(verify_outbox_ownership(&div_state, &div_entry).is_err());
 
         // Missing "kind" in signed journal line fails closed.
         let no_kind = sign_record(vec![("timestamp".into(), Json::Int(1.into()))], &z, 1);
