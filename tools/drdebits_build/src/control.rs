@@ -827,7 +827,7 @@ fn ancestor_prefixes(path: &Path) -> Vec<PathBuf> {
     let mut cur = PathBuf::new();
     for c in path.components() {
         cur.push(c.as_os_str());
-        out.push(cur.clone());
+        out.extend((!matches!(c, Component::Prefix(_))).then(|| cur.clone()));
     }
     out
 }
@@ -1059,6 +1059,18 @@ mod win_acl {
             .collect()
     }
 
+    // Canonical fixed SID for `NT SERVICE\TrustedInstaller` (`S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`).
+    pub(super) const TRUSTED_INSTALLER_SID: [u32; 8] = [
+        u32::from_le_bytes([1, 6, 0, 0]),
+        u32::from_le_bytes([0, 0, 0, 5]),
+        80,
+        956_008_885,
+        3_418_522_649,
+        1_831_038_044,
+        1_853_292_631,
+        2_271_478_464,
+    ];
+
     pub(super) struct TrustedSids {
         user_buf: Vec<u8>,
         owner_buf: Vec<u8>,
@@ -1077,15 +1089,18 @@ mod win_acl {
             unsafe { (*(self.owner_buf.as_ptr() as *const TOKEN_OWNER)).Owner }
         }
 
-        fn is_trusted_sid(&self, sid: PSID) -> bool {
-            let candidates = [
+        pub(super) fn is_trusted_sid(&self, sid: PSID, is_ancestor: bool) -> bool {
+            let mut candidates = vec![
                 self.user_psid(),
                 self.owner_psid(),
                 self.system_buf.as_ptr() as PSID,
                 self.admins_buf.as_ptr() as PSID,
             ];
+            if is_ancestor {
+                candidates.push(TRUSTED_INSTALLER_SID.as_ptr() as PSID);
+            }
             candidates.into_iter().any(|c| {
-                // SAFETY: `sid` comes from a valid ACL entry and `c` is a valid trusted SID buffer.
+                // SAFETY: `sid` comes from a valid ACL/owner and `c` is a valid trusted SID buffer.
                 unsafe { IsValidSid(sid) != 0 && EqualSid(sid, c) != 0 }
             })
         }
@@ -1189,7 +1204,7 @@ mod win_acl {
         is_ancestor: bool,
         path: &Path,
     ) -> Result<(), Fail> {
-        if owner.is_null() || !sids.is_trusted_sid(owner) {
+        if owner.is_null() || !sids.is_trusted_sid(owner, is_ancestor) {
             return Err(Fail::Os(format!("untrusted owner on {}", path.display())));
         }
         if dacl.is_null() {
@@ -1227,7 +1242,7 @@ mod win_acl {
             let ace = unsafe { &*(raw_ace as *const ACCESS_ALLOWED_ACE) };
             let sid = (&ace.SidStart as *const u32) as PSID;
             check_ace(
-                sids.is_trusted_sid(sid),
+                sids.is_trusted_sid(sid, is_ancestor),
                 header.AceType,
                 header.AceFlags,
                 ace.Mask,
@@ -3424,5 +3439,17 @@ mod tests {
         std::fs::remove_dir(&stages_path).unwrap();
         std::fs::write(&stages_path, b"not a dir").unwrap();
         assert_eq!(recover_with(&st_bad_stages).code, EXIT_INVALID);
+
+        assert_eq!(
+            ancestor_prefixes(Path::new(r"C:\a\b")),
+            vec![
+                PathBuf::from(r"C:\"),
+                PathBuf::from(r"C:\a"),
+                PathBuf::from(r"C:\a\b")
+            ]
+        );
+        let ti_psid = win_acl::TRUSTED_INSTALLER_SID.as_ptr() as windows_sys::Win32::Security::PSID;
+        assert!(sids.is_trusted_sid(ti_psid, true));
+        assert!(!sids.is_trusted_sid(ti_psid, false));
     }
 }
