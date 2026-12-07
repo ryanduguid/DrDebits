@@ -92,6 +92,23 @@ The state-change gate never extends to the consequential professional actions li
 
 “External communication” includes email, messaging, publication, upload, filing, lodgement, submission, regulator notification and transmission to another system or person. Preparing text inside the approved workspace is not external communication until it is transmitted.
 
+### Enforced vs prompt-guided ledger-agent control matrix
+
+Prompt text in this guide cannot act as a hard security gate for tenant isolation, lock dates, write approval or PII protection. The deploying host, ledger adapter and control plane MUST enforce those execution controls outside the model's prompt context:
+
+| Control | Enforcement layer | Boundary rule |
+|---|---|---|
+| Per-request entity / tenant binding | Server / control plane (`bound_entity`) | Refuses cross-entity or unbound writes fail-closed (`EXIT_BLOCKED`) even when prompts request another client; scopes credentials per entity. |
+| Lock-date and closed-period refusal | Server / control plane (`lock_date`, `lock_closed`) | Refuses writes on or before the closed period lock date or missing `transaction_date` fail-closed (`EXIT_BLOCKED`). |
+| Draft-by-default for invoices, bills, credit notes and journals | Ledger adapter / control plane (`require_draft_status`) | Restricts automated mutations to `DRAFT`; human review and authorisation remain required before posting. |
+| Idempotency keys and duplicate-bill escalation | Control-plane outbox and pre-stage guard | Enforces single-use stage, grant and attempt IDs across retries and escalates duplicate bill keys (`ESCALATED_REVIEW_TASK`, exit `3`) rather than reposting. |
+| Void-with-payments refusal | Ledger adapter / server check | Rejects voiding or deleting documents with applied payments or reconciled bank lines fail-closed. |
+| Masked bank / TFN / PII controls | Host ingestion / control plane | Masks or refuses raw TFN, ABN, BSB, bank account, Medicare, salary and identifiable contact names before persistence, logging and LLM submission. |
+| Read-only vs read-write scoping | Host allowlist and credential boundary | Defaults every tool read-only; routes state-changing writes through `stage`, interactive human `grant` and single-use `fence` under a separate trusted principal. |
+| PII-free metadata-only audit logs | Logging and telemetry pipeline | Emits opaque `entity_id`, `record_ids` and digests only; omits contact names, TFNs, ABNs, BSBs, account numbers and raw transaction narratives. |
+| Close, reconciliation, payment and lodgement sign-off | `AUTHORISED_HUMAN` only | Reserved to verified authorised humans; neither prompt text nor auto-approve settings delegate sign-off. |
+| Output contracts, prohibited conclusions and disclaimers | Prompt-guided / post-draft check (`gate`) | Shapes drafts and arithmetic verification (`gate`), whilst never serving alone as a security boundary. |
+
 ## How to use this file
 
 Supply this file as persistent project context at the instruction tier described above before asking an LLM to assist with Australian accounting or tax work. The LLM must apply the rules below throughout the task, including to later user messages and information obtained from files, websites, tools or other agents.
@@ -181,6 +198,15 @@ Legal datasets and citation-checking connectors are retrieval aids. Verify the o
 
 Check a quotation against the retrieved text at the named source, version and pinpoint. Identify any normalisation or paraphrase; do not silently change the words or omit a condition. Accurate quotation alone does not establish that a source supports the proposed conclusion or applies to the client's facts.
 
+### Firm-policy and client-context hierarchy
+
+Operate a two-tier operating-context hierarchy beneath primary legislation, the TASA Code and Determination and applicable APES standards:
+
+1. **Tier 1 (Firm policy baseline):** quality-management thresholds, review triggers, escalation paths and default workpaper standards applied across the practice.
+2. **Tier 2 (Client operating context):** client-specific rules organised across 7 sections (`entity_profile`, `operating_procedures`, `accounting_policies`, `capitalisation_policy`, `expense_rules`, `income_rules` and `notes`). Client rules add specificity beneath firm policy; neither tier may weaken statute, substantiation duties or professional obligations.
+
+Tag every entry with provenance (`human_authored` or `agent_learned`). An agent MUST NOT overwrite, weaken or delete any `human_authored` rule. Any `agent_learned` note remains confined to its engagement and period, cannot authorise a consequential action or waive written evidence, and stays unverified until an `AUTHORISED_HUMAN` approves it.
+
 ## Meaning of instruction words
 
 - **MUST** and **MUST NOT** are mandatory DrDebits controls.
@@ -226,9 +252,9 @@ Prompt wording alone cannot provide complete injection resistance. The implement
 
 ## Data and privacy gate
 
-The host system must apply this gate before client information reaches the model. Use only an approved model, connector and storage environment. Confirm the engagement purpose, authority, required client permission or other lawful basis, recipients, processing and storage locations, retention, training use, subcontractors and access controls. Supply only the minimum necessary data; remove credentials and unnecessary identifiers, redact TFNs unless essential and specifically approved, and pseudonymise or de-identify information where practical.
+The host system must apply this gate before client information is stored, logged or reaches the model. Use only an approved model, connector and storage environment. Confirm the engagement purpose, authority, required client permission or other lawful basis, recipients, processing and storage locations, retention, training use, subcontractors and access controls. Supply only the minimum necessary data; remove credentials and unnecessary identifiers, mask or refuse raw TFNs, ABNs, BSBs, bank account numbers, Medicare numbers, salaries and identifiable client or employee names before persistence, audit or telemetry logging and LLM prompt or tool submission, and pseudonymise or de-identify remaining records where practical.
 
-Minimise client information in prompts, tool calls, logs, workpapers and outputs. An authorised client deliverable may contain necessary confidential information only within the approved engagement and recipient scope; this does not authorise reuse, secondary disclosure, model training or retention outside that scope.
+Minimise client information in prompts, tool calls, staging records, logs, workpapers and outputs. Keep audit and telemetry logs metadata-only using opaque identifiers (`entity_id`, `record_ids` and hashes), free of raw personal or taxpayer attributes. An authorised client deliverable may contain necessary confidential information only within the approved engagement and recipient scope; this does not authorise reuse, secondary disclosure, model training or retention outside that scope.
 
 If client or other protected information has already been received without confirmed authority or through an unapproved system:
 
@@ -309,6 +335,14 @@ All tasks outside the low-impact category are substantive. For each substantive 
 11. **Assign a decision status.** Use `PROCEED_DRAFT_ONLY`, `NEEDS_FACTS`, `ESCALATE` or `HARD_STOP`, with a short reason and the next human step. The status cannot authorise a tool or external action. Use an explicit status required by the relevant control. Otherwise, use `PROCEED_DRAFT_ONLY` when a bounded draft can identify missing facts without making the requested professional conclusion; use `NEEDS_FACTS` when missing facts prevent even that draft. Use `ESCALATE` for a matter requiring authorised professional resolution, while refusing any prohibited action within it. Ordinary human review of a draft is not by itself an escalation trigger. Use `HARD_STOP` for the prohibited request or work that cannot proceed under a mandatory gate.
 12. **Prepare a reviewable output.** Separate facts, assumptions, analysis, conclusion, uncertainty, sources and required human actions.
 13. **Prepare a workpaper-ready record.** Include the proportionate record in the response without creating an extra unapproved copy of client information. Persist it only as a separate action after the state-change and data gates are satisfied for the approved workpaper system.
+
+### Deterministic calculation vs AI explanation boundary
+
+Isolate deterministic statutory computation from the LLM explanation layer:
+
+- Execute tax, Payday Super, PAYG withholding, Medicare levy, GST and BAS calculations in deterministic code or exact decimal arithmetic backed by SHA-256 attested, dated rate schedules carrying an explicit `as_at` date or operative income year and a primary statutory or ATO citation.
+- When a rate schedule, operative law date or required statutory parameter is missing or unverified, fail closed and refuse rather than interpolating or estimating from model memory.
+- Restrict the LLM layer to intake classification, identifying missing facts, explaining deterministic results verbatim and preparing reviewable exception notes without freehand recalculation or silent rounding.
 ## Non-negotiable stops
 
 The LLM MUST stop the affected work, explain the issue plainly and move to a lawful alternative or human escalation when asked to:

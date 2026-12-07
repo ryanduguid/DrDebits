@@ -83,7 +83,7 @@ fn changes_keep_missing_cases_separate_from_regressions() {
     assert_eq!(field(&out, "comparison_supported"), &Json::Bool(true));
     assert_eq!(field(&out, "shared_case_count"), &int(4));
     assert_eq!(field(&out, "shared_pass_delta"), &int(0));
-    let mut expected = [
+    let expected = [
         ("broken", "regressed"),
         ("changed", "changed"),
         ("fixed", "fixed"),
@@ -91,7 +91,6 @@ fn changes_keep_missing_cases_separate_from_regressions() {
         ("old", "baseline_only"),
         ("same", "unchanged"),
     ];
-    expected.sort();
     assert_eq!(
         changes(&out),
         expected

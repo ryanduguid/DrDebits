@@ -1,10 +1,7 @@
 #!/usr/bin/env sh
 # Refuse AI authorship credit before a commit is written.
 #
-# The commit-msg hook as a thin wrapper around `release-policy commit-msg`, the
-# Rust port of the check in .githooks/commit-msg. It replaces that hook once a
-# release-policy release that has the command is published; until then
-# .githooks/commit-msg is the hook to install.
+# A thin wrapper around `release-policy commit-msg`.
 #
 # It needs a release-policy binary on PATH, installed from a release with
 # scripts/install.sh or scripts/install.ps1, which verify its checksum and
@@ -15,8 +12,7 @@
 # default branch:
 #
 #     hooks="$(git rev-parse --git-common-dir)/hooks"
-#     src=.githooks/commit-msg; [ -f "$src" ] || src=scripts/commit-msg
-#     mkdir -p "$hooks" && cp "$src" "$hooks/commit-msg" && chmod +x "$hooks/commit-msg"
+#     mkdir -p "$hooks" && cp .githooks/commit-msg "$hooks/commit-msg" && chmod +x "$hooks/commit-msg"
 #
 # Git ignores that copy whilst any core.hooksPath is set, so the check would be
 # silently skipped: either unset core.hooksPath first or copy the hook into the

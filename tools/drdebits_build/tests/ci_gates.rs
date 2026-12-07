@@ -3,36 +3,13 @@
 
 mod git_fixture;
 
-use git_fixture::fixture_command;
+use git_fixture::{fixture_command, git};
 use std::fs;
 use std::path::Path;
 use std::process::Output;
 
 const VERIFY: &str = ".github/workflows/verify.yml";
 const DECLARED: &str = "# removed-jobs: verify-gates, changes, codecov, fuzzing, verify\n";
-
-fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
-    let out = fixture_command(dir, "git")
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.autocrlf=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out.stdout
-}
 
 fn fixture(repository: &Path) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();

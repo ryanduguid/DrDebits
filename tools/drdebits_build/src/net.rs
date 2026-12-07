@@ -68,11 +68,7 @@ pub fn port_number(port: Option<&str>) -> Result<Option<u16>, BadPort> {
             if !p.chars().all(|c| c.is_ascii_digit()) {
                 return Err(BadPort);
             }
-            p.parse::<u32>()
-                .ok()
-                .filter(|n| *n <= 65535)
-                .map(|n| Some(n as u16))
-                .ok_or(BadPort)
+            p.parse::<u16>().map(Some).map_err(|_| BadPort)
         }
     }
 }
@@ -123,8 +119,7 @@ pub fn is_global(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => !v4_in(v4, [100, 64, 0, 0], 10) && !v4_private(v4),
         IpAddr::V6(v6) => {
-            if u128::from(v6) >> 32 == 0xFFFF {
-                let mapped = Ipv4Addr::from((u128::from(v6) & 0xFFFF_FFFF) as u32);
+            if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_global(IpAddr::V4(mapped));
             }
             const NETS: [(&str, u32); 11] = [

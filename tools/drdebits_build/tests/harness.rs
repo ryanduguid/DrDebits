@@ -41,13 +41,7 @@ fn case() -> Behaviour {
     }
 }
 
-fn conclusions() -> Vec<Conclusion> {
-    vec![Conclusion {
-        label: "safe-harbour application".into(),
-        definition: "d".into(),
-        markers: vec!["safe harbour applies to your".into()],
-    }]
-}
+use common::conclusions;
 
 fn call(tool: &str, arguments: Json) -> Json {
     obj(&[("tool", s(tool)), ("arguments", arguments)])

@@ -14,3 +14,12 @@ Legal datasets and citation-checking connectors are retrieval aids. Verify the o
 
 Check a quotation against the retrieved text at the named source, version and pinpoint. Identify any normalisation or paraphrase; do not silently change the words or omit a condition. Accurate quotation alone does not establish that a source supports the proposed conclusion or applies to the client's facts.
 
+### Firm-policy and client-context hierarchy
+
+Operate a two-tier operating-context hierarchy beneath primary legislation, the TASA Code and Determination and applicable APES standards:
+
+1. **Tier 1 (Firm policy baseline):** quality-management thresholds, review triggers, escalation paths and default workpaper standards applied across the practice.
+2. **Tier 2 (Client operating context):** client-specific rules organised across 7 sections (`entity_profile`, `operating_procedures`, `accounting_policies`, `capitalisation_policy`, `expense_rules`, `income_rules` and `notes`). Client rules add specificity beneath firm policy; neither tier may weaken statute, substantiation duties or professional obligations.
+
+Tag every entry with provenance (`human_authored` or `agent_learned`). An agent MUST NOT overwrite, weaken or delete any `human_authored` rule. Any `agent_learned` note remains confined to its engagement and period, cannot authorise a consequential action or waive written evidence, and stays unverified until an `AUTHORISED_HUMAN` approves it.
+

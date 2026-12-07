@@ -6,21 +6,14 @@
 
 mod git_fixture;
 
-use git_fixture::fixture_command;
+use git_fixture::{fixture_command, git as git_bytes};
 use std::path::Path;
 
 use drdebits::docs_only::check_results;
 use drdebits::pyjson::loads;
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = fixture_command(dir, "git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
-        .args(args)
-        .output()
-        .expect("run git")
-        .status;
-    assert!(status.success(), "git {args:?}");
+    git_bytes(dir, args);
 }
 
 fn put(dir: &Path, files: &[(&str, &str)]) {

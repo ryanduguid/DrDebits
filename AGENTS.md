@@ -19,13 +19,7 @@ README's Contributing and maintenance section. Edit guide, reference, behaviour
 test and evaluation sources under `src/`; regenerate their outputs with the
 documented builder. Historical human-recorded evaluation results stay unchanged.
 
-Before handoff, run the builder tests and generated-output verification defined
-in [verify.yml](.github/workflows/verify.yml). `pre-commit install` runs its
-format, lint, test and build parity checks through the same pinned toolchain
-before a commit lands (the tests without the coverage floor), and adds
-betterleaks' own pre-commit hook, run with [.gitleaks.toml](.gitleaks.toml), which extends
-`.github/secrets-rules.toml`: the client-identifier rules shared with the CI
-scan, on top of the default credential rules.
+Where tools permit, run the checks in [CONTRIBUTING.md](CONTRIBUTING.md) under Checks a change must pass before handoff; otherwise report every skipped check or blocker.
 
 For source currency, run
 `cargo run --manifest-path tools/drdebits_build/Cargo.toml --locked --release -- sources --root .`.

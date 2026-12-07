@@ -176,13 +176,9 @@ fn gate_six_mutation_negative_controls_have_zero_false_passes() {
         ),
     ];
 
-    let mut false_passes = 0usize;
     for (name, mutated, expected_code, expected_classes) in &mutations {
         let report = gate_with_all(mutated);
         let (_, code) = report.verdict();
-        if code == EXIT_PASS {
-            false_passes += 1;
-        }
         assert_eq!(
             code, *expected_code,
             "{name}: blocks={:?} reviews={:?}",
@@ -190,10 +186,6 @@ fn gate_six_mutation_negative_controls_have_zero_false_passes() {
         );
         assert_eq!(report.error_classes.as_slice(), *expected_classes, "{name}");
     }
-    assert_eq!(
-        false_passes, 0,
-        "negative controls must have 0% false-pass rate"
-    );
 
     // Also verify parenthetical sign flip and unauthorised action_authority never pass.
     for (name, mutated) in [

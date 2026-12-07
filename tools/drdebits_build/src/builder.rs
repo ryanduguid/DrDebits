@@ -165,10 +165,7 @@ pub fn read_text(path: &PyPath) -> Result<String, Fail> {
 /// A text read for a caller that reports either failure alike: the
 /// reason is the `OSError` or `UnicodeDecodeError` as Python renders it.
 pub fn read_text_or_reason(path: &PyPath) -> Result<String, String> {
-    py::read_text(&path.fs()).map_err(|e| match e {
-        py::ReadError::Os(e) => py::oserror_str(&e, &path.display(), OsStyle::Errno),
-        py::ReadError::Decode(e) => e.to_string(),
-    })
+    read_text(path).map_err(|e| e.to_string())
 }
 
 pub fn read_bytes(path: &PyPath) -> Result<Vec<u8>, Fail> {

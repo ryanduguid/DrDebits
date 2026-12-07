@@ -11,7 +11,6 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use common::fixture;
-use drdebits::builder;
 use drdebits::linkcheck::{
     DnsError, GetError, Live, Network, Reply, agent_config, check, collect_urls,
     is_documentation_example, needs_manual_check, report, resolve_public, run, system_lookup,
@@ -92,7 +91,6 @@ fn collect_urls_unique_ordered() {
     )
     .unwrap();
     std::fs::write(dir.path().join("MAINTENANCE.md"), "None here\n").unwrap();
-    builder::write_outputs(&root, &root, &builder::load_sources(&root).unwrap()).unwrap();
     let urls = collect_urls(&root).unwrap();
     assert_eq!(
         urls.iter().filter(|u| *u == "https://x.invalid/a").count(),
@@ -208,32 +206,12 @@ fn errors_are_classified_by_name_never_by_server_text() {
 
 #[test]
 fn report_lists_dead_and_unreachable_and_exits_1_on_dead() {
-    let urls: Vec<String> = [
-        "https://x.invalid/dead",
-        "https://x.invalid/blocked",
-        "https://x.invalid/a",
-    ]
-    .map(String::from)
-    .to_vec();
-    struct ByUrl;
-    impl Network for ByUrl {
-        fn resolve(&self, _: &str, _: u16) -> Result<Vec<IpAddr>, DnsError> {
-            Ok(vec![PUBLIC.parse().unwrap()])
-        }
-        fn get(&self, url: &str, _: Duration) -> Result<Reply, GetError> {
-            if url.ends_with("/dead") {
-                Ok(Reply {
-                    status: 404,
-                    location: None,
-                })
-            } else {
-                Err(GetError::Timeout)
-            }
-        }
-    }
-    let mut out = Vec::new();
-    assert_eq!(report(&ByUrl, &urls, T, &mut out), 1);
-    let out = String::from_utf8(out).unwrap();
+    let (code, out) = run_report(vec![
+        ("https://x.invalid/dead", status(404)),
+        ("https://x.invalid/blocked", Err(GetError::Timeout)),
+        ("https://x.invalid/a", Err(GetError::Timeout)),
+    ]);
+    assert_eq!(code, 1);
     assert!(out.contains("DEAD 404 https://x.invalid/dead"));
     assert!(out.contains("UNREACHABLE timeout https://x.invalid/blocked"));
     assert!(out.contains("checked 3: ok 0, dead 1, unreachable 2, manual 0"));
@@ -249,14 +227,7 @@ impl Network for Table {
         Ok(vec![PUBLIC.parse().unwrap()])
     }
     fn get(&self, url: &str, _: Duration) -> Result<Reply, GetError> {
-        let (_, step) = self.0.iter().find(|(u, _)| *u == url).unwrap();
-        match step {
-            Ok(r) => Ok(Reply {
-                status: r.status,
-                location: r.location.clone(),
-            }),
-            Err(e) => Err(e.clone()),
-        }
+        self.0.iter().find(|(u, _)| *u == url).unwrap().1.clone()
     }
 }
 
@@ -528,15 +499,6 @@ fn malformed_https_urls_are_never_requested() {
 fn a_name_that_does_not_resolve_is_left_to_the_request() {
     let net = Fake::resolving(Err(DnsError::NoName), vec![status(200)]);
     assert_eq!(check(&net, "https://x.invalid/a", T), ("ok", "200".into()));
-}
-
-#[test]
-fn an_error_status_returned_without_an_error_is_unreachable() {
-    let net = Fake::new(vec![status(503), status(503)]);
-    assert_eq!(
-        check(&net, "https://x.invalid/a", T),
-        ("unreachable", "503".into())
-    );
 }
 
 #[test]

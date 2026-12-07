@@ -7,42 +7,20 @@
 
 mod common;
 
-use common::{py, repo_root, run_in};
+use common::{key_rows, keys as load_keys, py, repo_root, run_in};
 use drdebits::bench::{self, Slice, Unstable};
 use drdebits::pyjson::{self, Json};
 
 const TOPIC: &str = "payday-div7a";
 
 fn keys() -> Vec<bench::Key> {
-    bench::load_keys(&py(&repo_root()), TOPIC).unwrap()
-}
-
-/// Each listed key's value and first listed section, from `keys.json`.
-fn key_rows() -> Vec<(String, String, String)> {
-    let path = repo_root().join("benchmarks").join(TOPIC).join("keys.json");
-    let payload = pyjson::loads(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let Some(Json::Array(rows)) = payload.get("keys") else {
-        panic!("keys")
-    };
-    rows.iter()
-        .map(|k| {
-            let field = |f: &str| k.get(f).and_then(Json::as_str).unwrap().to_string();
-            let Some(Json::Array(cited)) = k.get("authorities") else {
-                panic!("authorities")
-            };
-            (
-                field("id"),
-                field("value"),
-                cited[0].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
+    load_keys(TOPIC)
 }
 
 /// An answers file: `right` ids answered with the key's value and section,
 /// `value_only` ids with the value and no section, and an optional `run`.
 fn answers(right: &[&str], value_only: &[&str], run: Option<&str>) -> String {
-    let rows = key_rows();
+    let rows = key_rows(TOPIC);
     let find = |id: &str| rows.iter().find(|r| r.0 == id).unwrap();
     let mut entries: Vec<String> = right
         .iter()

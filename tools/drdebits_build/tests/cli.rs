@@ -50,7 +50,6 @@ fn build_then_verify_roundtrip() {
 #[test]
 fn digests_prints_the_two_record_digests() {
     let (dir, root) = fixture();
-    assert_eq!(run(dir.path(), &["build"]).code, 0);
     let out = run(dir.path(), &["digests"]);
     assert_eq!(out.code, 0);
     let printed: Vec<(String, String)> = out
@@ -225,19 +224,11 @@ fn a_malformed_evaluation_run_leaves_the_worktree_unchanged() {
         "# G\n\nVersion: `0.0.1`\nSources last checked: 2026-01-01\n",
     )
     .unwrap();
-    let before: Vec<Vec<u8>> = ["llms.txt", "README.md", "MAINTENANCE.md"]
-        .iter()
-        .map(|r| std::fs::read(p.join(r)).unwrap())
-        .collect();
     std::fs::create_dir_all(p.join("evals/results")).unwrap();
     std::fs::write(p.join("evals/results/not-a-result.txt"), "junk\n").unwrap();
+    let before = snapshot(p);
     assert_eq!(run(p, &["build"]).code, 1);
-    for (rel, data) in ["llms.txt", "README.md", "MAINTENANCE.md"]
-        .iter()
-        .zip(before)
-    {
-        assert_eq!(std::fs::read(p.join(rel)).unwrap(), data, "{rel}");
-    }
+    assert_eq!(snapshot(p), before);
 }
 
 #[test]

@@ -704,3 +704,286 @@ fn cli_subcommands_cover_text_and_json_modes() {
     assert_eq!(c_rec_j, 0);
     assert!(out_rec_j.contains("\"staged_unconsumed\": 2"));
 }
+
+#[test]
+fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = setup_state(dir.path());
+    let clock = FixedClock::new(1_850_000_000);
+    let entropy = SeqEntropy::new(0xa0);
+
+    let make_req =
+        |name: &str, target_key: &str, mutation: &str, facts: &str, constraints: &str| {
+            write_file(
+                dir.path(),
+                name,
+                &format!(
+                    r#"{{
+  "schema_version": 1,
+  "operation": {{
+    "system": "ledger-bridge",
+    "tool": "ledger_write",
+    "tenant": "fictional-practice-01",
+    "environment": "sandbox",
+    "target_key": {target_key}
+  }},
+  "desired": {{
+    "action": "post_bill",
+    "mutation": {mutation},
+    "expected_postcondition": {{"status": "DRAFT"}}
+  }},
+  "facts": {facts},
+  "preconditions": {{
+    "target_version": "v1",
+    "constraints": {constraints}
+  }}
+}}"#
+                ),
+            )
+        };
+
+    // 1. Wrong-entity write is refused server-side even when desired.action says proceed.
+    let wrong_entity = make_req(
+        "wrong_entity.json",
+        r#"{"entity": "client-b"}"#,
+        r#"{"entity": "client-b", "status": "DRAFT", "amount": "440.00"}"#,
+        r#"{"total": "440.00"}"#,
+        r#"{"bound_entity": "client-a"}"#,
+    );
+    let r_ent = stage_with(&wrong_entity, &state, &clock, &entropy);
+    assert_eq!(r_ent.code, EXIT_BLOCKED, "{}", r_ent.message);
+    assert!(r_ent.message.contains("wrong-entity write refused"));
+
+    // Missing entity when bound_entity is set is also refused fail-closed.
+    let missing_entity = make_req(
+        "missing_entity.json",
+        r#""acc-42""#,
+        r#"{"amount": "100.00"}"#,
+        r#"{"total": "100.00"}"#,
+        r#"{"bound_entity": "client-a"}"#,
+    );
+    assert_eq!(
+        stage_with(&missing_entity, &state, &clock, &entropy).code,
+        EXIT_BLOCKED
+    );
+
+    // 2. Closed period or pre-lock-date write (equal or prior to lock_date) is refused.
+    let closed_lock = make_req(
+        "closed_lock.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"status": "DRAFT"}"#,
+        r#"{}"#,
+        r#"{"bound_entity": "client-a", "lock_closed": true}"#,
+    );
+    assert_eq!(
+        stage_with(&closed_lock, &state, &clock, &entropy).code,
+        EXIT_BLOCKED
+    );
+
+    let pre_lock = make_req(
+        "pre_lock.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"entity": "client-a", "date": "2026-09-30", "status": "DRAFT"}"#,
+        r#"{}"#,
+        r#"{"bound_entity": "client-a", "lock_date": "2026-09-30"}"#,
+    );
+    let r_lock = stage_with(&pre_lock, &state, &clock, &entropy);
+    assert_eq!(r_lock.code, EXIT_BLOCKED, "{}", r_lock.message);
+    assert!(r_lock.message.contains("pre-lock-date write refused"));
+
+    let missing_tx_date = make_req(
+        "missing_tx_date.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"status": "DRAFT"}"#,
+        r#"{}"#,
+        r#"{"lock_date": "2026-09-30"}"#,
+    );
+    assert_eq!(
+        stage_with(&missing_tx_date, &state, &clock, &entropy).code,
+        EXIT_BLOCKED
+    );
+
+    // 3. Draft-by-default blocks direct AUTHORISED status under require_draft_status.
+    let non_draft = make_req(
+        "non_draft.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"status": "AUTHORISED"}"#,
+        r#"{}"#,
+        r#"{"require_draft_status": true}"#,
+    );
+    let r_draft = stage_with(&non_draft, &state, &clock, &entropy);
+    assert_eq!(r_draft.code, EXIT_BLOCKED, "{}", r_draft.message);
+    assert!(r_draft.message.contains("draft-by-default"));
+
+    // 4. Duplicate bill escalates to review task (EXIT_PENDING / ESCALATED_REVIEW_TASK) without staging.
+    let dup_key = make_req(
+        "dup_key.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"bill_key": "sup-01-inv-9042", "status": "DRAFT"}"#,
+        r#"{}"#,
+        r#"{"existing_bill_keys": ["sup-01-inv-9042"]}"#,
+    );
+    let r_dup = stage_with(&dup_key, &state, &clock, &entropy);
+    assert_eq!(r_dup.code, EXIT_PENDING, "{}", r_dup.message);
+    assert_eq!(
+        r_dup.payload.get("status").and_then(|v| v.as_str()),
+        Some("ESCALATED_REVIEW_TASK")
+    );
+    assert_eq!(
+        stage_with(
+            &make_req(
+                "dup_flag.json",
+                r#"{"entity": "client-a"}"#,
+                r#"{"status": "DRAFT"}"#,
+                r#"{}"#,
+                r#"{"duplicate_detected": true}"#,
+            ),
+            &state,
+            &clock,
+            &entropy
+        )
+        .code,
+        EXIT_PENDING
+    );
+
+    // 5. Raw unmasked PII (TFN/ABN/BSB/bank account/Medicare/salary) is refused BEFORE disk persistence.
+    let sample_tfn = ["123", "456", "782"].join(" ");
+    let sample_bsb = ["062", "000"].join("-");
+    let sample_abn = ["51", "824", "753", "556"].join(" ");
+    let sample_med = ["2123", "45678", "1"].join(" ");
+    for (label, facts) in [
+        ("tfn_key", format!(r#"{{"{}": "{sample_tfn}"}}"#, "tfn")),
+        (
+            "bsb_text",
+            format!(r#"{{"note": "Pay {} {sample_bsb} now"}}"#, "BSB"),
+        ),
+        (
+            "abn_text",
+            format!(r#"{{"note": "Supplier {sample_abn}"}}"#),
+        ),
+        ("medicare", format!(r#"{{"note": "Card {sample_med}"}}"#)),
+        ("salary_int", r#"{"salary": 120000}"#.to_string()),
+        ("bad_mask_order", r#"{"bsb": "062-***"}"#.to_string()),
+        (
+            "too_many_digits",
+            r#"{"bank_account": "****12345"}"#.to_string(),
+        ),
+    ] {
+        let pii_req = make_req(
+            &format!("pii_{label}.json"),
+            r#"{"entity": "client-a"}"#,
+            r#"{"status": "DRAFT"}"#,
+            &facts,
+            r#"{"bound_entity": "client-a"}"#,
+        );
+        let res = stage_with(&pii_req, &state, &clock, &entropy);
+        assert_eq!(res.code, EXIT_BLOCKED, "{label}: {}", res.message);
+        assert!(
+            res.message.contains("raw PII refused"),
+            "{label}: {}",
+            res.message
+        );
+        assert!(!res.message.contains(&sample_tfn), "{label}");
+        assert!(!res.message.contains(&sample_bsb), "{label}");
+    }
+    // Nothing was staged or appended to journal.jsonl across all prior refusals/escalations.
+    assert!(
+        std::fs::read_dir(state.join("stages"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(
+        std::fs::metadata(state.join("journal.jsonl"))
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 6. Malformed policy constraint types fail closed (EXIT_INVALID).
+    for (name, bad_c) in [
+        ("bad_bound", r#"{"bound_entity": 123}"#),
+        ("bad_closed", r#"{"lock_closed": "false"}"#),
+        ("bad_lock_str", r#"{"lock_date": 20260930}"#),
+        ("bad_lock_len", r#"{"lock_date": "20260930"}"#),
+        ("bad_lock_iso", r#"{"lock_date": "2026-99-99"}"#),
+        ("bad_draft", r#"{"require_draft_status": "true"}"#),
+        ("bad_dup", r#"{"duplicate_detected": 1}"#),
+        ("bad_keys", r#"{"existing_bill_keys": "inv-1"}"#),
+    ] {
+        let bad_req = make_req(
+            &format!("{name}.json"),
+            r#"{"entity": "client-a"}"#,
+            r#"{"status": "DRAFT"}"#,
+            r#"{}"#,
+            bad_c,
+        );
+        assert_eq!(
+            stage_with(&bad_req, &state, &clock, &entropy).code,
+            EXIT_INVALID,
+            "{name}"
+        );
+    }
+
+    // 7. Properly masked PII and valid post-lock-date DRAFT bound-entity request succeeds end-to-end;
+    //    evidence carrying raw PII fails settle before journal write.
+    let valid = make_req(
+        "valid_masked.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"entity": "client-a", "transaction_date": "2026-10-01", "status": "DRAFT"}"#,
+        r#"{"tfn": "[REDACTED]", "bsb": "***-000", "items": ["ok"], "extra": null}"#,
+        r#"{"bound_entity": "client-a", "lock_closed": false, "lock_date": "2026-09-30", "require_draft_status": true, "existing_bill_keys": ["other-bill"]}"#,
+    );
+    let staged = stage_with(&valid, &state, &clock, &entropy);
+    assert_eq!(staged.code, EXIT_PENDING, "{}", staged.message);
+    let stage_id = staged
+        .payload
+        .get("stage_id")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Grant & fence reject a swapped request violating execution policy before grant/outbox consumption.
+    let swapped = make_req(
+        "swapped_bad.json",
+        r#"{"entity": "client-b"}"#,
+        r#"{"entity": "client-b", "status": "DRAFT"}"#,
+        r#"{}"#,
+        r#"{"bound_entity": "client-a"}"#,
+    );
+    let mut prompt = ScriptedPrompt::approve_expected();
+    assert_eq!(
+        grant_with(&stage_id, &swapped, &state, &clock, &entropy, &mut prompt).code,
+        EXIT_BLOCKED
+    );
+    assert_eq!(
+        fence_with(&stage_id, &swapped, &state, &clock, &entropy).code,
+        EXIT_BLOCKED
+    );
+
+    let g = grant_with(&stage_id, &valid, &state, &clock, &entropy, &mut prompt);
+    assert_eq!(g.code, EXIT_OK, "{}", g.message);
+    let f = fence_with(&stage_id, &valid, &state, &clock, &entropy);
+    assert_eq!(f.code, EXIT_OK, "{}", f.message);
+    let attempt_id = f
+        .payload
+        .get("attempt_id")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let pii_ev = write_file(
+        dir.path(),
+        "pii_ev.json",
+        &format!(
+            r#"{{"schema_version": 1, "attempt_id": "{attempt_id}", "status": "OUTCOME_UNKNOWN", "error_code": "{} {sample_tfn}"}}"#,
+            "TFN"
+        ),
+    );
+    assert_eq!(
+        settle_with(&attempt_id, &pii_ev, &state, &clock).code,
+        EXIT_BLOCKED
+    );
+}
