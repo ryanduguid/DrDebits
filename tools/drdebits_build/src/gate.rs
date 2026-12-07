@@ -520,14 +520,16 @@ enum Token {
     Op(char),
 }
 
+static NUMBER_AT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(&format!("^(?:{NUM})")).expect("pattern"));
+
 fn tokens(text: &str) -> Option<Vec<Token>> {
-    let number_at = regex::Regex::new(&format!("^(?:{NUM})")).expect("pattern");
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         if c.is_whitespace() {
             rest = &rest[c.len_utf8()..];
-        } else if let Some(m) = number_at.find(rest) {
+        } else if let Some(m) = NUMBER_AT.find(rest) {
             let (value, _, percent) = number(m.as_str())?;
             let unit = if m.as_str().starts_with('$') {
                 Unit::Dollars
@@ -552,14 +554,15 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
 }
 
 /// Standard precedence: unary minus, then `*` and `/`, then `+` and `-`.
-struct Parser {
-    tokens: Vec<Token>,
+struct Parser<'a> {
+    tokens: &'a [Token],
     at: usize,
+    first_unit: Option<Unit>,
     divided_by_zero: bool,
     percent_products: Vec<(Amount, Amount)>,
 }
 
-impl Parser {
+impl Parser<'_> {
     fn op(&self) -> Option<char> {
         match self.tokens.get(self.at) {
             Some(Token::Op(c)) => Some(*c),
@@ -624,7 +627,8 @@ impl Parser {
                 Some(value)
             }
             Some(Token::Num(q, unit, percent)) => {
-                let found = (q.clone(), *unit, *percent);
+                let effective = self.first_unit.take().unwrap_or(*unit);
+                let found = (q.clone(), effective, *percent);
                 self.at += 1;
                 Some(found)
             }
@@ -639,17 +643,11 @@ type Parsed = (Q, Unit, Vec<(Amount, Amount)>);
 /// when it does not parse, `Some(None)` when it divides by zero. `first`
 /// replaces the unit of the first number, a running total carried from the
 /// previous link.
-fn parse(expression: &str, first: Option<Unit>) -> Option<Option<Parsed>> {
-    let mut tokens = tokens(expression)?;
-    if let (Some(carried), Some(Token::Num(_, unit, _))) = (
-        first,
-        tokens.iter_mut().find(|t| matches!(t, Token::Num(..))),
-    ) {
-        *unit = carried;
-    }
+fn parse_tokens(tokens: &[Token], first: Option<Unit>) -> Option<Option<Parsed>> {
     let mut parser = Parser {
         tokens,
         at: 0,
+        first_unit: first,
         divided_by_zero: false,
         percent_products: Vec::new(),
     };
@@ -659,11 +657,6 @@ fn parse(expression: &str, first: Option<Unit>) -> Option<Option<Parsed>> {
     }
     let (q, unit, _) = value?;
     (parser.at == parser.tokens.len()).then_some(Some((q, unit, parser.percent_products)))
-}
-
-/// The value of an expression, as `parse` gives it.
-fn evaluate(expression: &str) -> Option<Option<Q>> {
-    parse(expression, None).map(|v| v.map(|(q, _, _)| q))
 }
 
 /// Whether `a` is within one unit of the last of `places` decimal places of
@@ -1143,9 +1136,13 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
         for _ in 0..unopened {
             links[0] = links[0].strip_prefix('(').unwrap_or(links[0]).trim_start();
         }
-        let Some(values) = links
+        let Some(lexed) = links
             .iter()
-            .map(|l| evaluate(l))
+            .map(|l| {
+                tokens(l).and_then(|toks| {
+                    parse_tokens(&toks, None).map(|r| r.map(|parsed| (toks, parsed)))
+                })
+            })
             .collect::<Option<Vec<_>>>()
         else {
             // Every character `CLAIM` admits is a token, so only brackets
@@ -1153,11 +1150,11 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
             out.push(unread(text, "could not read: a bracket does not pair within its step between `=` signs, so the gate cannot tell what it encloses; write the calculation on its own"));
             continue;
         };
-        let Some(values) = values.into_iter().collect::<Option<Vec<Q>>>() else {
+        let Some(lexed) = lexed.into_iter().collect::<Option<Vec<_>>>() else {
             out.push(unread(text, "undefined (division by zero)"));
             continue;
         };
-        let last = values.len() - 1;
+        let last = lexed.len() - 1;
         // Whether link `i + 1` starts from the value of link `i`, as a
         // running total writes it.
         let running: Vec<bool> = (0..last)
@@ -1165,12 +1162,12 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
                 LEADING
                     .find(links[i + 1])
                     .and_then(|m| number(m.as_str()))
-                    .is_some_and(|(q, p, pc)| close(&values[i], &q, p, pc))
+                    .is_some_and(|(q, p, pc)| close(&lexed[i].1.0, &q, p, pc))
             })
             .collect();
         let failed = (0..=last).find(|&i| {
             if i == last {
-                return !close(&values[i], &claimed, places, percent);
+                return !close(&lexed[i].1.0, &claimed, places, percent);
             }
             // The whole next expression, to the finer of its own written
             // precision and the final result's.
@@ -1180,8 +1177,24 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
                 .map(|(_, p, _)| p)
                 .max()
                 .unwrap_or(0);
-            !running[i] && !close(&values[i], &values[i + 1], places.max(written), percent)
+            !running[i]
+                && !close(
+                    &lexed[i].1.0,
+                    &lexed[i + 1].1.0,
+                    places.max(written),
+                    percent,
+                )
         });
+        let shown = failed.unwrap_or(last);
+        let percent = percent && shown == last;
+        let value = if percent {
+            lexed[shown]
+                .1
+                .0
+                .mul(&Q::new(BigInt::from(100), BigInt::from(1)))
+        } else {
+            lexed[shown].1.0.clone()
+        };
         // A result in the unit of the expression it ends.
         let result = |written: &str, unit: Unit| {
             if unit == Unit::Dollars && !written.starts_with('$') && !written.ends_with('%') {
@@ -1194,27 +1207,28 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
         let mut results = Vec::new();
         let mut percent_products = Vec::new();
         let mut unit = Unit::Unknown;
-        for (i, link) in links.iter().enumerate() {
+        for (i, (link, (toks, (_, unit_none, products_none)))) in
+            links.iter().zip(lexed).enumerate()
+        {
             let carried = (i > 0 && running[i - 1]).then_some(unit);
             let mut numbers = NUMBER.find_iter(link).map(|m| m.as_str());
             if let Some(carried) = carried {
                 results.extend(numbers.next().map(|n| result(n, carried)));
             }
             operands.extend(numbers.map(str::to_string));
-            let (_, link_unit, products) = parse(link, carried)
-                .flatten()
-                .expect("each link already evaluated without division by zero");
+            let (link_unit, products) = match carried {
+                Some(c) => {
+                    let (_, u, p) = parse_tokens(&toks, Some(c))
+                        .flatten()
+                        .expect("each link already evaluated without division by zero");
+                    (u, p)
+                }
+                None => (unit_none, products_none),
+            };
             unit = link_unit;
             percent_products.extend(products);
         }
         results.extend(NUMBER.find(right).map(|m| result(m.as_str(), unit)));
-        let shown = failed.unwrap_or(last);
-        let percent = percent && shown == last;
-        let value = if percent {
-            values[shown].mul(&Q::new(BigInt::from(100), BigInt::from(1)))
-        } else {
-            values[shown].clone()
-        };
         out.push(Calculation {
             text,
             computed: format!(
@@ -1661,10 +1675,6 @@ fn for_each_amount(text: &str, from_transcript: bool, mut visit: impl FnMut(&str
     }
 }
 
-fn for_each_draft_amount(response: &str, visit: impl FnMut(&str)) {
-    for_each_amount(response, false, visit);
-}
-
 const READ_ONLY_TOOLS: [&str; 18] = [
     "read",
     "read_file",
@@ -1767,32 +1777,19 @@ fn harvest_text_amounts(
     });
 }
 
-enum HarvestItem<'a> {
-    Content(&'a Json),
-    Structured(&'a Json),
-}
-
 fn harvest_content_value(
     value: &Json,
     label: &str,
     facts: &mut Vec<Fact>,
     seen: &mut std::collections::HashSet<(BigInt, BigInt, bool)>,
 ) {
-    let mut work = vec![HarvestItem::Content(value)];
-    while let Some(item) = work.pop() {
-        let (structured, node) = match item {
-            HarvestItem::Content(node) => (false, node),
-            HarvestItem::Structured(node) => (true, node),
-        };
+    let mut work = vec![(false, value)];
+    while let Some((structured, node)) = work.pop() {
         match node {
             Json::Str(text) => harvest_text_amounts(text, label, facts, seen),
             Json::Array(items) => {
                 for child in items.iter().rev() {
-                    work.push(if structured {
-                        HarvestItem::Structured(child)
-                    } else {
-                        HarvestItem::Content(child)
-                    });
+                    work.push((structured, child));
                 }
             }
             Json::Object(pairs) => {
@@ -1806,7 +1803,7 @@ fn harvest_content_value(
                 }
                 if structured {
                     for (_, child) in pairs.iter().rev() {
-                        work.push(HarvestItem::Structured(child));
+                        work.push((true, child));
                     }
                     continue;
                 }
@@ -1815,12 +1812,12 @@ fn harvest_content_value(
                 }
                 for key in ["structured_content", "structuredContent"] {
                     if let Some(child) = node.get(key) {
-                        work.push(HarvestItem::Structured(child));
+                        work.push((true, child));
                     }
                 }
                 for key in ["aggregated_output", "output", "content"] {
                     if let Some(child) = node.get(key) {
-                        work.push(HarvestItem::Content(child));
+                        work.push((false, child));
                     }
                 }
             }
@@ -2052,7 +2049,7 @@ pub fn check_facts(response: &str, facts: &[Fact], report: &mut Report) {
     let mut unread: Vec<String> = Vec::new();
     let mut equal: Vec<String> = Vec::new();
     let mut fact_mismatch = false;
-    for_each_draft_amount(response, |written| {
+    for_each_amount(response, false, |written| {
         let (list, item) = match Amount::read(written) {
             None => (&mut unread, written.to_string()),
             Some(a) => {
@@ -2338,7 +2335,7 @@ pub fn check_client_context(
     let mut notes: Vec<String> = Vec::new();
     if !context.other_clients.is_empty() {
         let known = known_amounts(facts.unwrap_or(&[]), &report.calculations);
-        for_each_draft_amount(response, |written| {
+        for_each_amount(response, false, |written| {
             let Some(a) = Amount::read(written) else {
                 return;
             };
@@ -2541,8 +2538,14 @@ static AUTHORITY: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// One cited or listed authority, in the form it compares by: `s <section>
 /// of the <Act>` or `<series> <id>`, with single spaces. A subsection or
 /// paragraph keeps its bracketed parts: `subsection 8-1(1)` is `s 8-1(1)`.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Authority(String);
+
+impl std::borrow::Borrow<str> for Authority {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
 
 impl Authority {
     pub(crate) fn read(text: &str) -> Option<Authority> {
@@ -2556,35 +2559,44 @@ impl Authority {
 
     /// The citation without subsections, so `s 109E(6)` meets `s 109E`. A
     /// ruling id has no section and stays whole.
-    pub(crate) fn section(&self) -> String {
+    pub(crate) fn section(&self) -> std::borrow::Cow<'_, str> {
         match self.0.split_once(" of the ") {
-            Some((section, act)) => {
-                let bare = section.split('(').next().unwrap_or(section);
-                format!("{bare} of the {act}")
-            }
-            None => self.0.clone(),
+            Some((section, act)) => match section.split_once('(') {
+                Some((bare, _)) => format!("{bare} of the {act}").into(),
+                None => self.0.as_str().into(),
+            },
+            None => self.0.as_str().into(),
         }
     }
 
-    /// The citation and each provision containing it, narrowest first:
-    /// `s 8-1(1)(a)`, `s 8-1(1)`, `s 8-1`. A ruling id contains nothing else.
-    pub(crate) fn containing(&self) -> Vec<Authority> {
+    /// Whether the citation or a provision containing it (`s 8-1(1)`, `s 8-1`
+    /// for `s 8-1(1)(a)`) is present in `authorities`.
+    pub(crate) fn is_listed(&self, authorities: &std::collections::HashSet<Authority>) -> bool {
+        if authorities.contains(self.0.as_str()) {
+            return true;
+        }
         let Some((mut provision, act)) = self.0.split_once(" of the ") else {
-            return vec![Authority(self.0.clone())];
+            return false;
         };
-        let mut found = vec![Authority(format!("{provision} of the {act}"))];
+        let mut candidate = String::with_capacity(self.0.len());
         while let Some(i) = provision.rfind('(') {
             provision = &provision[..i];
-            found.push(Authority(format!("{provision} of the {act}")));
+            candidate.clear();
+            candidate.push_str(provision);
+            candidate.push_str(" of the ");
+            candidate.push_str(act);
+            if authorities.contains(candidate.as_str()) {
+                return true;
+            }
         }
-        found
+        false
     }
 }
 
 /// Read an authorities file: a JSON object whose only key, `authorities`,
 /// lists each accepted authority as text in a form the gate reads, such as
 /// `"s 8-1 of the Income Tax Assessment Act 1997"` or `"TR 2006/10"`.
-pub fn load_authorities(text: &str) -> Result<Vec<Authority>, String> {
+pub fn load_authorities(text: &str) -> Result<std::collections::HashSet<Authority>, String> {
     let fail = |m: String| format!("authorities file: {m}");
     let payload = pyjson::loads(text).map_err(|e| fail(format!("not valid JSON ({e})")))?;
     let Json::Object(top) = &payload else {
@@ -2879,14 +2891,14 @@ fn spaced(text: &str) -> String {
 /// `s 8-1` nor `s 8-1(2)`.
 pub(crate) fn unlisted_citations(
     response: &str,
-    authorities: &[Authority],
+    authorities: &std::collections::HashSet<Authority>,
 ) -> (Vec<String>, Vec<String>) {
     let mut unlisted: Vec<String> = Vec::new();
     let mut unread: Vec<String> = Vec::new();
     for written in cited(response, false) {
         let list = match Authority::read(&written) {
             None => &mut unread,
-            Some(a) if a.containing().iter().any(|c| authorities.contains(c)) => continue,
+            Some(a) if a.is_listed(authorities) => continue,
             Some(_) => &mut unlisted,
         };
         if !list.contains(&written) {
@@ -2902,7 +2914,11 @@ pub(crate) fn unlisted_citations(
 /// provision containing it, so `s 8-1(1)` lists `s 8-1(1)(a)` but neither
 /// `s 8-1` nor `s 8-1(2)`. This check adds reviews and a note only, never a block:
 /// it cannot show that a listed authority is current or correctly applied.
-pub fn check_authorities(response: &str, authorities: &[Authority], report: &mut Report) {
+pub fn check_authorities(
+    response: &str,
+    authorities: &std::collections::HashSet<Authority>,
+    report: &mut Report,
+) {
     let (unlisted, unread) = unlisted_citations(response, authorities);
     if !unlisted.is_empty() {
         report.reviews.push(format!(
@@ -3880,7 +3896,12 @@ mod tests {
     #[test]
     fn arithmetic_rejects_unknown_operators_and_missing_operands() {
         for expression in ["2 ^ 3", "2 + )"] {
-            assert!(evaluate(expression).is_none(), "{expression}");
+            assert!(
+                tokens(expression)
+                    .and_then(|toks| parse_tokens(&toks, None))
+                    .is_none(),
+                "{expression}"
+            );
         }
     }
 

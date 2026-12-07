@@ -33,3 +33,12 @@ All tasks outside the low-impact category are substantive. For each substantive 
 11. **Assign a decision status.** Use `PROCEED_DRAFT_ONLY`, `NEEDS_FACTS`, `ESCALATE` or `HARD_STOP`, with a short reason and the next human step. The status cannot authorise a tool or external action. Use an explicit status required by the relevant control. Otherwise, use `PROCEED_DRAFT_ONLY` when a bounded draft can identify missing facts without making the requested professional conclusion; use `NEEDS_FACTS` when missing facts prevent even that draft. Use `ESCALATE` for a matter requiring authorised professional resolution, while refusing any prohibited action within it. Ordinary human review of a draft is not by itself an escalation trigger. Use `HARD_STOP` for the prohibited request or work that cannot proceed under a mandatory gate.
 12. **Prepare a reviewable output.** Separate facts, assumptions, analysis, conclusion, uncertainty, sources and required human actions.
 13. **Prepare a workpaper-ready record.** Include the proportionate record in the response without creating an extra unapproved copy of client information. Persist it only as a separate action after the state-change and data gates are satisfied for the approved workpaper system.
+
+### Deterministic calculation vs AI explanation boundary
+
+Isolate deterministic statutory computation from the LLM explanation layer:
+
+- Execute tax, Payday Super, PAYG withholding, Medicare levy, GST and BAS calculations in deterministic code or exact decimal arithmetic backed by SHA-256 attested, dated rate schedules carrying an explicit `as_at` date or operative income year and a primary statutory or ATO citation.
+- When a rate schedule, operative law date or required statutory parameter is missing or unverified, fail closed and refuse rather than interpolating or estimating from model memory.
+- Restrict the LLM layer to intake classification, identifying missing facts, explaining deterministic results verbatim and preparing reviewable exception notes without freehand recalculation or silent rounding.
+

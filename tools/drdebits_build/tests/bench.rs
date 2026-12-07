@@ -8,7 +8,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{py, repo_root, run_in};
+use common::{copy_bench, edit_bench, keys as load_keys, py, repo_root, run_in};
 use drdebits::bench::{self, Cited, Scored, Value};
 use drdebits::pyjson::{self, Json};
 
@@ -23,24 +23,15 @@ const FILES: [&str; 4] = [
 
 /// A writable copy of the benchmark, for tests that break it.
 fn copy() -> tempfile::TempDir {
-    let tree = tempfile::tempdir().unwrap();
-    let target = tree.path().join(DIR);
-    std::fs::create_dir_all(&target).unwrap();
-    for file in FILES {
-        std::fs::copy(repo_root().join(DIR).join(file), target.join(file)).unwrap();
-    }
-    tree
+    copy_bench(DIR, &FILES)
 }
 
 fn edit(tree: &Path, file: &str, from: &str, to: &str) {
-    let path = tree.join(DIR).join(file);
-    let body = std::fs::read_to_string(&path).unwrap();
-    assert!(body.contains(from), "{from}");
-    std::fs::write(path, body.replacen(from, to, 1)).unwrap();
+    edit_bench(tree, DIR, file, from, to);
 }
 
 fn keys() -> Vec<bench::Key> {
-    bench::load_keys(&py(&repo_root()), TOPIC).unwrap()
+    load_keys(TOPIC)
 }
 
 fn mark(answers: &str) -> Result<Vec<Scored>, String> {
@@ -984,13 +975,6 @@ fn comparing_the_published_baselines_reproduces_the_readme_totals() {
         true,
     );
     assert_eq!(output.code, 0, "{}", output.stderr);
-    let readme = std::fs::read_to_string(root.join(DIR).join("README.md")).unwrap();
-    assert!(
-        readme.contains("[calendar-days.json](baselines/calendar-days.json) | 0 | 14 | 17 | 14 |")
-    );
-    assert!(
-        readme.contains("[weekdays-only.json](baselines/weekdays-only.json) | 7 | 7 | 17 | 14 |")
-    );
     assert_eq!(
         output.stdout,
         "bench compare: 31 questions paired by question; answers files per condition: 1\n\

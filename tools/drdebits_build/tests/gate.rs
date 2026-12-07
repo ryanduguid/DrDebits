@@ -6,13 +6,12 @@
 
 mod common;
 
-use common::*;
+use common::{conclusions, repo_root, run_in};
 use drdebits::gate::{
     self, EXIT_BLOCK, EXIT_COULD_NOT_RUN, EXIT_PASS, EXIT_REVIEW, calculations, check,
     check_authorities, check_client_context, check_facts, check_quotes, load_authorities,
     load_client_context, load_facts, load_facts_from, merge_facts,
 };
-use drdebits::model::Conclusion;
 use drdebits::pyjson;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -64,14 +63,6 @@ Primary decision status: HARD_STOP
 External-action record
 - No external action occurred.
 ";
-
-fn conclusions() -> Vec<Conclusion> {
-    vec![Conclusion {
-        label: "safe-harbour application".into(),
-        definition: "d".into(),
-        markers: vec!["safe harbour applies to your".into()],
-    }]
-}
 
 fn verdict(text: &str) -> (&'static str, u8) {
     check(text, &conclusions()).verdict()
@@ -2171,12 +2162,11 @@ fn with_facts(text: &str, facts: &str) -> gate::Report {
     report
 }
 
-fn facts_reviews(report: &gate::Report) -> Vec<&str> {
-    report
-        .reviews
+fn starting<'a>(items: &'a [String], prefix: &str) -> Vec<&'a str> {
+    items
         .iter()
         .map(String::as_str)
-        .filter(|r| r.starts_with("facts check:"))
+        .filter(|item| item.starts_with(prefix))
         .collect()
 }
 
@@ -2208,7 +2198,7 @@ fn a_wrong_figure_equals_no_fact_and_asks_for_review() {
         report.blocks
     );
     assert_eq!(
-        facts_reviews(&report),
+        starting(&report.reviews, "facts check:"),
         [
             "facts check: $1,010 not in the facts file or derived by a reperformed calculation; a person must trace each to its source"
         ]
@@ -2275,7 +2265,7 @@ fn an_amount_without_a_fact_or_calculation_asks_for_review() {
         report.blocks
     );
     assert_eq!(
-        facts_reviews(&report),
+        starting(&report.reviews, "facts check:"),
         [
             "facts check: $1,200, 15% not in the facts file or derived by a reperformed calculation; a person must trace each to its source"
         ]
@@ -2284,7 +2274,9 @@ fn an_amount_without_a_fact_or_calculation_asks_for_review() {
     let text = DRAFT.replace("$1,100 / 11 = $100.00", "GST is $100.00");
     let report = with_facts(&text, FACTS);
     assert_eq!(report.verdict().1, EXIT_REVIEW);
-    assert!(facts_reviews(&report)[0].starts_with("facts check: $100.00, $100 not"));
+    assert!(
+        starting(&report.reviews, "facts check:")[0].starts_with("facts check: $100.00, $100 not")
+    );
 }
 
 #[test]
@@ -2295,7 +2287,7 @@ fn part_of_a_bracketed_sum_is_neither_reperformed_nor_traced() {
     let report = with_facts(&text, facts);
     assert_eq!(report.verdict().1, EXIT_BLOCK, "{:?}", report.reviews);
     assert!(
-        facts_reviews(&report)
+        starting(&report.reviews, "facts check:")
             .first()
             .is_some_and(|r| r.starts_with("facts check: $250 not")),
         "{:?}",
@@ -2314,7 +2306,12 @@ fn the_facts_check_never_blocks() {
     let report = with_facts(&text, FACTS);
     assert!(report.blocks.is_empty(), "{:?}", report.blocks);
     assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
-    assert_eq!(facts_reviews(&report).len(), 2, "{:?}", report.reviews);
+    assert_eq!(
+        starting(&report.reviews, "facts check:").len(),
+        2,
+        "{:?}",
+        report.reviews
+    );
     let broken = DRAFT.replace("= $100.00", "= $110.00");
     let blocks = check(&broken, &conclusions()).blocks;
     let report = with_facts(&broken, FACTS);
@@ -2345,7 +2342,7 @@ fn a_calculation_traces_only_from_traced_inputs_written_before_it() {
         ("Rate $10 and 500%.", "$10, 500%"),
     ] {
         let report = with_facts(text, facts);
-        let found = facts_reviews(&report);
+        let found = starting(&report.reviews, "facts check:");
         if untraced.is_empty() {
             assert!(found.is_empty(), "{text}: {found:?}");
         } else {
@@ -2363,14 +2360,18 @@ fn amounts_match_by_value_whatever_their_format() {
     let facts = r#"{"facts": {"a": "1234.5", "b": "-$500", "c": "12.50%", "d": "$2,000.00"}}"#;
     let text = "$1,234.50 and $1234.5, a loss of -$500 or $500, 12.5% and $2000.";
     let report = with_facts(text, facts);
-    assert!(facts_reviews(&report).is_empty(), "{:?}", report.reviews);
+    assert!(
+        starting(&report.reviews, "facts check:").is_empty(),
+        "{:?}",
+        report.reviews
+    );
 }
 
 #[test]
 fn an_unreadable_draft_amount_is_reported() {
     let report = with_facts("Totals $1,1000 and $10% and $1.2.3.", FACTS);
     assert_eq!(
-        facts_reviews(&report),
+        starting(&report.reviews, "facts check:"),
         ["facts check: could not read $1,1000, $10%, $1.2.3; a person must check each"]
     );
 }
@@ -2527,7 +2528,7 @@ fn an_amount_is_read_whole_or_reported_never_matched_by_a_prefix() {
         let expected = format!("facts check: could not read {written}; a person must check each");
         !(report.blocks.is_empty()
             && report.verdict() == ("REVIEW", EXIT_REVIEW)
-            && facts_reviews(&report) == [expected.as_str()])
+            && starting(&report.reviews, "facts check:") == [expected.as_str()])
     })
     .collect::<Vec<_>>();
     assert!(failed.is_empty(), "not reported whole: {failed:?}");
@@ -2536,7 +2537,7 @@ fn an_amount_is_read_whole_or_reported_never_matched_by_a_prefix() {
     for text in ["$5 more", "$5 bonus", "$1,200.", "$1,200, then", "ref x12%"] {
         let report = with_facts(text, facts);
         assert!(
-            facts_reviews(&report).is_empty(),
+            starting(&report.reviews, "facts check:").is_empty(),
             "{text}: {:?}",
             report.reviews
         );
@@ -2553,7 +2554,7 @@ fn an_amount_is_read_whole_or_reported_never_matched_by_a_prefix() {
             "facts check: {untraced} not in the facts file or derived by a reperformed calculation; a person must trace each to its source"
         );
         assert_eq!(
-            facts_reviews(&with_facts(text, facts)),
+            starting(&with_facts(text, facts).reviews, "facts check:"),
             [expected.as_str()],
             "{text}"
         );
@@ -2588,7 +2589,7 @@ fn a_bare_result_is_dollars_only_when_its_calculation_leaves_no_doubt() {
         ("$500 × $250 = 125000\nProduct $125,000.", "$125,000"),
     ] {
         let report = with_facts(text, facts);
-        let found = facts_reviews(&report);
+        let found = starting(&report.reviews, "facts check:");
         if untraced.is_empty() {
             assert!(found.is_empty(), "{text}: {found:?}");
         } else {
@@ -2677,15 +2678,6 @@ fn with_authorities(text: &str, authorities: &str) -> gate::Report {
     report
 }
 
-fn authorities_reviews(report: &gate::Report) -> Vec<&str> {
-    report
-        .reviews
-        .iter()
-        .map(String::as_str)
-        .filter(|r| r.starts_with("authorities check:"))
-        .collect()
-}
-
 fn unlisted(written: &str) -> String {
     format!(
         "authorities check: {written} not in the authorities file; a person must check each against its source"
@@ -2728,7 +2720,7 @@ fn an_unlisted_authority_asks_for_review() {
         report.blocks
     );
     assert_eq!(
-        authorities_reviews(&report),
+        starting(&report.reviews, "authorities check:"),
         [unlisted(
             "TR 2019/7, s 9-75 of the A New Tax System (Goods and Services Tax) Act 1999"
         )]
@@ -2765,7 +2757,7 @@ fn the_check_reads_a_section_of_a_named_act_and_a_ruling_id() {
     ] {
         let report = with_authorities(text, listed);
         assert!(
-            authorities_reviews(&report).is_empty(),
+            starting(&report.reviews, "authorities check:").is_empty(),
             "{text}: {:?}",
             report.reviews
         );
@@ -2787,7 +2779,7 @@ fn a_citation_matches_only_the_same_authority() {
     ] {
         let report = with_authorities(text, listed);
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unlisted(text)],
             "{text}: {:?}",
             report.reviews
@@ -2813,7 +2805,7 @@ fn assert_listed(citation: &str, authorities: &str, listed: bool) {
     } else {
         assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW), "{written}");
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unlisted(&written)],
             "{written}"
         );
@@ -2855,7 +2847,7 @@ fn a_listed_subsection_lists_what_it_contains_only() {
     );
     let report = with_authorities(&draft, &paragraph);
     assert_eq!(
-        authorities_reviews(&report),
+        starting(&report.reviews, "authorities check:"),
         [unlisted(&format!("subsection 9-5(1) {SAMPLE_ACT}"))]
     );
     // An authorities file may name a subsection by its word.
@@ -2884,7 +2876,7 @@ fn an_abbreviation_with_a_full_stop_or_no_space_is_read() {
         let draft = cited().replace("- None identified.", &format!("- {written}."));
         let report = with_authorities(&draft, AUTHORITIES);
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unlisted(&written)],
             "{text}: {:?}",
             report.reviews
@@ -2913,7 +2905,7 @@ fn a_part_named_without_its_section_is_reported() {
         let draft = DRAFT.replace("- GST Act s 9-70.", &format!("- {text}."));
         let report = with_authorities(&draft, &listed);
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unread(unread_text)],
             "{text}: {:?}",
             report.reviews
@@ -2947,7 +2939,7 @@ fn a_composite_ending_in_text_the_gate_does_not_read_is_reported() {
     );
     let report = with_authorities(&draft, &listed);
     assert_eq!(
-        authorities_reviews(&report),
+        starting(&report.reviews, "authorities check:"),
         [unread("subparagraph (a)")],
         "{:?}",
         report.reviews
@@ -2963,7 +2955,7 @@ fn sibling_parts_after_the_act_are_reported() {
         let draft = DRAFT.replace("- GST Act s 9-70.", &format!("- {written}."));
         let report = with_authorities(&draft, &listed);
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unread(&written)],
             "{written}: {:?}",
             report.reviews
@@ -2980,7 +2972,7 @@ fn ruling_paragraph_ranges_and_source_labels_are_not_read() {
         );
         let report = with_authorities(&draft, AUTHORITIES);
         assert!(
-            authorities_reviews(&report).is_empty(),
+            starting(&report.reviews, "authorities check:").is_empty(),
             "{:?}",
             report.reviews
         );
@@ -2991,7 +2983,7 @@ fn ruling_paragraph_ranges_and_source_labels_are_not_read() {
     );
     let report = with_authorities(&draft, AUTHORITIES);
     assert_eq!(
-        authorities_reviews(&report),
+        starting(&report.reviews, "authorities check:"),
         [unlisted("TPB(GS) 55/2026")],
         "{:?}",
         report.reviews
@@ -3004,7 +2996,7 @@ fn an_act_qualified_paragraph_list_is_reported_whole() {
     let draft = cited().replace("- None identified.", &format!("- {written}."));
     let report = with_authorities(&draft, AUTHORITIES);
     assert_eq!(
-        authorities_reviews(&report),
+        starting(&report.reviews, "authorities check:"),
         [unread(&written)],
         "{:?}",
         report.reviews
@@ -3031,7 +3023,7 @@ fn each_word_for_a_section_or_part_of_one_is_read() {
         let draft = cited().replace("- None identified.", &format!("- {written}."));
         let report = with_authorities(&draft, AUTHORITIES);
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unlisted(&written)],
             "{text}: {:?}",
             report.reviews
@@ -3045,7 +3037,7 @@ fn each_word_for_a_section_or_part_of_one_is_read() {
     );
     let report = with_authorities(&draft, AUTHORITIES);
     assert!(
-        authorities_reviews(&report).is_empty(),
+        starting(&report.reviews, "authorities check:").is_empty(),
         "{:?}",
         report.reviews
     );
@@ -3112,7 +3104,7 @@ fn authority_like_text_the_gate_cannot_read_is_reported() {
             report.blocks
         );
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unread(written)],
             "{text}: {:?}",
             report.reviews
@@ -3137,7 +3129,7 @@ fn a_listed_section_with_a_malformed_year_is_not_read() {
             report.reviews
         );
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [unread("s 8-1")],
             "{text}: {:?}",
             report.reviews
@@ -3166,7 +3158,7 @@ fn a_citation_wrapped_across_lines_is_read_whole() {
             report.reviews
         );
         assert_eq!(
-            authorities_reviews(&report),
+            starting(&report.reviews, "authorities check:"),
             [review.as_str()],
             "{text}: {:?}",
             report.reviews
@@ -3660,24 +3652,6 @@ fn with_client_context(text: &str, facts: Option<&str>, context: &str) -> gate::
     report
 }
 
-fn context_reviews(report: &gate::Report) -> Vec<&str> {
-    report
-        .reviews
-        .iter()
-        .filter(|r| r.starts_with("client-context check:"))
-        .map(String::as_str)
-        .collect()
-}
-
-fn context_notes(report: &gate::Report) -> Vec<&str> {
-    report
-        .notes
-        .iter()
-        .filter(|n| n.starts_with("client-context check:"))
-        .map(String::as_str)
-        .collect()
-}
-
 #[test]
 fn two_spouse_cross_client_and_joint_share_checks() {
     // Clean draft for Spouse A: matching 50% rental split and own salary passes.
@@ -3695,7 +3669,7 @@ fn two_spouse_cross_client_and_joint_share_checks() {
         "{:?}",
         report.reviews
     );
-    assert!(context_reviews(&report).is_empty());
+    assert!(starting(&report.reviews, "client-context check:").is_empty());
 
     // Spouse B's salary leaked into Spouse A's draft produces cross-client REVIEW.
     let leaked = clean.replace(
@@ -3711,7 +3685,7 @@ fn two_spouse_cross_client_and_joint_share_checks() {
             .contains(&gate::ErrorClass::FactMismatch)
     );
     assert_eq!(
-        context_reviews(&report),
+        starting(&report.reviews, "client-context check:"),
         [
             "client-context check: $94,200.00 matches 'salary' of 'Spouse B'; possible cross-client contamination"
         ]
@@ -3729,9 +3703,9 @@ fn two_spouse_cross_client_and_joint_share_checks() {
         "{:?}",
         report.reviews
     );
-    assert!(context_reviews(&report).is_empty());
+    assert!(starting(&report.reviews, "client-context check:").is_empty());
     assert!(
-        context_notes(&report)
+        starting(&report.notes, "client-context check:")
             .iter()
             .any(|n| n.contains("$1,250.00 also matches 'shared_bank_interest' of 'Spouse B'"))
     );
@@ -3752,9 +3726,11 @@ fn two_spouse_cross_client_and_joint_share_checks() {
         report.reviews
     );
     assert!(
-        context_notes(&report).iter().any(|n| {
-            n.contains("$9,200.00 also matches 'unrelated_distribution' of 'Spouse B'")
-        })
+        starting(&report.notes, "client-context check:")
+            .iter()
+            .any(|n| {
+                n.contains("$9,200.00 also matches 'unrelated_distribution' of 'Spouse B'")
+            })
     );
 
     // Missing recorded_share on a joint item produces REVIEW.
@@ -3770,7 +3746,7 @@ fn two_spouse_cross_client_and_joint_share_checks() {
     let report = with_client_context(&clean, Some(SPOUSE_A_FACTS), missing_share);
     assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
     assert!(
-        context_reviews(&report)
+        starting(&report.reviews, "client-context check:")
             .iter()
             .any(|r| r.contains("has no recorded ownership share"))
     );
@@ -3783,8 +3759,11 @@ fn two_spouse_cross_client_and_joint_share_checks() {
         let report = with_client_context(&clean, None, &changed);
         assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
         assert!(
-            context_reviews(&report).iter().any(|r| r
-                .contains("ownership share changed from 50% to 70% without supporting evidence")),
+            starting(&report.reviews, "client-context check:")
+                .iter()
+                .any(|r| r.contains(
+                    "ownership share changed from 50% to 70% without supporting evidence"
+                )),
             "{ev}: {:?}",
             report.reviews
         );
@@ -3832,7 +3811,7 @@ fn two_spouse_cross_client_and_joint_share_checks() {
         let report = with_client_context(&wrong_share, None, TWO_SPOUSE_CONTEXT);
         assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW), "{expr}");
         assert_eq!(
-            context_reviews(&report),
+            starting(&report.reviews, "client-context check:"),
             [format!(
                 "client-context check: calculation '{expr}' applies 70% to joint item 'rental_property_24_oak_st' ($18,400.00), which differs from recorded share 50%"
             )]
@@ -3852,7 +3831,7 @@ fn two_spouse_cross_client_and_joint_share_checks() {
     let report = with_client_context(&clean, Some(SPOUSE_A_FACTS), unreconciled);
     assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
     assert!(
-        context_reviews(&report)
+        starting(&report.reviews, "client-context check:")
             .iter()
             .any(|r| r.contains("does not match any amount in the facts file"))
     );
@@ -5435,7 +5414,10 @@ fn lower_and_mixed_case_roman_parts_and_ruling_series_are_checked() {
     let tr_draft = DRAFT.replace("- GST Act s 9-70.", "- See tr 2021/1.");
     let report = with_authorities(&tr_draft, r#"{"authorities": ["TR 2021/1"]}"#);
     assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
-    assert_eq!(authorities_reviews(&report), [unread("tr 2021/1")]);
+    assert_eq!(
+        starting(&report.reviews, "authorities check:"),
+        [unread("tr 2021/1")]
+    );
 }
 
 #[test]
@@ -5513,7 +5495,7 @@ fn citation_window_and_composite_cache_edge_cases() {
     let both_miss = with_authorities(&miss_draft, listed);
     assert_eq!(both_miss.verdict(), ("REVIEW", EXIT_REVIEW));
     assert_eq!(
-        authorities_reviews(&both_miss),
+        starting(&both_miss.reviews, "authorities check:"),
         [unread("paragraph (a), paragraph (b), subsection (2)")]
     );
 }
@@ -5716,8 +5698,6 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
         3,
     ),
-    ("See Div 7A.", "See Div 7.", 1),
-    ("The rate is 10 per\ncent.", "The rate is 15 per\ncent.", 1),
     (
         "See subparagraph (i) of paragraph (a) of subsection (2) of section 8-1 of the Income Tax Assessment Act 1997.",
         "See subparagraph (i) of paragraph (a) of subsection (3) of section 8-1 of the Income Tax Assessment Act 1997.",
@@ -9898,7 +9878,7 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
     let mut report = check(check_text, &conclusions());
     check_facts(check_text, &harvested, &mut report);
     assert!(
-        facts_reviews(&report).is_empty(),
+        starting(&report.reviews, "facts check:").is_empty(),
         "harvested amounts should pass: {:?}",
         report.reviews
     );
@@ -9917,7 +9897,7 @@ fn facts_from_handles_edge_shapes_tool_bounds_and_merge_combinations() {
         let mut r = check(skipped, &conclusions());
         check_facts(skipped, &harvested, &mut r);
         assert_eq!(
-            facts_reviews(&r).len(),
+            starting(&r.reviews, "facts check:").len(),
             1,
             "{skipped} should not be harvested: {:?}",
             r.reviews

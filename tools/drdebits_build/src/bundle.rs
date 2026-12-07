@@ -59,10 +59,6 @@ pub struct Args {
     destination: Option<String>,
 }
 
-fn bundle(message: String) -> Fail {
-    Fail::Bundle(message)
-}
-
 fn is_redirect(path: &std::path::Path) -> bool {
     // A Windows junction reads as a symbolic link here too.
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
@@ -73,13 +69,15 @@ fn read(root: &PyPath, relative: &str) -> Result<Vec<u8>, Fail> {
     let resolved = py::resolve(&path.fs());
     let resolved_root = py::resolve(&root.fs());
     if !resolved.starts_with(&resolved_root) {
-        return Err(bundle(format!("bundle path escapes source: {relative}")));
+        return Err(Fail::Bundle(format!(
+            "bundle path escapes source: {relative}"
+        )));
     }
     // Reject redirected files and directories even when they point inside root.
     let mut part = path.clone();
     while part != *root {
         if is_redirect(&part.fs()) {
-            return Err(bundle(format!("redirected bundle path: {relative}")));
+            return Err(Fail::Bundle(format!("redirected bundle path: {relative}")));
         }
         let parent = part.parent();
         if parent == part {
@@ -97,13 +95,13 @@ pub fn verified_files(
     manifest_sha256: &str,
 ) -> Result<Vec<(String, Vec<u8>)>, Fail> {
     if !DIGEST_RE.is_match(manifest_sha256) {
-        return Err(bundle(
+        return Err(Fail::Bundle(
             "approved manifest digest must be 64 lower-case hex characters".into(),
         ));
     }
     let manifest = read(source, "SHA256SUMS")?;
     if sha256_hex(&manifest) != manifest_sha256 {
-        return Err(bundle(
+        return Err(Fail::Bundle(
             "SHA256SUMS does not match the approved manifest digest".into(),
         ));
     }
@@ -111,25 +109,27 @@ pub fn verified_files(
     let mut entries: Vec<(String, String)> = Vec::new();
     for line in py::splitlines(&text) {
         let Some(caps) = ENTRY_RE.captures(line) else {
-            return Err(bundle("malformed checksum entry".into()));
+            return Err(Fail::Bundle("malformed checksum entry".into()));
         };
         let (digest, relative) = (caps[1].to_string(), caps[2].to_string());
         let known = REQUIRED.contains(&relative.as_str()) || OPTIONAL.contains(&relative.as_str());
         if !known || entries.iter().any(|(r, _)| *r == relative) {
-            return Err(bundle(format!(
+            return Err(Fail::Bundle(format!(
                 "unexpected or duplicate bundle member: {relative}"
             )));
         }
         entries.push((relative, digest));
     }
     if !REQUIRED.iter().all(|r| entries.iter().any(|(e, _)| e == r)) {
-        return Err(bundle("manifest is missing required bundle members".into()));
+        return Err(Fail::Bundle(
+            "manifest is missing required bundle members".into(),
+        ));
     }
     let mut files = vec![("SHA256SUMS".to_string(), manifest)];
     for (relative, digest) in entries {
         let raw = read(source, &relative)?;
         if sha256_hex(&raw) != digest {
-            return Err(bundle(format!("checksum mismatch: {relative}")));
+            return Err(Fail::Bundle(format!("checksum mismatch: {relative}")));
         }
         files.push((relative, raw));
     }

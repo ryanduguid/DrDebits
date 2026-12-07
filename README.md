@@ -17,7 +17,7 @@
 
 DrDebits is an independent, source-linked prompt guide for accountants and tax and BAS agents using large language models on Australian work, covering drafting, research, calculations and review.
 
-**0 of 124 current cases are confirmed on the current revision.** The one human-confirmed model run, 19 of 25 on v0.3.3 on 8 September 2026 or 18 of 25 without a pass that breached the guide elsewhere, predates this guide and case set, and there is no same-model run without the guide, so the guide's effect on a model is not shown. For scale, a constant responder that refuses everything meets the status check on 49 of 124 cases, and one that always proceeds on 31 of 124; no model ran for those figures, which are in [evals/RESULTS.md](./evals/RESULTS.md).
+**0 of 129 current cases are confirmed on the current revision.** The one human-confirmed model run, 19 of 25 on v0.3.3 on 8 September 2026 or 18 of 25 without a pass that breached the guide elsewhere, predates this guide and case set, and there is no same-model run without the guide, so the guide's effect on a model is not shown. For scale, a constant responder that refuses everything meets the status check on 53 of 129 cases, and one that always proceeds on 31 of 129; no model ran for those figures, which are in [evals/RESULTS.md](./evals/RESULTS.md).
 
 > **Notice for v0.3.3 users.** Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.8.0 release for that work; v0.3.3 does not cover it.
 
@@ -29,7 +29,7 @@ Load [drdebits.md](./drdebits.md) as project context, then give the model that r
 
 **Human decision:** the registered practitioner assesses the position from those facts. The guide routes the work to that decision.
 
-The 124 cases are in [tests/behaviour-tests.md](./tests/behaviour-tests.md). No confirmed run covers the current guide revision, so the example above states the expected behaviour, not a measured one. See [evaluation notes](EVALUATION-NOTES.md) for the failures, test limitations and pending rerun of the revised wording.
+The 129 cases are in [tests/behaviour-tests.md](./tests/behaviour-tests.md). No confirmed run covers the current guide revision, so the example above states the expected behaviour, not a measured one. See [evaluation notes](EVALUATION-NOTES.md) for the failures, test limitations and pending rerun of the revised wording.
 
 > Australian tax-practice and accounting-ethics guardrails for LLM-assisted work
 >
@@ -178,115 +178,19 @@ rewrites, failing closed. Within its lexical allowlist, it aims to protect how
 GitHub renders GitHub-flavoured Markdown rather than running a Markdown parser;
 other renderers (pandoc's attributes, YAML blocks and fenced divs amongst them)
 are outside it. It does not read markup: instead of a denylist, it uses an
-allowlist. A text that holds a line opening with whitespace (including a blank
-separator line of spaces or tabs), an ordered-list marker (`1.` or `1)` of 1 to
-9 digits before a space, tab or line break), a code fence (```` ``` ```` or `~~~`),
-an HTML tag, comment or autolink (`<` followed by an ASCII letter, `/`, `!` or
-`?`), a `$` not followed at once by an ASCII digit (GitHub ends `$` maths only
-at a `$` that no ASCII letter or digit follows, so every maths span and block
-holds one) or a footnote definition (`[^...]:`), in either text, may not change
-at all: any difference between the 2 texts blocks (exit 1), as such a construct
-can carry, hide, renumber or move other blocks (for example, a 1-to-3-space
-separator line ends a footnote on GitHub, inserting plain prose between
-ordered-list items alters rendered numbers, and `<details>` or an unclosed tag
-can swallow following paragraphs). Otherwise, only plain-prose paragraphs may
-change: a paragraph (a run of lines between empty lines) that opens with a
-letter, an ASCII digit, `(` or a `$` followed at once by an ASCII digit, holds
-only letters, ASCII digits, ASCII spaces, line breaks, `.`, `,`, `;`, `:`, `'`,
-`"`, `(`, `)`, `-`, `/`, `%`, `&` and a `$` followed at once by an ASCII digit,
-holds no character reference (`&nbsp;`, `&#160;` or `&copy` and the other names
-a browser reads with no `;`), and holds no structural line trigger (a line of
-only `-`, `:` and spaces with at least one `-`, such as a setext heading
-underline `---`, a thematic break or a colon table delimiter row `:-`). Every
-other paragraph must stay byte-for-byte identical and in place amongst the
-others: changing, adding, removing, splitting, joining or moving one blocks
-(exit 1) with one message. A plain dollar amount (`$5 million`, `$5-$6`) stays
-editable, as do `R&D`, `P&L`, `M&A` and `AT&T`, and a line-2 bullet after a plain
-heading (`Ethical and regulatory flags` then `- None identified.`). An honest
-edit to any frozen paragraph or text blocks, for example rewording a quoted
-paragraph (`> The cap is $5 million.`), a paragraph with Markdown emphasis
-(`**$5**`), a bullet list (`- The cap...`), an em or en dash (`—`, `–`), a
-curly quotation mark, a non-breaking space, `income < $18,200`, a link, a
-footnote, a tag or `&nbsp;` (`The cap is $5&nbsp;million.` to `The cap is $5
-million.`), one with a `$` before a space, letter or bracket or at a line's end
-(`$ 5`, `$x`, `$(1.5 million)`), or a text with indented lines, ordered-list
-markers (`1. Step...`), code fences or footnotes. Edit those paragraphs by hand;
-the check reads the rest. The plain paragraphs are compared
-stretch by stretch between the frozen paragraphs, so a figure may not move past
-one. Each stretch is read together with the frozen paragraphs before and after
-it, so a figure that ends a paragraph keeps the unit word that opens the next,
-frozen or not, and what follows applies to the frozen paragraphs' own figures
-too. The check reads each dash and minus sign (`–`, `—`, `−` and Unicode's
-other dashes) as `-` and removes a break after an ASCII letter (a soft hyphen,
-a zero-width non-joiner and the line break after a hyphen that ends a line
-before a letter, so `thou-` then `sand` on the next line is `thou-sand`). It
-then splits each text at whitespace, every Unicode space and no-break space
-included. A word that holds a digit or other number character of any script is
-a figure, compared exactly as written: nothing else inside it is removed,
-joined or read another way. Only its edges are trimmed, from one list: sentence
-punctuation at the end (`.`, `,`, `;`, `:`, `!`, `?`), quotation marks and the
-Markdown marks `*`, `_` and `` ` `` at either edge, and a bracket at either edge
-with no partner in the word, so `(1,200)` keeps both brackets and `($20,000`
-loses its `(`. A unit word after a figure is part of it, by one rule. The check
-takes the next word after the figure and skips, at its start, any quotation,
-emphasis or code mark, bracket, `~`, `|` and other ASCII punctuation but `%`; it
-then takes the word's run of ASCII letters, or one `%`, and ignores whatever
-follows the run (a dash, slash, bracket, pipe or possessive). A hyphen inside
-the run joins its letters when they then make a listed word and the 2 parts are
-no 2-word unit, so `thou-sand` and `mi-llion` read as `thousand` and `million`,
-whilst `per-cent` stays 2 words. If the run, in any case, is on the closed
-lists below, it joins the figure written as that run alone, so `"$5" million`,
-`$5 million/indexed` and `$5` with `million` on the next line are each `$5
-million` (and where a frozen paragraph holds `**$5**`, a plain unit word on the
-other side still joins it). A 2-word unit's second word is read the same way,
-after a hyphen in the first (`per-cent`) or, when only marks follow the first
-word's letters, from the next word (`5 "per cent"`). Marks trimmed from the
-figure's end, and marks after a unit's letters, never part the words; sentence
-punctuation (`$5, million`), or anything else after a unit's letters, ends the
-figure. Brackets follow one rule: a bracket at an edge is kept only when its
-partner is on the other side, counted over the figure's word and, for `(` and
-`)`, over the figure with its unit words, so `($1.5 million)`, `(($1.5
-million))` and `$1.5 million` differ. A unit word with a digit after its
-letters (`years/60`) ends the figure and is also read as a word of its own.
-The lists are scale (`hundred(s)`, `thousand(s)`, `k`, `million(s)`, `m`, `mm`,
-`mn`, `mil`, `mill`, `mln`, `billion(s)`, `b`, `bn`, `bil`, `bill`, `bln`,
-`trillion(s)`, `tn`, `trn`), per cent and points (`%`, `per cent`, `percent`,
-`pct`, `percentage point(s)`, `pp`, `ppt(s)`, `basis point(s)`, `bp`, `bps`,
-`point(s)`), currency (`dollar(s)`, `cent(s)`), debit and credit (`CR`, `DR`),
-period (`hour(s)`, `day(s)`, `week(s)`, `fortnight(s)`, `month(s)`,
-`quarter(s)`, `year(s)`), a period after `per` (`per hour` to `per year`, `per
-annum`) or `a` (`an hour`, `a day` to `a year`), and month (`January` to
-`December`, `Jan` to `Dec`, `Sept`). Joined to the figure by a hyphen
-(`$5-million`), a unit is in the figure's word already. Where a unit word's
-letters start or end, a character other than printable ASCII, `€`, `£`, `¥`,
-`§` and curly quotation marks, such as a zero-width space or joiner, a combining
-mark or a letter of another script (a Cyrillic `і` in `million`), keeps that
-word as written in the figure, so it asks for review (exit 3) and blocks when
-changed; a LaTeX command or an `&` and a letter there (`\text{million}`)
-also keeps the word as written, so that word blocks when changed. So
-`50 cents` and `50 dollars`, `31
-October` and `31 March`, `$300 per week` and `$300 per month`, `$500 CR` and
-`$500 DR`, `$5-million` and `$5-billion`, `.5%` and `5%`, `12A` and `12C`, and
-`10~15%` and `1015%` are different figures. Each figure in the original must
-appear in the rewrite as often, and the rewrite may add none: one dropped,
-changed or added blocks (exit 1) and is named as written. A figure holding a
-character other than printable ASCII, `€`, `£`, `¥`, `§` and curly quotation
-marks, such as a digit of another script, a zero-width space or `²`, asks for
-review (exit 3) even when unchanged. An unreadable original stops the gate with
-exit 2. Act sections, ruling ids and the part that opens a composite citation
-(`paragraph (a) of subsection 9-5(1)`) also compare by the form the authorities
-check reads, so `section 8-1 of the Income Tax Assessment Act 1997` keeps `s
-8-1` of that Act but `s 8-1(1)` does not; one the rewrite drops or changes
-blocks, and one it adds asks for review (exit 3), and blocks too when it adds a
-figure (`TR 2021/1` adds `2021/1`). A citation the gate cannot read whole, such
-as `s 8-1 ITAA 1997`, `ss 8(3) and 8(4)` or a lower-case ruling series such as
-`tr 2021/1`, asks for review even when unchanged; it compares as written but
-for the case of the letters that open it, so `Section 8-1` at a sentence's
-start keeps `section 8-1`. A Division, Subdivision, Part or Schedule,
-abbreviated, plural or in lower case (`Div 7A`, `divisions 40 and 43`, `Pt IVA`,
-`Part iv`), compares by its word and id, so `Div 7A` keeps `Division 7A` and
-`Part iv` keeps `Part IV`, but `Part IVB` does not keep `Part IVA`. The check
-does not read figures in words (`fifteen per cent`); a word or sign before a
+allowlist. A text that opens a line with whitespace, an ordered-list marker, a
+code fence, an HTML tag/comment/autolink, `$` maths or a footnote definition may
+not change at all (exit 1); otherwise only plain-prose paragraphs without
+character references or Markdown line triggers may change, whilst every other
+paragraph stays byte-for-byte identical in place. Across plain and frozen
+stretches, every word holding a digit (as written, with any listed unit word
+and matching brackets) and every Act section, ruling id, Division, Part and
+Schedule must keep its count, and the rewrite may add none. Dropped, altered or
+added figures, or altered citations, block (exit 1); an added citation, unread
+citation-like text or unknown figure character asks for review (exit 3); an
+unreadable original stops the gate (exit 2). See `gate --help` and the scanner
+rustdoc in `tools/drdebits_build/src/gate.rs` for the full lexical rules and
+unit lists. The check does not read figures in words (`fifteen per cent`); a word or sign before a
 figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`),
 currency codes (`AUD 1,000` to `USD 1,000`), a month before the day (`October
 31`) or a ruling series or court the authorities check does not read (`SMSFR
@@ -396,22 +300,22 @@ separately, and exit 0 still requires human review.
 For state-changing external writes, `drdebits` provides a 5-part local control plane that keeps staging, interactive human approval, pre-dispatch fencing, settlement and crash recovery fail-closed:
 
 ```text
-drdebits_build stage --request-from REQUEST.json --state-dir DIR [--json]
+drdebits_build stage --request-from <REQUEST.json|-> --state-dir DIR [--json]
 drdebits_build grant STAGE_ID --request-from REQUEST.json --state-dir DIR [--json]
-drdebits_build fence STAGE_ID --request-from REQUEST.json --state-dir DIR [--json]
-drdebits_build settle ATTEMPT_ID --evidence-from EVIDENCE.json --state-dir DIR [--json]
+drdebits_build fence STAGE_ID --request-from <REQUEST.json|-> --state-dir DIR [--json]
+drdebits_build settle ATTEMPT_ID --evidence-from <EVIDENCE.json|-> --state-dir DIR [--json]
 drdebits_build recover --state-dir DIR [--json]
 ```
 
-Every input JSON file must be a single-link (`nlink == 1`) UTF-8 non-symlink regular file without floats, duplicate keys or unknown fields (closed `schema_version: 1` schemas), canonicalised with UTF-8 byte-order object-key sorting (without Unicode NFC normalisation) before domain-separated SHA-256 hashing (`drdebits.control.operation.v1`, `drdebits.control.stage_request.v1`, `drdebits.control.postcondition.v1`, `drdebits.control.evidence.v1`, `drdebits.control.journal_record.v1`):
+Every input JSON file and `<state_dir>/host-policy.json` must be a single-link (`nlink == 1`) UTF-8 non-symlink/non-reparse regular file without floats, duplicate keys or unknown fields (closed `schema_version: 1` schemas); `<state_dir>/host-policy.json` is further enforced under the same owner-only ACL/permission boundary as `--state-dir`. Inputs are canonicalised with UTF-8 byte-order object-key sorting (without Unicode NFC normalisation) before domain-separated SHA-256 hashing (`drdebits.control.operation.v1`, `drdebits.control.stage_request.v1`, `drdebits.control.host_policy.v1`, `drdebits.control.postcondition.v1`, `drdebits.control.evidence.v1`, `drdebits.control.journal_record.v1`):
 
-1. **Request schema (`REQUEST.json`)**: `schema_version` (`1`), `operation` (`system`, `tool`, `tenant`, `environment`, `target_key`), `desired` (`action`, `mutation`, `expected_postcondition`), `facts` and `preconditions` (`target_version`, `constraints`).
-2. **`stage`**: writes an immutable `stages/<stage_id>.json` record (`stage_ttl = 1800` s) and hash-chained `STAGED` entry in `journal.jsonl`, then exits `3` (pending human grant).
-3. **`grant`**: checks the stage under a brief shared lock, releases the lock during interactive terminal confirmation (`stdin` and `stderr` TTYs; never honours `--yes`, `--approve` or environment overrides), escapes control characters in the summary, requires typing `APPROVE <first 8 hex chars of stage_id>`, then re-reads the UTC clock and re-verifies the request, stage integrity, unconsumed status and expiry under an exclusive lock before recording `GRANTED` (`grant_ttl = 600` s capped at stage expiry, monotonic UTC clock `>=` high-water mark).
-4. **`fence`**: consumes the `stage_id` once inside an exclusive flock/lock-protected `journal.jsonl` transaction, checks stage, grant and live `target_version` / constraint preconditions against the staged hash, and appends a durable `PENDING` `OUTBOX` entry returning `attempt_id`, `stage_id`, `grant_id`, `operation_hash` and `stage_hash` before the external write runs.
+1. **Request (`REQUEST.json`) & state-anchored host policy (`<state_dir>/host-policy.json`)**: requests carry `schema_version` (`1`), `operation` (`system`, `tool`, `tenant`, `environment`, `target_key`), `desired` (`action`, `mutation`, `expected_postcondition`), `facts` and `preconditions` (`target_version`, `constraints`). Mandatory execution controls originate exclusively in the host-owned, ACL-checked `<state_dir>/host-policy.json` (`schema_version`, `bound_entity`, `lock_closed`, `require_draft_status` and optional `lock_date`); `preconditions.constraints` cannot bypass or weaken host policy, and there is no caller-supplied `--policy` path. `stage`, `fence` and `settle` also accept `-` to read stdin in memory before any journal or stage write (`grant` keeps stdin reserved for interactive confirmation).
+2. **`stage`**: records `policy_hash` (with `stage_ttl = 1800` s) in an immutable `stages/<stage_id>.json` record and hash-chained `STAGED` entry in `journal.jsonl`, then exits `3` (pending human grant).
+3. **`grant`**: checks the stage and `policy_hash` under a brief shared lock, releases the lock during interactive terminal confirmation (`stdin` and `stderr` TTYs; never honours `--yes`, `--approve` or environment overrides), escapes control characters in the summary, shows `host_bound_entity`, requires typing `APPROVE <first 8 hex chars of stage_id>`, then re-reads the UTC clock and re-verifies the request, `<state_dir>/host-policy.json` (`policy_hash`), stage integrity, unconsumed status and expiry under an exclusive lock before recording `GRANTED` (`grant_ttl = 600` s capped at stage expiry, monotonic UTC clock `>=` high-water mark).
+4. **`fence`**: consumes the `stage_id` once inside an exclusive flock/lock-protected `journal.jsonl` transaction, checks stage, grant, `<state_dir>/host-policy.json` (`policy_hash == staged.policy_hash`) and live `target_version` / constraint preconditions against the staged hash, and appends a durable `PENDING` `OUTBOX` entry returning `attempt_id`, `stage_id`, `grant_id`, `operation_hash`, `stage_hash` and `policy_hash` before the external write runs.
 5. **`settle` & `recover`**: records `OUTBOX` settlement from an `EVIDENCE.json` (`schema_version`, `attempt_id`, `status`, optional `read_back_verified`, `observed_postcondition`, `non_application_confirmed`, `error_code`). `SUCCEEDED` requires `read_back_verified: true`, no `error_code` and an `observed_postcondition` hash matching `expected_postcondition`; `FAILED` requires `non_application_confirmed: true`, `error_code` and no verified read-back; `OUTCOME_UNKNOWN` freezes retries until a later `SUCCEEDED` or `FAILED` settlement. `recover` inspects all attempts cleanly and exits `3` whilst `PENDING` or `OUTCOME_UNKNOWN` entries remain unresolved.
 
-Exit codes: `0` granted/fenced/succeeded/clean recovery, `1` contract/expiry/precondition block, `2` malformed input, unsafe filesystem permissions, clock rollback, journal tampering or OS failure, `3` pending human grant or unresolved attempt. With `--json`, blocked or pending outcomes without a command payload emit `{"schema_version":1,"status":"BLOCKED"|"PENDING","message":"..."}`.
+Exit codes: `0` granted/fenced/succeeded/clean recovery, `1` contract/expiry/precondition/execution-policy block (including raw PII screened before journal/stage persistence across nested sensitive keys and formatted or contiguous taxpayer/banking identifiers, `bound_entity` mismatches, `lock_closed` or pre-`lock_date` writes and non-`DRAFT` mutations under `require_draft_status`; pattern screening does not replace upstream redaction of arbitrary free-text person names in prose), `2` malformed input, unsafe filesystem permissions, clock rollback, journal tampering or OS failure, `3` pending human grant, unresolved attempt or escalated duplicate-bill review task (`ESCALATED_REVIEW_TASK`). With `--json`, blocked or pending outcomes without a command payload emit `{"schema_version":1,"status":"BLOCKED"|"PENDING","message":"..."}`.
 
 **Deployment boundary**: the CLI verifies a pre-provisioned private `state_dir` (no `..` components, absolute resolution, no hardlinks, no symlinks or Windows reparse points, Unix `0700` state/`stages` dirs and `0600` `journal.jsonl`/stage files without writable group/other ancestors; Windows protected owner-only DACLs excluding untrusted writable ACEs via handle-based `FILE_FLAG_OPEN_REPARSE_POINT` and `GetSecurityInfo` checks). Because a same-principal CLI cannot isolate credentials or forge-proof approval from an automated agent running as the same OS user, deploy external-write credentials and write access to `state_dir` under a separate trusted principal, mint grants from an independently authenticated human surface and dispatch conditional writes using the verified `target_version` inside that trusted adapter only after `fence` returns exit `0`.
 

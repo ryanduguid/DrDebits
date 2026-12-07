@@ -151,12 +151,9 @@ pub fn read_bytes(path: &PyPath, bytes: &[u8]) -> Result<Value, Fail> {
 fn require_str(path: &PyPath, place: &str, value: Option<&Value>) -> Result<String, Fail> {
     match value {
         Some(Value::Str(s)) if !s.is_empty() => Ok(s.clone()),
-        Some(other) => Err(model(format!(
+        other => Err(model(format!(
             "{path}: {place} must be a non-empty string, got {}",
-            repr(other)?
-        ))),
-        None => Err(model(format!(
-            "{path}: {place} must be a non-empty string, got None"
+            repr(other.unwrap_or(&Value::None))?
         ))),
     }
 }
@@ -683,19 +680,16 @@ pub struct ApesMap {
 
 pub fn load_apes_map(path: &PyPath) -> Result<ApesMap, Fail> {
     let data = read(path)?;
-    let mut tables = Vec::new();
-    for key in ["contexts", "retrieval_points"] {
-        let single = Value::Dict(std::rc::Rc::new(std::cell::RefCell::new(vec![(
-            Value::Str(key.into()),
-            data.get(key).unwrap_or(Value::None),
-        )])));
-        tables.push(rows(path, &single, key, &["label", "value"], true, &[])?);
-    }
-    let retrieval_points = tables.pop().expect("two tables");
-    let contexts = tables.pop().expect("two tables");
     Ok(ApesMap {
-        contexts,
-        retrieval_points,
+        contexts: rows(path, &data, "contexts", &["label", "value"], true, &[])?,
+        retrieval_points: rows(
+            path,
+            &data,
+            "retrieval_points",
+            &["label", "value"],
+            true,
+            &[],
+        )?,
     })
 }
 

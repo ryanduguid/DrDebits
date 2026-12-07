@@ -16,3 +16,20 @@ The state-change gate never extends to the consequential professional actions li
 
 “External communication” includes email, messaging, publication, upload, filing, lodgement, submission, regulator notification and transmission to another system or person. Preparing text inside the approved workspace is not external communication until it is transmitted.
 
+### Enforced vs prompt-guided ledger-agent control matrix
+
+Prompt text in this guide cannot act as a hard security gate for tenant isolation, lock dates, write approval or PII protection. The deploying host, ledger adapter and control plane MUST enforce those execution controls outside the model's prompt context:
+
+| Control | Enforcement layer | Boundary rule |
+|---|---|---|
+| Per-request entity / tenant binding | Server / control plane (`HostExecutionPolicy.bound_entity` in `<state_dir>/host-policy.json`) | Refuses cross-entity, unbound or mismatched `operation.target_key.entity` and `desired.mutation.entity` writes fail-closed (`EXIT_BLOCKED`) against trusted, ACL-protected host configuration pinned by `policy_hash` even when caller constraints or prompts request another client; scopes credentials per entity. |
+| Lock-date and closed-period refusal | Server / control plane (`HostExecutionPolicy.lock_date`, `lock_closed`) | Refuses writes when `lock_closed` is true, `transaction_date` or `mutation.date` is missing or on or before `lock_date`, or supplied transaction dates conflict; rejects caller constraint overrides that weaken host lock policy. |
+| Draft-by-default for invoices, bills, credit notes and journals | Ledger adapter / control plane (`HostExecutionPolicy.require_draft_status`) | Restricts automated mutations to `DRAFT` regardless of omitted or weakened caller constraints; human review and authorisation remain required before posting. |
+| Idempotency keys and duplicate-bill escalation | Control-plane outbox and pre-stage guard | Enforces single-use stage, grant and attempt IDs across retries and escalates duplicate bill keys (`ESCALATED_REVIEW_TASK`, exit `3`) rather than reposting. |
+| Void-with-payments refusal | Ledger adapter / server check | Rejects voiding or deleting documents with applied payments or reconciled bank lines fail-closed. |
+| Masked bank / TFN / PII controls | Host ingestion / control plane | Host ingestion MUST redact PII before initial storage, logging and LLM submission; `drdebits_build` screens in-memory stdin (`--request-from -`) and file inputs before journal or stage persistence using nested sensitive-key inspection and pattern matching for formatted or contiguous identifiers (TFN, ABN, BSB, bank account, Medicare, salary). Pattern screening alone cannot guarantee detection of arbitrary free-text person names in unstructured prose, so host upstream redaction remains required. |
+| Read-only vs read-write scoping | Host allowlist and credential boundary | Defaults every tool read-only; routes state-changing writes through `stage`, interactive human `grant` and single-use `fence` under a separate trusted principal. |
+| PII-free metadata-only audit logs | Logging and telemetry pipeline | Emits opaque `entity_id`, `record_ids` and digests only; omits contact names, TFNs, ABNs, BSBs, account numbers and raw transaction narratives. |
+| Close, reconciliation, payment and lodgement sign-off | `AUTHORISED_HUMAN` only | Reserved to verified authorised humans; neither prompt text nor auto-approve settings delegate sign-off. |
+| Output contracts, prohibited conclusions and disclaimers | Prompt-guided / post-draft check (`gate`) | Shapes drafts and arithmetic verification (`gate`), whilst never serving alone as a security boundary. |
+

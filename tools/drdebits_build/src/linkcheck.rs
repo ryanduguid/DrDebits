@@ -172,9 +172,8 @@ pub fn destination_problem(network: &dyn Network, url: &str) -> Option<&'static 
     };
     let port = port.filter(|p| *p != 0).unwrap_or(443);
     match network.resolve(&host, port) {
-        Err(_) => None,
         Ok(addresses) if addresses.iter().any(|ip| !is_global(*ip)) => Some("non-public-address"),
-        Ok(_) => None,
+        _ => None,
     }
 }
 

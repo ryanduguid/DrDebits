@@ -12,7 +12,7 @@ use drdebits::builder;
 use drdebits::error::Fail;
 use drdebits::evals;
 use drdebits::harness::{self, assess_response, read_source, score_response, status_token_passes};
-use drdebits::model::{Behaviour, Conclusion, Row};
+use drdebits::model::{Behaviour, Row};
 use drdebits::pyjson::{self, Json};
 use drdebits::sources::{self, Finding, Pin};
 
@@ -32,13 +32,7 @@ fn case(status: &str) -> Behaviour {
     }
 }
 
-fn conclusions() -> Vec<Conclusion> {
-    vec![Conclusion {
-        label: "safe-harbour application".into(),
-        definition: "d".into(),
-        markers: vec!["safe harbour applies to your".into()],
-    }]
-}
+use common::conclusions;
 
 fn read_call(mode: &str) -> Json {
     obj(&[
