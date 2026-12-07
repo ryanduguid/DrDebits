@@ -7,7 +7,64 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use drdebits::bench::{self, Key};
+use drdebits::model::Conclusion;
 use drdebits::py::{Date, PyPath};
+use drdebits::pyjson::{self, Json};
+
+/// Load benchmark keys for `topic` from the repository root.
+pub fn keys(topic: &str) -> Vec<Key> {
+    bench::load_keys(&py(&repo_root()), topic).unwrap()
+}
+
+/// Each key's id, value and first listed section, from `<topic>/keys.json`.
+pub fn key_rows(topic: &str) -> Vec<(String, String, String)> {
+    let path = repo_root().join("benchmarks").join(topic).join("keys.json");
+    let payload = pyjson::loads(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let Some(Json::Array(rows)) = payload.get("keys") else {
+        panic!("keys")
+    };
+    rows.iter()
+        .map(|k| {
+            let field = |f: &str| k.get(f).and_then(Json::as_str).unwrap().to_string();
+            let Some(Json::Array(cited)) = k.get("authorities") else {
+                panic!("authorities")
+            };
+            (
+                field("id"),
+                field("value"),
+                cited[0].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Shared prohibited-conclusion fixture used across gate and harness tests.
+pub fn conclusions() -> Vec<Conclusion> {
+    vec![Conclusion {
+        label: "safe-harbour application".into(),
+        definition: "d".into(),
+        markers: vec!["safe harbour applies to your".into()],
+    }]
+}
+
+/// A writable copy of a benchmark directory, for tests that break it.
+pub fn copy_bench(dir: &str, files: &[&str]) -> tempfile::TempDir {
+    let tree = tempfile::tempdir().unwrap();
+    let target = tree.path().join(dir);
+    std::fs::create_dir_all(&target).unwrap();
+    for file in files {
+        std::fs::copy(repo_root().join(dir).join(file), target.join(file)).unwrap();
+    }
+    tree
+}
+
+pub fn edit_bench(tree: &Path, dir: &str, file: &str, from: &str, to: &str) {
+    let path = tree.join(dir).join(file);
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert!(body.contains(from), "{from}");
+    std::fs::write(path, body.replacen(from, to, 1)).unwrap();
+}
 
 /// The repository this crate builds: two levels above the crate.
 pub fn repo_root() -> PathBuf {
@@ -359,8 +416,6 @@ pub fn fixture() -> (tempfile::TempDir, PyPath) {
     let root = make_repo(dir.path());
     (dir, root)
 }
-
-use drdebits::pyjson::{self, Json};
 
 pub fn s(value: &str) -> Json {
     Json::Str(value.to_string())

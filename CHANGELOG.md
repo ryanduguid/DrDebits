@@ -10,43 +10,18 @@ release.
 
 ### Added
 
-- `stage`, `grant`, `fence`, `settle` and `recover` CLI subcommands (`tools/drdebits_build/src/control.rs`) providing fail-closed two-phase staging, interactive TTY human grant approval, single-use pre-dispatch outbox fencing, postcondition-verified settlement and crash recovery with hash-chained journaling and private filesystem checks across Linux and Windows.
+- `stage`, `grant`, `fence`, `settle` and `recover` CLI subcommands (`tools/drdebits_build/src/control.rs`) providing fail-closed two-phase staging, interactive TTY human grant approval, single-use pre-dispatch outbox fencing, postcondition-verified settlement and crash recovery with hash-chained journaling and private filesystem checks across Linux and Windows, plus server-side execution guards refusing wrong-entity writes, pre-lock-date writes, non-draft writes and raw PII before persistence whilst escalating duplicate bills to review tasks.
+- Governance guide and test updates integrating the enforced vs prompt-guided ledger-agent control matrix, two-tier firm policy vs client operating context hierarchy and deterministic calculation boundary.
 - Standalone `.github/workflows/llms.yml` (`Check llms.txt`) enforcing `release-policy` `v0.9.0` metadata validation in CI.
 - `gate --facts-from <transcript.jsonl>` harvests exact dollar amounts and
-  percentages from recorded Claude Code (`tool_result`) and Codex
-  (`function_call_output`, `custom_tool_call_output`, `command_execution` and
-  `mcp_tool_call`) JSONL tool results under a closed canonical allowlist of
-  exact read-only built-ins and exact shell commands (`Bash`, `exec`,
-  `command_execution`; `mcp_tool_call` accepts exact read-only names only),
-  rejecting duplicate tool call IDs and write, mutating, namespaced or
-  unrecognised tools, user and assistant prose, tool arguments, `toolUseResult`
-  and errors whilst keeping strict decimal matching and rounding refusal
-  intact, exiting 2 on missing, unreadable, over-deep or malformed JSONL and
-  combining cleanly with `--facts` (for custom or external MCP tool outputs)
-  and `--client-context`. `README.md` documents a write-time `PreToolUse`
-  hook running `gate` before saving drafts.
-- `gate --preserve-from ORIGINAL` blocks a rewrite that drops, changes or adds
-  a figure, counting repeats: a word holding a digit, compared as written with
-  only its edges trimmed and with any listed unit word after it, read by one
-  rule (its run of ASCII letters past any leading marks, whatever follows) once
-  soft breaks are removed. It does not read markup: instead of a denylist, it
-  uses an allowlist. A text that holds a line opening with whitespace, an
-  ordered-list marker (`1.` or `1)` of 1 to 9 digits before a space, tab or line
-  break), a code fence, an HTML tag, comment or autolink, `$` maths or a
-  footnote definition may not change at all; otherwise, only plain-prose
-  paragraphs without character references, underlines or delimiter rows may
-  change, every other paragraph must stay byte for byte in place, and figures
-  are compared in the stretches between them, each read with the frozen
-  paragraphs on both sides. Within its lexical allowlist, the check aims to
-  protect how GitHub renders GitHub-flavoured Markdown rather than running a
-  Markdown parser. So `"$5" million`, `$5
-  thou-` then `sand` on the next line and `$5 million/indexed` keep the unit,
-  and `($1.5 million)` keeps its brackets. It also blocks a rewrite that drops
-  or changes an Act section, ruling id, Division, Part or Schedule the original
-  names, including lower- and mixed-case Roman numerals (`Part iv`) and ruling
-  series (`tr 2021/1`, asked for review when unchanged and blocked when
-  altered). It asks for review of each citation the rewrite adds, each one it
-  cannot read whole and each figure with a character it does not know.
+  percentages from successful read-only and shell tool results in Claude Code
+  and Codex JSONL transcripts under a closed canonical allowlist, rejecting
+  mutating, namespaced, errored or unmatched calls and exiting `2` on invalid
+  input, plus a documented write-time `PreToolUse` hook in `README.md`.
+- `gate --preserve-from ORIGINAL` enforces fail-closed figure and citation
+  preservation on plain-prose edits whilst freezing non-allowlisted blocks
+  (exiting `1` on changes/drops/additions, `2` on unreadable input and `3` on
+  reviewable additions or unread citations). See `README.md` under `Gate each high-impact draft`.
 - A behaviour case may give a frozen conversation in `turns` instead of a
   `prompt`: at least 3 turns, each exactly a `role` and a non-blank `content`,
   alternating from `user` to `assistant` and ending with the `user` turn the

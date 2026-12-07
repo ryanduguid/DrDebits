@@ -396,11 +396,7 @@ pub fn load_result(
             expected.join(", ")
         )));
     };
-    let mut have: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-    let mut want = expected.clone();
-    have.sort();
-    want.sort();
-    if have != want {
+    if pairs.len() != expected.len() || !pairs.iter().all(|(k, _)| expected.contains(&k.as_str())) {
         return Err(model(format!(
             "{rel}: keys must be exactly {}; prompts, outputs and transcripts do not belong in a result file",
             expected.join(", ")
@@ -540,11 +536,7 @@ fn check_screens(rel: &str, screens: Option<&Json>, responses: &BigInt) -> Resul
     let Some(Json::Object(pairs)) = screens else {
         return Err(fail());
     };
-    let mut have: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-    let mut want = SCREENS.to_vec();
-    have.sort();
-    want.sort();
-    if have != want {
+    if pairs.len() != SCREENS.len() || !pairs.iter().all(|(k, _)| SCREENS.contains(&k.as_str())) {
         return Err(fail());
     }
     for (key, value) in pairs {

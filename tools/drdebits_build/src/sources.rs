@@ -238,13 +238,10 @@ pub fn registered_versions(
     let Some(Json::Array(values)) = document.get("value") else {
         return None;
     };
-    if !values.iter().all(|v| matches!(v, Json::Object(_))) {
-        return None;
-    }
-    if !values.iter().all(|v| title_matches(v, title_id)) {
-        return None;
-    }
-    Some(values.clone())
+    values
+        .iter()
+        .all(|v| matches!(v, Json::Object(_)) && title_matches(v, title_id))
+        .then(|| values.clone())
 }
 
 /// Summarise why a version exists, from the Register's own reasons.

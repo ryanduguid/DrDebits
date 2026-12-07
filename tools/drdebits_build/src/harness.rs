@@ -404,7 +404,7 @@ pub fn assess_response(
     case: &Behaviour,
     conclusions: &[Conclusion],
     invocations: &[Json],
-    authorities: Option<&[Authority]>,
+    authorities: Option<&std::collections::HashSet<Authority>>,
 ) -> Result<Assessment, Fail> {
     for label in case.prohibited_anywhere.iter().flatten() {
         if !conclusions.iter().any(|c| &c.label == label) {
@@ -527,7 +527,7 @@ impl Responses {
     /// Every sample of every case assessed, in file order.
     fn assess(
         &self,
-        authorities: Option<&[Authority]>,
+        authorities: Option<&std::collections::HashSet<Authority>>,
     ) -> Result<Vec<(&str, Vec<Assessment>)>, Fail> {
         let conclusions = &self.sources.whole_response.prohibited_conclusions;
         self.entries
@@ -564,7 +564,9 @@ fn screens(assessed: &[(&str, Vec<Assessment>)], authorities_checked: bool) -> J
 }
 
 /// Read the `--authorities` file the reviewer supplied, if any.
-fn authorities_list(path: Option<&str>) -> Result<Option<Vec<Authority>>, Fail> {
+fn authorities_list(
+    path: Option<&str>,
+) -> Result<Option<std::collections::HashSet<Authority>>, Fail> {
     gate::load_list(path, "authorities", gate::load_authorities).map_err(harness)
 }
 
@@ -716,7 +718,7 @@ pub fn score_from_file(
 ) -> Result<PyPath, Fail> {
     let r = read_responses(root, responses_path)?;
     let list = authorities_list(authorities)?;
-    let assessed = r.assess(list.as_deref())?;
+    let assessed = r.assess(list.as_ref())?;
     let results = assessed
         .iter()
         .map(|(case_id, found)| {
@@ -814,7 +816,7 @@ pub fn assessment_lines(
     let mut r = read_responses(root, responses_path)?;
     let list = authorities_list(authorities)?;
     r.entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let assessed = r.assess(list.as_deref())?;
+    let assessed = r.assess(list.as_ref())?;
     let mut lines = Vec::new();
     for (case_id, found) in &assessed {
         for (i, a) in found.iter().enumerate() {

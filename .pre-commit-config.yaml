@@ -64,8 +64,6 @@ repos:
         language: system
         pass_filenames: false
 
-  - repo: local
-    hooks:
       - id: no-ai-attribution
         name: refuse AI authorship credit
         # Install the commit-msg stage too: `pre-commit install --hook-type commit-msg`.

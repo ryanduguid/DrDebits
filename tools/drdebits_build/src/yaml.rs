@@ -755,7 +755,7 @@ impl Loader {
             ',' => self.fetch_flow_entry(),
             '-' if self.check_block_entry() => self.fetch_block_entry(),
             '?' if self.check_key() => self.fetch_key(),
-            ':' if self.check_value() => self.fetch_value(),
+            ':' if self.check_key() => self.fetch_value(),
             '*' => self.fetch_anchor(Kind::Alias),
             '&' => self.fetch_anchor(Kind::Anchor),
             '!' => self.fetch_tag(),
@@ -1088,10 +1088,6 @@ impl Loader {
         self.flow_level > 0 || BLANK_Z.contains(self.peek(1))
     }
 
-    fn check_value(&self) -> bool {
-        self.flow_level > 0 || BLANK_Z.contains(self.peek(1))
-    }
-
     fn check_plain(&self) -> bool {
         let ch = self.peek(0);
         !"\0 \t\r\n\u{85}\u{2028}\u{2029}-?:,[]{}#&*!|>'\"%@`".contains(ch)
@@ -1201,14 +1197,13 @@ impl Loader {
             ));
         }
         self.forward(1);
-        let minor = self.scan_yaml_directive_number(start)?;
+        self.scan_yaml_directive_number(start)?;
         if !SPACE_Z.contains(self.peek(0)) {
             return Err(self.directive_error(
                 start,
                 format!("expected a digit or ' ', but found {}", r(self.peek(0))),
             ));
         }
-        let _ = minor;
         Ok(DirectiveValue::Yaml(major))
     }
 
@@ -1559,7 +1554,7 @@ impl Loader {
         self.forward(1);
         self.scan_flow_scalar_non_spaces(double, start, &mut chunks)?;
         while self.peek(0) != quote {
-            self.scan_flow_scalar_spaces(double, start, &mut chunks)?;
+            self.scan_flow_scalar_spaces(start, &mut chunks)?;
             self.scan_flow_scalar_non_spaces(double, start, &mut chunks)?;
         }
         self.forward(1);
@@ -1673,12 +1668,7 @@ impl Loader {
         }
     }
 
-    fn scan_flow_scalar_spaces(
-        &mut self,
-        _double: bool,
-        start: Mark,
-        chunks: &mut String,
-    ) -> Result<()> {
+    fn scan_flow_scalar_spaces(&mut self, start: Mark, chunks: &mut String) -> Result<()> {
         let mut length = 0;
         while " \t".contains(self.peek(length)) && self.peek(length) != '\0' {
             length += 1;
@@ -2330,10 +2320,14 @@ impl Loader {
             self.state = Some(State::BlockSequenceEntry);
             return Ok(self.empty_scalar(token.end));
         }
+        self.block_end("while parsing a block collection", EventKind::SequenceEnd)
+    }
+
+    fn block_end(&mut self, context: &str, kind: EventKind) -> Result<Event> {
         if !self.check_token(&[Kind::BlockEnd])? {
             let token = self.peek_token()?;
             return Err(self.marked(
-                Some("while parsing a block collection"),
+                Some(context),
                 self.marks.last().copied(),
                 Some(format!(
                     "expected <block end>, but found {}",
@@ -2345,7 +2339,7 @@ impl Loader {
         let token = self.get_token()?;
         self.state = self.pop_state();
         self.marks.pop();
-        Ok(Event::new(EventKind::SequenceEnd, token.start))
+        Ok(Event::new(kind, token.start))
     }
 
     fn parse_block_mapping_key(&mut self) -> Result<Event> {
@@ -2358,22 +2352,7 @@ impl Loader {
             self.state = Some(State::BlockMappingValue);
             return Ok(self.empty_scalar(token.end));
         }
-        if !self.check_token(&[Kind::BlockEnd])? {
-            let token = self.peek_token()?;
-            return Err(self.marked(
-                Some("while parsing a block mapping"),
-                self.marks.last().copied(),
-                Some(format!(
-                    "expected <block end>, but found {}",
-                    py::repr_str(token.kind.id())
-                )),
-                Some(token.start),
-            ));
-        }
-        let token = self.get_token()?;
-        self.state = self.pop_state();
-        self.marks.pop();
-        Ok(Event::new(EventKind::MappingEnd, token.start))
+        self.block_end("while parsing a block mapping", EventKind::MappingEnd)
     }
 
     fn parse_flow_sequence_entry(&mut self, first: bool) -> Result<Event> {

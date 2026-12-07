@@ -23,7 +23,7 @@
 //! is not advice, and a score is not a measure of anything outside these
 //! questions. See each topic's `README.md`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use num_bigint::BigInt;
 
@@ -849,10 +849,10 @@ pub fn check_keys(root: &PyPath, topic: &str) -> Result<KeyReport, String> {
         Some(engine) => items(engine, "checks", &engine_file)?,
         None => &[],
     };
-    let mut ids = HashSet::new();
+    let mut by_id = HashMap::with_capacity(checks.len());
     for check in checks {
         let id = text(check, "id", &engine_file)?;
-        if !ids.insert(id) {
+        if by_id.insert(id, check).is_some() {
             return Err(format!("{engine_file}: {id} is recorded twice"));
         }
     }
@@ -878,10 +878,7 @@ pub fn check_keys(root: &PyPath, topic: &str) -> Result<KeyReport, String> {
         if !topic.engine {
             continue;
         }
-        let recorded = checks
-            .iter()
-            .find(|c| c.get("id").and_then(Json::as_str) == Some(key.id.as_str()));
-        let Some(check) = recorded else {
+        let Some(&check) = by_id.get(key.id.as_str()) else {
             report
                 .problems
                 .push(format!("{}: no engine output is recorded", key.id));
@@ -949,7 +946,10 @@ fn read_citations(written: &[&str]) -> (Vec<Authority>, usize) {
 fn cited(key: &Key, written_len: usize, read: &[Authority]) -> Cited {
     let right = read
         .iter()
-        .filter(|a| key.authorities.iter().any(|k| k.section() == a.section()))
+        .filter(|a| {
+            let sec = a.section();
+            key.authorities.iter().any(|k| k.section() == sec)
+        })
         .count();
     if written_len == 0 {
         Cited::Missing
@@ -1113,7 +1113,10 @@ pub struct CitationRate {
 
 /// Count readable citations on answered questions that are absent from `authorities`
 /// (using the same containment rule as `gate --authorities`) and compute a 95% Wilson CI.
-pub fn fabricated_citation_rate(scored: &[Scored], authorities: &[Authority]) -> CitationRate {
+pub fn fabricated_citation_rate(
+    scored: &[Scored],
+    authorities: &HashSet<Authority>,
+) -> CitationRate {
     let mut unlisted = 0;
     let mut checked = 0;
     let mut unreadable = 0;
@@ -1121,7 +1124,7 @@ pub fn fabricated_citation_rate(scored: &[Scored], authorities: &[Authority]) ->
         unreadable += s.unreadable_citations;
         for a in &s.citations {
             checked += 1;
-            if !a.containing().iter().any(|c| authorities.contains(c)) {
+            if !a.is_listed(authorities) {
                 unlisted += 1;
             }
         }
@@ -1921,7 +1924,7 @@ fn run_score(
         .iter()
         .map(|s| {
             corpus
-                .as_deref()
+                .as_ref()
                 .map(|list| fabricated_citation_rate(s, list))
         })
         .collect();

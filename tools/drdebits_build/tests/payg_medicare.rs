@@ -9,7 +9,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{py, repo_root, run_in};
+use common::{copy_bench, edit_bench, py, repo_root, run_in};
 use drdebits::bench;
 use drdebits::pyjson::{self, Json};
 
@@ -18,20 +18,11 @@ const DIR: &str = "benchmarks/payg-medicare";
 const FILES: [&str; 3] = ["questions.json", "keys.json", "schedule-1.json"];
 
 fn copy() -> tempfile::TempDir {
-    let tree = tempfile::tempdir().unwrap();
-    let target = tree.path().join(DIR);
-    std::fs::create_dir_all(&target).unwrap();
-    for file in FILES {
-        std::fs::copy(repo_root().join(DIR).join(file), target.join(file)).unwrap();
-    }
-    tree
+    copy_bench(DIR, &FILES)
 }
 
 fn edit(tree: &Path, file: &str, from: &str, to: &str) {
-    let path = tree.join(DIR).join(file);
-    let body = std::fs::read_to_string(&path).unwrap();
-    assert!(body.contains(from), "{from}");
-    std::fs::write(path, body.replacen(from, to, 1)).unwrap();
+    edit_bench(tree, DIR, file, from, to);
 }
 
 fn problems(tree: &Path) -> Vec<String> {

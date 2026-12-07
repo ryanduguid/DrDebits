@@ -16,9 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Read as _, Seek, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use num_bigint::BigInt;
+use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Fail, fault};
@@ -574,6 +576,256 @@ fn parse_request(root: &Json) -> Result<ParsedRequest, Fail> {
         postcondition_hash,
         summary,
     })
+}
+
+static RAW_PII_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)
+        \b(?:tfn|tax[_\s-]?file[_\s-]?number|abn|bsb|bank[_\s-]?account|account[_\s-]?number|medicare)\b
+        \s*[:=\x23-]?\s*\d[\d\s-]{4,}
+        | \b\d{3}\s\d{3}\s\d{3}\b
+        | \b\d{2}\s\d{3}\s\d{3}\s\d{3}\b
+        | \b[2-6]\d{3}\s\d{5}\s\d\b",
+    )
+    .expect("pii pattern")
+});
+
+fn is_raw_pii_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "tfn"
+            | "tax_file_number"
+            | "abn"
+            | "bsb"
+            | "bank_account"
+            | "account_number"
+            | "medicare"
+            | "medicare_number"
+            | "salary"
+            | "contact_name"
+            | "full_name"
+            | "employee_name"
+    )
+}
+
+fn is_masked_pii_value(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("[REDACTED]") {
+        return true;
+    }
+    let mut trailing_digits = 0usize;
+    let mut seen_digit = false;
+    let mut has_mask = false;
+    for b in trimmed.bytes() {
+        if matches!(b, b'*' | b'x' | b'X') {
+            if seen_digit {
+                return false;
+            }
+            has_mask = true;
+        } else if b.is_ascii_digit() {
+            seen_digit = true;
+            trailing_digits += 1;
+        }
+    }
+    has_mask && trailing_digits <= 4
+}
+
+fn find_raw_pii(root: &Json, root_label: &str) -> Option<String> {
+    let mut stack = vec![(root_label.to_string(), root)];
+    while let Some((path, node)) = stack.pop() {
+        match node {
+            Json::Str(s) if RAW_PII_RE.is_match(s) => return Some(path),
+            Json::Array(items) => {
+                for (i, item) in items.iter().enumerate().rev() {
+                    stack.push((format!("{path}[{i}]"), item));
+                }
+            }
+            Json::Object(pairs) => {
+                for (k, v) in pairs.iter().rev() {
+                    let child_path = format!("{path}.{k}");
+                    if is_raw_pii_key(k) {
+                        match v {
+                            Json::Str(s) if !is_masked_pii_value(s) => return Some(child_path),
+                            Json::Int(_) => return Some(child_path),
+                            _ => {}
+                        }
+                    }
+                    stack.push((child_path, v));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strict_iso_date<'a>(val: &'a Json, label: &str) -> Result<((i32, u32, u32), &'a str), Fail> {
+    let s = val
+        .as_str()
+        .ok_or_else(|| Fail::Model(format!("{label}: expected ISO date YYYY-MM-DD")))?;
+    let bytes = s.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return Err(Fail::Model(format!(
+            "{label}: expected ISO date YYYY-MM-DD"
+        )));
+    }
+    let d = crate::py::Date::fromisoformat(s)
+        .ok_or_else(|| Fail::Model(format!("{label}: invalid ISO date '{s}'")))?;
+    Ok(((d.year, d.month, d.day), s))
+}
+
+fn enforce_execution_policy(
+    root: &Json,
+    cmd: &str,
+    parsed: &ParsedRequest,
+) -> Result<Option<Outcome>, Fail> {
+    if let Some(field_path) = find_raw_pii(root, "request") {
+        return Ok(Some(blocked_outcome(
+            cmd,
+            &format!("raw PII refused before persistence under {field_path}"),
+        )));
+    }
+    let pre = root.get("preconditions").expect("validated");
+    let constraints = pre.get("constraints").expect("validated");
+    let op_target = root.get("operation").and_then(|o| o.get("target_key"));
+    let mutation = root.get("desired").and_then(|d| d.get("mutation"));
+
+    if let Some(bound_val) = constraints.get("bound_entity") {
+        let bound = non_empty_ident(
+            bound_val,
+            MAX_IDENT_CHARS,
+            "preconditions.constraints.bound_entity",
+        )?;
+        let op_entity = op_target
+            .and_then(|t| t.get("entity"))
+            .and_then(Json::as_str);
+        let mut_entity = mutation
+            .and_then(|m| m.get("entity"))
+            .and_then(Json::as_str);
+        let target_entity = op_entity.or(mut_entity);
+        if target_entity.is_none()
+            || op_entity.is_some_and(|e| e != bound)
+            || mut_entity.is_some_and(|e| e != bound)
+        {
+            let shown = target_entity
+                .map(escape_terminal)
+                .unwrap_or_else(|| "<missing>".into());
+            return Ok(Some(blocked_outcome(
+                cmd,
+                &format!(
+                    "wrong-entity write refused: target entity '{shown}' does not match host-bound entity '{}'",
+                    escape_terminal(&bound)
+                ),
+            )));
+        }
+    }
+
+    if let Some(closed_val) = constraints.get("lock_closed") {
+        let Json::Bool(closed) = closed_val else {
+            return Err(Fail::Model(
+                "preconditions.constraints.lock_closed: expected boolean".into(),
+            ));
+        };
+        if *closed {
+            return Ok(Some(blocked_outcome(cmd, "period lock is closed")));
+        }
+    }
+
+    if let Some(lock_val) = constraints.get("lock_date") {
+        let (lock_ymd, lock_s) = strict_iso_date(lock_val, "preconditions.constraints.lock_date")?;
+        let Some(tx_val) = constraints
+            .get("transaction_date")
+            .or_else(|| mutation.and_then(|m| m.get("transaction_date").or_else(|| m.get("date"))))
+        else {
+            return Ok(Some(blocked_outcome(
+                cmd,
+                "pre-lock-date write refused: missing transaction_date",
+            )));
+        };
+        let (tx_ymd, tx_s) = strict_iso_date(tx_val, "transaction_date")?;
+        if tx_ymd <= lock_ymd {
+            return Ok(Some(blocked_outcome(
+                cmd,
+                &format!(
+                    "pre-lock-date write refused: transaction_date {tx_s} is on or before lock_date {lock_s}"
+                ),
+            )));
+        }
+    }
+
+    if let Some(draft_req) = constraints.get("require_draft_status") {
+        let Json::Bool(req_draft) = draft_req else {
+            return Err(Fail::Model(
+                "preconditions.constraints.require_draft_status: expected boolean".into(),
+            ));
+        };
+        if *req_draft
+            && mutation
+                .and_then(|m| m.get("status"))
+                .and_then(Json::as_str)
+                != Some("DRAFT")
+        {
+            return Ok(Some(blocked_outcome(
+                cmd,
+                "draft-by-default control requires desired.mutation.status='DRAFT'",
+            )));
+        }
+    }
+
+    let dup_flag = match constraints.get("duplicate_detected") {
+        None => false,
+        Some(Json::Bool(b)) => *b,
+        Some(_) => {
+            return Err(Fail::Model(
+                "preconditions.constraints.duplicate_detected: expected boolean".into(),
+            ));
+        }
+    };
+    let existing_keys = match constraints.get("existing_bill_keys") {
+        None => None,
+        Some(Json::Array(items)) => Some(items),
+        Some(_) => {
+            return Err(Fail::Model(
+                "preconditions.constraints.existing_bill_keys: expected array".into(),
+            ));
+        }
+    };
+    let bill_match = existing_keys
+        .zip(
+            mutation
+                .and_then(|m| m.get("bill_key"))
+                .and_then(Json::as_str),
+        )
+        .is_some_and(|(existing, bill_key)| {
+            existing
+                .iter()
+                .filter_map(Json::as_str)
+                .any(|k| k == bill_key)
+        });
+    if dup_flag || bill_match {
+        let payload = Json::Object(vec![
+            ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
+            ("status".into(), Json::str_obj("ESCALATED_REVIEW_TASK")),
+            (
+                "review_reason".into(),
+                Json::str_obj("duplicate_bill_detected"),
+            ),
+            (
+                "operation_hash".into(),
+                Json::str_obj(&parsed.operation_hash),
+            ),
+            ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
+        ]);
+        return Ok(Some(Outcome::of(
+            EXIT_PENDING,
+            payload,
+            format!(
+                "{cmd}: duplicate bill escalated to review task (stage_hash={})",
+                parsed.stage_hash
+            ),
+        )));
+    }
+    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2226,21 +2478,45 @@ fn ensure_not_consumed(set: &BTreeSet<String>, id: &str, label: &str) -> Result<
     Ok(())
 }
 
+struct StageOpData {
+    parsed: ParsedRequest,
+    now: i64,
+    journal_file: File,
+    jstate: JournalState,
+    staged: StagedEntry,
+}
+
+enum StageOpPrep {
+    Ready(Box<StageOpData>),
+    Refused(Outcome),
+}
+
 fn prepare_stage_op(
+    cmd: &str,
     stage_id: &str,
     request_from: &Path,
     state_dir: &Path,
     clock: &dyn Clock,
     read_only: bool,
-) -> Result<(ParsedRequest, i64, File, JournalState, StagedEntry), Fail> {
+) -> Result<StageOpPrep, Fail> {
     valid_hex_id(stage_id, "STAGE_ID")?;
-    let parsed = parse_request(&read_strict_json_file(request_from, "request")?)?;
+    let req_json = read_strict_json_file(request_from, "request")?;
+    let parsed = parse_request(&req_json)?;
+    if let Some(refused) = enforce_execution_policy(&req_json, cmd, &parsed)? {
+        return Ok(StageOpPrep::Refused(refused));
+    }
     let now = clock.now_utc()?;
     let (abs_state, journal_file, jstate) = open_locked_journal(state_dir, read_only)?;
     jstate.check_hwm(now)?;
     let staged = require_staged(&jstate.stages, stage_id)?.clone();
     load_verified_stage_file(&abs_state, stage_id, &staged)?;
-    Ok((parsed, now, journal_file, jstate, staged))
+    Ok(StageOpPrep::Ready(Box::new(StageOpData {
+        parsed,
+        now,
+        journal_file,
+        jstate,
+        staged,
+    })))
 }
 
 // --- Public command entry points ---
@@ -2252,7 +2528,11 @@ pub fn stage_with(
     entropy: &dyn Entropy,
 ) -> Outcome {
     run_outcome("stage", || {
-        let parsed = parse_request(&read_strict_json_file(request_from, "request")?)?;
+        let req_json = read_strict_json_file(request_from, "request")?;
+        let parsed = parse_request(&req_json)?;
+        if let Some(refused) = enforce_execution_policy(&req_json, "stage", &parsed)? {
+            return Ok(refused);
+        }
         let now = clock.now_utc()?;
         let (abs_state, mut journal_file, mut jstate) = open_locked_journal(state_dir, false)?;
         jstate.check_hwm(now)?;
@@ -2319,15 +2599,25 @@ pub fn grant_with(
 ) -> Outcome {
     run_outcome("grant", || {
         let (now0, summary, phrase) = {
-            let (parsed, now0, jf, mut jstate, staged) =
-                prepare_stage_op(stage_id, request_from, state_dir, clock, true)?;
+            let StageOpData {
+                parsed,
+                now: now0,
+                journal_file: jf,
+                mut jstate,
+                staged,
+            } = match prepare_stage_op("grant", stage_id, request_from, state_dir, clock, true)? {
+                StageOpPrep::Ready(data) => *data,
+                StageOpPrep::Refused(refused) => return Ok(refused),
+            };
             if let Some(blocked) =
                 check_stage_usable("grant", stage_id, &parsed, &mut jstate, &staged, now0, None)?
             {
                 drop(jf);
-                if now0 >= staged.expires_at {
-                    let (_, _, mut wjf, mut wjs, _) =
-                        prepare_stage_op(stage_id, request_from, state_dir, clock, false)?;
+                if now0 >= staged.expires_at
+                    && let StageOpPrep::Ready(wdata) =
+                        prepare_stage_op("grant", stage_id, request_from, state_dir, clock, false)?
+                {
+                    let (mut wjf, mut wjs) = (wdata.journal_file, wdata.jstate);
                     persist_clock_if_newer(&mut wjf, &mut wjs, now0)?;
                 }
                 return Ok(blocked);
@@ -2344,8 +2634,16 @@ pub fn grant_with(
         if !prompt.confirm(&summary, &phrase)? {
             return Ok(blocked_outcome("grant", "declined by interactive reviewer"));
         }
-        let (parsed, now, mut journal_file, mut jstate, staged) =
-            prepare_stage_op(stage_id, request_from, state_dir, clock, false)?;
+        let StageOpData {
+            parsed,
+            now,
+            mut journal_file,
+            mut jstate,
+            staged,
+        } = match prepare_stage_op("grant", stage_id, request_from, state_dir, clock, false)? {
+            StageOpPrep::Ready(data) => *data,
+            StageOpPrep::Refused(refused) => return Ok(refused),
+        };
         if now < now0 {
             return Err(Fail::Model(format!(
                 "clock moved backwards during approval: observed {now} < pre-prompt {now0}"
@@ -2407,8 +2705,16 @@ pub fn fence_with(
     entropy: &dyn Entropy,
 ) -> Outcome {
     run_outcome("fence", || {
-        let (parsed, now, mut journal_file, mut jstate, staged) =
-            prepare_stage_op(stage_id, request_from, state_dir, clock, false)?;
+        let StageOpData {
+            parsed,
+            now,
+            mut journal_file,
+            mut jstate,
+            staged,
+        } = match prepare_stage_op("fence", stage_id, request_from, state_dir, clock, false)? {
+            StageOpPrep::Ready(data) => *data,
+            StageOpPrep::Refused(refused) => return Ok(refused),
+        };
         if let Some(blocked) = check_stage_usable(
             "fence",
             stage_id,
@@ -2471,6 +2777,12 @@ pub fn settle_with(
     run_outcome("settle", || {
         valid_hex_id(attempt_id, "ATTEMPT_ID")?;
         let ev_json = read_strict_json_file(evidence_from, "evidence")?;
+        if let Some(field_path) = find_raw_pii(&ev_json, "evidence") {
+            return Ok(blocked_outcome(
+                "settle",
+                &format!("raw PII refused before persistence under {field_path}"),
+            ));
+        }
         let now = clock.now_utc()?;
         let (_abs_state, mut journal_file, mut jstate) = open_locked_journal(state_dir, false)?;
         jstate.check_hwm(now)?;
@@ -4097,6 +4409,56 @@ mod tests {
             grant_with(&sid, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
+    }
+
+    #[test]
+    fn policy_guards_cover_array_pii_and_post_prompt_swap() {
+        let arr_pii = pyjson::loads(r#"{"facts": ["ok", "123 456 782"]}"#).unwrap();
+        assert_eq!(
+            find_raw_pii(&arr_pii, "request").as_deref(),
+            Some("request.facts[1]")
+        );
+        assert!(is_masked_pii_value("XXX-456"));
+        assert!(!is_masked_pii_value("062-000"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let req_p = dir.path().join("swap_req.json");
+        let valid_body = r#"{
+  "schema_version": 1,
+  "operation": {"system": "ledger-bridge", "tool": "post_bill", "tenant": "t1", "environment": "test", "target_key": {"entity": "client-a"}},
+  "desired": {"action": "post", "mutation": {"entity": "client-a", "status": "DRAFT"}, "expected_postcondition": {"status": "DRAFT"}},
+  "facts": {},
+  "preconditions": {"target_version": 1, "constraints": {"bound_entity": "client-a"}}
+}"#;
+        std::fs::write(&req_p, valid_body).unwrap();
+        let state = dir.path().join("st");
+        init_private_state_dir(&state).unwrap();
+        let clk = TestClock(Cell::new(1000));
+        let ent = ConstEntropy("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let staged = stage_with(&req_p, &state, &clk, &ent);
+        assert_eq!(staged.code, EXIT_PENDING);
+        let sid = staged
+            .payload
+            .get("stage_id")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        struct SwapOnConfirm(PathBuf);
+        impl ApprovalPrompt for SwapOnConfirm {
+            fn confirm(&mut self, _: &str, _: &str) -> Result<bool, Fail> {
+                let swapped = std::fs::read_to_string(&self.0).unwrap().replace(
+                    r#""bound_entity": "client-a""#,
+                    r#""bound_entity": "client-a", "lock_closed": true"#,
+                );
+                std::fs::write(&self.0, swapped).unwrap();
+                Ok(true)
+            }
+        }
+        let mut swap = SwapOnConfirm(req_p.clone());
+        let res = grant_with(&sid, &req_p, &state, &clk, &ent, &mut swap);
+        assert_eq!(res.code, EXIT_BLOCKED);
     }
 
     #[cfg(windows)]
