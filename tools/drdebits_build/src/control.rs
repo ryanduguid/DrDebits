@@ -3643,6 +3643,10 @@ mod tests {
         assert_eq!(recover_with(&junc).code, EXIT_INVALID);
         assert!(win_acl::open_dir_handle_no_follow(&junc).is_err());
         assert!(open_no_follow(&junc, true, "x").is_err());
+        assert_eq!(
+            stage_with(&junc, &state_ok, &TestClock(Cell::new(100)), &OsEntropy).code,
+            EXIT_INVALID
+        );
         assert_eq!(recover_with(&state_ok).code, EXIT_OK);
 
         let dir_handle = OpenOptions::new()
