@@ -1585,6 +1585,7 @@ struct JournalState {
     hwm: Option<i64>,
     stages: BTreeMap<String, StagedEntry>,
     grants: BTreeMap<String, Vec<GrantedEntry>>,
+    seen_grants: BTreeSet<String>,
     consumed_stages: BTreeSet<String>,
     consumed_grants: BTreeSet<String>,
     attempts: BTreeMap<String, Vec<OutboxEntry>>,
@@ -1598,6 +1599,7 @@ impl JournalState {
             hwm: None,
             stages: BTreeMap::new(),
             grants: BTreeMap::new(),
+            seen_grants: BTreeSet::new(),
             consumed_stages: BTreeSet::new(),
             consumed_grants: BTreeSet::new(),
             attempts: BTreeMap::new(),
@@ -1757,6 +1759,9 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
             )?;
             verify_journal_envelope(&m, state)?;
             let sid = require_hex_field(m["stage_id"], "stage_id")?;
+            require_staged(&state.stages, &sid)?;
+            let grant_id = require_hex_field(m["grant_id"], "grant_id")?;
+            ensure_not_consumed(&state.seen_grants, &grant_id, "grant_id")?;
             let issued_at = require_i64(m["issued_at"], "issued_at")?;
             let expires_at = require_i64(m["expires_at"], "expires_at")?;
             if issued_at > expires_at {
@@ -1764,8 +1769,9 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                     "GRANTED record issued_at exceeds expires_at".into(),
                 ));
             }
+            state.seen_grants.insert(grant_id.clone());
             state.grants.entry(sid).or_default().push(GrantedEntry {
-                grant_id: require_hex_field(m["grant_id"], "grant_id")?,
+                grant_id,
                 operation_hash: require_hex_field(m["operation_hash"], "operation_hash")?,
                 stage_hash: require_hex_field(m["stage_hash"], "stage_hash")?,
                 expires_at,
@@ -1814,17 +1820,40 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
             let hist = state.attempts.entry(attempt_id).or_default();
             match (hist.last().map(|e| e.status), status) {
                 (None, OutboxStatus::Pending) => {
+                    require_staged(&state.stages, &stage_id)?;
+                    ensure_not_consumed(&state.consumed_stages, &stage_id, "stage_id")?;
+                    ensure_not_consumed(&state.consumed_grants, &grant_id, "grant_id")?;
+                    if !state
+                        .grants
+                        .get(&stage_id)
+                        .is_some_and(|list| list.iter().any(|g| g.grant_id == grant_id))
+                    {
+                        return Err(Fail::Model(format!(
+                            "OUTBOX PENDING references grant {grant_id} not issued for stage {stage_id}"
+                        )));
+                    }
                     state.consumed_stages.insert(stage_id);
                     state.consumed_grants.insert(grant_id);
                 }
                 (
                     Some(OutboxStatus::Pending),
                     OutboxStatus::Succeeded | OutboxStatus::Failed | OutboxStatus::OutcomeUnknown,
-                ) => {}
-                (
+                )
+                | (
                     Some(OutboxStatus::OutcomeUnknown),
                     OutboxStatus::Succeeded | OutboxStatus::Failed,
-                ) => {}
+                ) => {
+                    if hist.last().is_some_and(|prev| {
+                        prev.stage_id != stage_id
+                            || prev.grant_id != grant_id
+                            || prev.operation_hash != entry.operation_hash
+                            || prev.stage_hash != entry.stage_hash
+                    }) {
+                        return Err(Fail::Model(
+                            "OUTBOX settlement metadata mismatch against attempt".into(),
+                        ));
+                    }
+                }
                 _ => return Err(Fail::Model("invalid outbox transition in journal".into())),
             }
             hist.push(entry);
@@ -2084,6 +2113,22 @@ fn check_stage_usable(
     Ok(None)
 }
 
+fn require_staged<'a>(
+    stages: &'a BTreeMap<String, StagedEntry>,
+    stage_id: &str,
+) -> Result<&'a StagedEntry, Fail> {
+    stages
+        .get(stage_id)
+        .ok_or_else(|| Fail::Model(format!("unknown stage_id {stage_id}")))
+}
+
+fn ensure_not_consumed(set: &BTreeSet<String>, id: &str, label: &str) -> Result<(), Fail> {
+    if set.contains(id) {
+        return Err(Fail::Model(format!("{label} already consumed in journal")));
+    }
+    Ok(())
+}
+
 fn prepare_stage_op(
     stage_id: &str,
     request_from: &Path,
@@ -2096,11 +2141,7 @@ fn prepare_stage_op(
     let now = clock.now_utc()?;
     let (abs_state, journal_file, jstate) = open_locked_journal(state_dir, read_only)?;
     jstate.check_hwm(now)?;
-    let staged = jstate
-        .stages
-        .get(stage_id)
-        .cloned()
-        .ok_or_else(|| Fail::Model(format!("unknown stage_id {stage_id}")))?;
+    let staged = require_staged(&jstate.stages, stage_id)?.clone();
     load_verified_stage_file(&abs_state, stage_id, &staged)?;
     Ok((parsed, now, journal_file, jstate, staged))
 }
@@ -2180,7 +2221,7 @@ pub fn grant_with(
     prompt: &mut dyn ApprovalPrompt,
 ) -> Outcome {
     run_outcome("grant", || {
-        let (summary, phrase) = {
+        let (now0, summary, phrase) = {
             let (parsed, now0, jf, mut jstate, staged) =
                 prepare_stage_op(stage_id, request_from, state_dir, clock, true)?;
             if let Some(blocked) =
@@ -2195,6 +2236,7 @@ pub fn grant_with(
                 return Ok(blocked);
             }
             (
+                now0,
                 format!(
                     "{}\n  stage_id: {stage_id}\n  expires_at: {}",
                     parsed.summary, staged.expires_at
@@ -2207,6 +2249,11 @@ pub fn grant_with(
         }
         let (parsed, now, mut journal_file, mut jstate, staged) =
             prepare_stage_op(stage_id, request_from, state_dir, clock, false)?;
+        if now < now0 {
+            return Err(Fail::Model(format!(
+                "clock moved backwards during approval: observed {now} < pre-prompt {now0}"
+            )));
+        }
         if let Some(blocked) = check_stage_usable(
             "grant",
             stage_id,
@@ -2288,9 +2335,7 @@ pub fn fence_with(
                 format!("fence: missing grant for stage {stage_id}"),
             ));
         };
-        if jstate.consumed_grants.contains(&grant.grant_id) {
-            return Ok(blocked_outcome("fence", "grant already consumed"));
-        }
+        ensure_not_consumed(&jstate.consumed_grants, &grant.grant_id, "grant_id")?;
         if grant.operation_hash != staged.operation_hash || grant.stage_hash != staged.stage_hash {
             return Err(Fail::Model("grant digest mismatch in journal".into()));
         }
@@ -2341,11 +2386,7 @@ pub fn settle_with(
             .and_then(|hist| hist.last())
             .cloned()
             .ok_or_else(|| Fail::Model(format!("unknown attempt_id {attempt_id}")))?;
-        let staged = jstate
-            .stages
-            .get(&last.stage_id)
-            .cloned()
-            .ok_or_else(|| Fail::Model("missing STAGED record for attempt".into()))?;
+        let staged = require_staged(&jstate.stages, &last.stage_id)?.clone();
         if matches!(last.status, OutboxStatus::Succeeded | OutboxStatus::Failed) {
             return Ok(Outcome::of(
                 EXIT_BLOCKED,
@@ -3211,75 +3252,8 @@ mod tests {
             &h_l2,
             3,
         );
-        let h_l3 = pyjson::loads(&l3)
-            .unwrap()
-            .get("record_hash")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string();
-        let l4 = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("OUTBOX")),
-                ("attempt_id".into(), Json::str_obj(&aid_a)),
-                ("stage_id".into(), Json::str_obj(&sid_b)),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("timestamp".into(), Json::Int(103.into())),
-                ("status".into(), Json::str_obj("PENDING")),
-                ("evidence_hash".into(), Json::Null),
-                ("error_code".into(), Json::Null),
-            ],
-            &h_l3,
-            4,
-        );
-        let h_l4 = pyjson::loads(&l4)
-            .unwrap()
-            .get("record_hash")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string();
-        let l5 = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("GRANTED")),
-                ("timestamp".into(), Json::Int(104.into())),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
-                ("stage_id".into(), Json::str_obj(&sid_b)),
-                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
-                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
-                ("issued_at".into(), Json::Int(104.into())),
-                ("expires_at".into(), Json::Int(704.into())),
-            ],
-            &h_l4,
-            5,
-        );
-        let h_l5 = pyjson::loads(&l5)
-            .unwrap()
-            .get("record_hash")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string();
-        let l6 = sign_record(
-            vec![
-                ("kind".into(), Json::str_obj("OUTBOX")),
-                ("attempt_id".into(), Json::str_obj(&aid_orphan)),
-                ("stage_id".into(), Json::str_obj(&"9".repeat(64))),
-                ("grant_id".into(), Json::str_obj(&h_post)),
-                ("operation_hash".into(), Json::str_obj(&h_op)),
-                ("stage_hash".into(), Json::str_obj(&h_req)),
-                ("timestamp".into(), Json::Int(105.into())),
-                ("status".into(), Json::str_obj("PENDING")),
-                ("evidence_hash".into(), Json::Null),
-                ("error_code".into(), Json::Null),
-            ],
-            &h_l5,
-            6,
-        );
         let syn_j = state_syn.join("journal.jsonl");
-        std::fs::write(&syn_j, format!("{l1}\n{l2}\n{l3}\n{l4}\n{l5}\n{l6}\n")).unwrap();
+        std::fs::write(&syn_j, format!("{l1}\n{l2}\n{l3}\n")).unwrap();
 
         let syn_clk = TestClock(Cell::new(105));
         // sid_a has digest-mismatched GRANTED -> EXIT_INVALID.
@@ -3287,14 +3261,89 @@ mod tests {
             fence_with(&sid_a, &req, &state_syn, &syn_clk, &OsEntropy).code,
             EXIT_INVALID
         );
-        // Orphan stage in settle -> EXIT_INVALID.
-        assert_eq!(
-            settle_with(&aid_orphan, &ev_unk, &state_syn, &syn_clk).code,
-            EXIT_INVALID
-        );
 
-        // Also exercise consumed_grants path (stage_id not consumed, grant_id already consumed) and noop persist_clock_if_newer.
-        let l5b = sign_record(
+        let (_abs, mut jf, mut js) = open_locked_journal(&state_syn, false).unwrap();
+        assert!(persist_clock_if_newer(&mut jf, &mut js, 102).is_ok());
+        drop(jf);
+
+        // Journal replay invariants:
+        let hash_of = |rec: &str| {
+            pyjson::loads(rec)
+                .unwrap()
+                .get("record_hash")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        // (d) GRANTED referencing nonexistent stage is rejected on replay.
+        let orphan_grant = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("GRANTED")),
+                ("timestamp".into(), Json::Int(102.into())),
+                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("stage_id".into(), Json::str_obj(&"9".repeat(64))),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("issued_at".into(), Json::Int(102.into())),
+                ("expires_at".into(), Json::Int(702.into())),
+            ],
+            &h_l2,
+            3,
+        );
+        assert!(parse_journal_text(&format!("{l1}\n{l2}\n{orphan_grant}\n")).is_err());
+
+        // GRANTED with issued_at > expires_at for an existing stage is rejected on replay.
+        let bad_grant_times = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("GRANTED")),
+                ("timestamp".into(), Json::Int(102.into())),
+                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("stage_id".into(), Json::str_obj(&sid_a)),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("issued_at".into(), Json::Int(800.into())),
+                ("expires_at".into(), Json::Int(702.into())),
+            ],
+            &h_l2,
+            3,
+        );
+        assert!(parse_journal_text(&format!("{l1}\n{l2}\n{bad_grant_times}\n")).is_err());
+
+        // Duplicate grant_id across GRANTED records is rejected on replay.
+        let g_a1 = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("GRANTED")),
+                ("timestamp".into(), Json::Int(102.into())),
+                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("stage_id".into(), Json::str_obj(&sid_a)),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("issued_at".into(), Json::Int(102.into())),
+                ("expires_at".into(), Json::Int(702.into())),
+            ],
+            &h_l2,
+            3,
+        );
+        let h_ga1 = hash_of(&g_a1);
+        let g_dup = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("GRANTED")),
+                ("timestamp".into(), Json::Int(103.into())),
+                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("stage_id".into(), Json::str_obj(&sid_b)),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("issued_at".into(), Json::Int(103.into())),
+                ("expires_at".into(), Json::Int(703.into())),
+            ],
+            &h_ga1,
+            4,
+        );
+        assert!(parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{g_dup}\n")).is_err());
+
+        // (c) OUTBOX PENDING referencing grant belonging to another stage is rejected on replay.
+        let o_wrong_stage = sign_record(
             vec![
                 ("kind".into(), Json::str_obj("OUTBOX")),
                 ("attempt_id".into(), Json::str_obj(&aid_a)),
@@ -3307,39 +3356,109 @@ mod tests {
                 ("evidence_hash".into(), Json::Null),
                 ("error_code".into(), Json::Null),
             ],
-            &h_l2,
-            3,
+            &h_ga1,
+            4,
         );
-        let h_l5b = pyjson::loads(&l5b)
-            .unwrap()
-            .get("record_hash")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string();
-        let l6b = sign_record(
+        assert!(parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{o_wrong_stage}\n")).is_err());
+
+        // Valid consumption of sid_a + gid_shared, followed by (a) reused stage, (b) reused grant, and settlement metadata mismatch.
+        let o_a1 = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("OUTBOX")),
+                ("attempt_id".into(), Json::str_obj(&aid_a)),
+                ("stage_id".into(), Json::str_obj(&sid_a)),
+                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("timestamp".into(), Json::Int(103.into())),
+                ("status".into(), Json::str_obj("PENDING")),
+                ("evidence_hash".into(), Json::Null),
+                ("error_code".into(), Json::Null),
+            ],
+            &h_ga1,
+            4,
+        );
+        let h_oa1 = hash_of(&o_a1);
+        let g_a2 = sign_record(
             vec![
                 ("kind".into(), Json::str_obj("GRANTED")),
                 ("timestamp".into(), Json::Int(104.into())),
-                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("grant_id".into(), Json::str_obj(&gid_bad)),
                 ("stage_id".into(), Json::str_obj(&sid_a)),
                 ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
                 ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
                 ("issued_at".into(), Json::Int(104.into())),
                 ("expires_at".into(), Json::Int(704.into())),
             ],
-            &h_l5b,
-            4,
+            &h_oa1,
+            5,
         );
-        std::fs::write(&syn_j, format!("{l1}\n{l2}\n{l5b}\n{l6b}\n")).unwrap();
-        assert_eq!(
-            fence_with(&sid_a, &req, &state_syn, &syn_clk, &OsEntropy).code,
-            EXIT_BLOCKED
+        let h_ga2 = hash_of(&g_a2);
+        // (a) PENDING consuming an already-consumed stage.
+        let o_dup_stage = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("OUTBOX")),
+                ("attempt_id".into(), Json::str_obj(&aid_orphan)),
+                ("stage_id".into(), Json::str_obj(&sid_a)),
+                ("grant_id".into(), Json::str_obj(&gid_bad)),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("timestamp".into(), Json::Int(105.into())),
+                ("status".into(), Json::str_obj("PENDING")),
+                ("evidence_hash".into(), Json::Null),
+                ("error_code".into(), Json::Null),
+            ],
+            &h_ga2,
+            6,
+        );
+        assert!(
+            parse_journal_text(&format!(
+                "{l1}\n{l2}\n{g_a1}\n{o_a1}\n{g_a2}\n{o_dup_stage}\n"
+            ))
+            .is_err()
         );
 
-        let (_abs, mut jf, mut js) = open_locked_journal(&state_syn, false).unwrap();
-        assert!(persist_clock_if_newer(&mut jf, &mut js, 104).is_ok());
-        drop(jf);
+        // (b) PENDING reusing an already-consumed grant on another unconsumed stage.
+        let o_dup_grant = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("OUTBOX")),
+                ("attempt_id".into(), Json::str_obj(&aid_orphan)),
+                ("stage_id".into(), Json::str_obj(&sid_b)),
+                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("timestamp".into(), Json::Int(104.into())),
+                ("status".into(), Json::str_obj("PENDING")),
+                ("evidence_hash".into(), Json::Null),
+                ("error_code".into(), Json::Null),
+            ],
+            &h_oa1,
+            5,
+        );
+        assert!(
+            parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{o_a1}\n{o_dup_grant}\n")).is_err()
+        );
+
+        // Settlement referencing wrong stage_id / grant_id for the attempt is rejected on replay.
+        let o_settle_bad = sign_record(
+            vec![
+                ("kind".into(), Json::str_obj("OUTBOX")),
+                ("attempt_id".into(), Json::str_obj(&aid_a)),
+                ("stage_id".into(), Json::str_obj(&sid_b)),
+                ("grant_id".into(), Json::str_obj(&gid_shared)),
+                ("operation_hash".into(), Json::str_obj(&pr.operation_hash)),
+                ("stage_hash".into(), Json::str_obj(&pr.stage_hash)),
+                ("timestamp".into(), Json::Int(104.into())),
+                ("status".into(), Json::str_obj("SUCCEEDED")),
+                ("evidence_hash".into(), Json::str_obj(&h_post)),
+                ("error_code".into(), Json::Null),
+            ],
+            &h_oa1,
+            5,
+        );
+        assert!(
+            parse_journal_text(&format!("{l1}\n{l2}\n{g_a1}\n{o_a1}\n{o_settle_bad}\n")).is_err()
+        );
 
         // Missing "kind" in signed journal line fails closed.
         let no_kind = sign_record(vec![("timestamp".into(), Json::Int(1.into()))], &z, 1);
@@ -3375,7 +3494,7 @@ mod tests {
         );
         std::fs::rename(&ex_sp_bak, &ex_sp).unwrap();
 
-        // Grant releases lock across prompt and re-checks post-prompt clock expiry.
+        // Clock moving backwards during ApprovalPrompt::confirm (whilst still >= persisted HWM) fails closed.
         struct ClockAdvancingPrompt<'a> {
             clock: &'a TestClock,
             state: &'a Path,
@@ -3388,6 +3507,39 @@ mod tests {
                 Ok(true)
             }
         }
+        let rb_clk = TestClock(Cell::new(10_000));
+        let st_rb = dir.path().join("st_rb");
+        init_private_state_dir(&st_rb).unwrap();
+        let rb_s = stage_with(
+            &req,
+            &st_rb,
+            &rb_clk,
+            &ConstEntropy("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"),
+        );
+        let rb_sid = rb_s
+            .payload
+            .get("stage_id")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        rb_clk.0.set(10_500);
+        let mut rollback_p = ClockAdvancingPrompt {
+            clock: &rb_clk,
+            state: &st_rb,
+            new_time: 10_499,
+        };
+        assert_eq!(
+            grant_with(&rb_sid, &req, &st_rb, &rb_clk, &OsEntropy, &mut rollback_p).code,
+            EXIT_INVALID
+        );
+        rb_clk.0.set(10_500);
+        assert_eq!(
+            fence_with(&rb_sid, &req, &st_rb, &rb_clk, &OsEntropy).code,
+            EXIT_PENDING
+        );
+
+        // Grant releases lock across prompt and re-checks post-prompt clock expiry.
         let mut adv_p = ClockAdvancingPrompt {
             clock: &ex_clk,
             state: &st_extra,
