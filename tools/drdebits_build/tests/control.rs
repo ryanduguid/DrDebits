@@ -975,6 +975,29 @@ fn server_side_execution_guards_refuse_and_escalate_before_persistence() {
         EXIT_BLOCKED
     );
 
+    let caller_closed_lock = make_req(
+        "caller_closed_lock.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"entity": "client-a", "transaction_date": "2026-10-05", "status": "DRAFT"}"#,
+        r#"{}"#,
+        r#"{"lock_closed": true}"#,
+    );
+    assert_eq!(
+        stage_with(&caller_closed_lock, &state, &host_policy, &clock, &entropy).code,
+        EXIT_BLOCKED
+    );
+
+    let conflict_dates = make_req(
+        "conflict_dates.json",
+        r#"{"entity": "client-a"}"#,
+        r#"{"entity": "client-a", "date": "2026-10-06", "status": "DRAFT"}"#,
+        r#"{}"#,
+        r#"{"transaction_date": "2026-10-05"}"#,
+    );
+    let r_cd = stage_with(&conflict_dates, &state, &host_policy, &clock, &entropy);
+    assert_eq!(r_cd.code, EXIT_BLOCKED);
+    assert!(r_cd.message.contains("conflicting transaction dates"));
+
     let pre_lock = make_req(
         "pre_lock.json",
         r#"{"entity": "client-a"}"#,

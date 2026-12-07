@@ -4911,6 +4911,13 @@ mod tests {
             find_raw_pii(&int_tfn, "request").as_deref(),
             Some("request.ref")
         );
+        let hyphen_key = Json::Object(vec![("tax-file-number".into(), Json::str_obj("123"))]);
+        assert_eq!(
+            find_raw_pii(&hyphen_key, "request").as_deref(),
+            Some("request.tax-file-number")
+        );
+        let safe_float = Json::Object(vec![("amount".into(), Json::Float(1200.5))]);
+        assert_eq!(find_raw_pii(&safe_float, "request"), None);
 
         let dir = tempfile::tempdir().unwrap();
         let pol_p = dir.path().join("policy.json");
