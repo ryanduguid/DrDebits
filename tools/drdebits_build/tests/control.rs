@@ -608,7 +608,7 @@ fn cli_subcommands_cover_text_and_json_modes() {
         .unwrap()
         .to_string();
 
-    // Fence via CLI with missing grant exits 3.
+    // Fence via CLI with missing grant exits 3 in both text and structured JSON modes.
     let (c_fence, out_fence, _) = bin_run(
         &[
             "fence",
@@ -622,6 +622,52 @@ fn cli_subcommands_cover_text_and_json_modes() {
     );
     assert_eq!(c_fence, 3);
     assert!(out_fence.contains("missing grant"));
+
+    let (c_fence_j, out_fence_j, _) = bin_run(
+        &[
+            "fence",
+            &stage_id,
+            "--request-from",
+            req.to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(c_fence_j, 3);
+    let fj = drdebits::pyjson::loads(&out_fence_j).unwrap();
+    assert_eq!(
+        fj.get("schema_version"),
+        Some(&drdebits::pyjson::Json::Int(1.into()))
+    );
+    assert_eq!(fj.get("status").and_then(|v| v.as_str()), Some("PENDING"));
+
+    // Fence --json on blocked request mismatch emits structured BLOCKED JSON (never bare null).
+    let req_mismatch = write_file(
+        dir.path(),
+        "req_mismatch.json",
+        &sample_request_json("v9", "10.00", "cli"),
+    );
+    let (c_block_j, out_block_j, _) = bin_run(
+        &[
+            "fence",
+            &stage_id,
+            "--request-from",
+            req_mismatch.to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(c_block_j, 1);
+    let bj = drdebits::pyjson::loads(&out_block_j).unwrap();
+    assert_eq!(
+        bj.get("schema_version"),
+        Some(&drdebits::pyjson::Json::Int(1.into()))
+    );
+    assert_eq!(bj.get("status").and_then(|v| v.as_str()), Some("BLOCKED"));
 
     // Settle via CLI with unknown attempt_id exits 2 cleanly on stderr.
     let missing_attempt = "f".repeat(64);

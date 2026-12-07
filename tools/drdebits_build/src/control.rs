@@ -726,10 +726,6 @@ fn fs_symlink_meta(path: &Path) -> Result<Metadata, Fail> {
     io_err(std::fs::symlink_metadata(path), "cannot stat", path)
 }
 
-fn is_redirect(path: &Path) -> Result<bool, Fail> {
-    Ok(has_redirect_meta(&fs_symlink_meta(path)?))
-}
-
 #[cfg(unix)]
 fn has_redirect_meta(meta: &Metadata) -> bool {
     meta.file_type().is_symlink()
@@ -759,13 +755,6 @@ fn read_limited_utf8(file: &mut File, max_bytes: u64, label: &str) -> Result<Str
     String::from_utf8(bytes).map_err(|e| Fail::Decode(format!("{label}: invalid UTF-8: {e}")))
 }
 
-fn reject_redirect(path: &Path, msg: &str) -> Result<(), Fail> {
-    if is_redirect(path)? {
-        return Err(Fail::Os(msg.to_string()));
-    }
-    Ok(())
-}
-
 fn ensure_regular(meta: &Metadata, msg: &str) -> Result<(), Fail> {
     if !meta.is_file() {
         return Err(Fail::Os(msg.to_string()));
@@ -773,15 +762,47 @@ fn ensure_regular(meta: &Metadata, msg: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+fn check_single_link(nlink: u64, label: &str) -> Result<(), Fail> {
+    if nlink != 1 {
+        return Err(Fail::Os(format!(
+            "{label}: hardlinked file refused (link count {nlink} != 1)"
+        )));
+    }
+    Ok(())
+}
+
+fn preflight_regular_file(path: &Path, label: &str) -> Result<(), Fail> {
+    let meta = fs_symlink_meta(path)?;
+    if has_redirect_meta(&meta) {
+        return Err(Fail::Os(format!(
+            "{label}: symbolic links or reparse points are refused"
+        )));
+    }
+    ensure_regular(&meta, &format!("{label}: must be a regular file"))
+}
+
+#[cfg(unix)]
+fn check_open_regular_single_link(file: &File, path: &Path, label: &str) -> Result<(), Fail> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = io_err(file.metadata(), "stat", path)?;
+    ensure_regular(&meta, &format!("{label}: must be a regular file"))?;
+    check_single_link(meta.nlink(), label)
+}
+
+#[cfg(windows)]
+fn check_open_regular_single_link(file: &File, path: &Path, label: &str) -> Result<(), Fail> {
+    let meta = io_err(file.metadata(), "stat", path)?;
+    ensure_regular(&meta, &format!("{label}: must be a regular file"))?;
+    check_single_link(
+        u64::from(win_acl::handle_file_info(file, path)?.nNumberOfLinks),
+        label,
+    )
+}
+
 fn read_strict_json_file(path: &Path, label: &str) -> Result<Json, Fail> {
-    let regular_msg = format!("{label}: must be a regular file");
-    reject_redirect(
-        path,
-        &format!("{label}: symbolic links or reparse points are refused"),
-    )?;
-    ensure_regular(&fs_symlink_meta(path)?, &regular_msg)?;
+    preflight_regular_file(path, label)?;
     let mut f = open_no_follow(path, true, label)?;
-    ensure_regular(&io_err(f.metadata(), "stat", path)?, &regular_msg)?;
+    check_open_regular_single_link(&f, path, label)?;
     let text = read_limited_utf8(&mut f, MAX_INPUT_BYTES, label)?;
     let parsed = pyjson::loads(&text).map_err(|e| Fail::Model(format!("{label}: {e}")))?;
     canonical_json(&parsed)?;
@@ -801,13 +822,29 @@ fn open_no_follow(path: &Path, read_only: bool, label: &str) -> Result<File, Fai
 
 #[cfg(windows)]
 fn open_no_follow(path: &Path, read_only: bool, label: &str) -> Result<File, Fail> {
-    reject_redirect(path, &format!("{label}: reparse point refused"))?;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let f = ctx_io(
-        OpenOptions::new().read(true).write(!read_only).open(path),
+        OpenOptions::new()
+            .read(true)
+            .write(!read_only)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path),
         &format!("{label}: cannot open"),
     )?;
-    reject_redirect(path, &format!("{label}: reparse point refused"))?;
+    let info = win_acl::handle_file_info(&f, path)?;
+    win_acl::reject_handle_reparse(&info, label)?;
     Ok(f)
+}
+
+fn ensure_abs_path(path: &Path, raw: &Path) -> Result<(), Fail> {
+    if !path.is_absolute() {
+        return Err(Fail::Model(format!(
+            "state directory path must resolve to an absolute path: {}",
+            raw.display()
+        )));
+    }
+    Ok(())
 }
 
 fn resolve_abs_no_parent_dot(path: &Path) -> Result<PathBuf, Fail> {
@@ -825,6 +862,7 @@ fn resolve_abs_no_parent_dot(path: &Path) -> Result<PathBuf, Fail> {
         fault_err("control_cwd")?;
         ctx_io(std::env::current_dir(), "current directory")?.join(path)
     };
+    ensure_abs_path(&abs, path)?;
     Ok(abs.components().map(Component::as_os_str).collect())
 }
 
@@ -866,8 +904,7 @@ fn check_ancestor_uid(uid: u32, euid: u32, path: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn check_same_identity(before: (u64, u64), after: (u64, u64)) -> Result<(), Fail> {
+fn check_same_identity<T: PartialEq>(before: T, after: T) -> Result<(), Fail> {
     if before != after {
         return Err(Fail::Os("state directory changed concurrently".into()));
     }
@@ -916,7 +953,7 @@ fn check_open_file_private(file: &File, path: &Path) -> Result<(), Fail> {
             path.display()
         )));
     }
-    Ok(())
+    check_single_link(meta.nlink(), &path.display().to_string())
 }
 
 #[cfg(unix)]
@@ -999,7 +1036,7 @@ mod win_acl {
         INVALID_HANDLE_VALUE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+        GetSecurityInfo, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     };
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
@@ -1011,7 +1048,10 @@ mod win_acl {
         WinBuiltinAdministratorsSid, WinLocalSystemSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_WRITE_DATA, GetFileInformationByHandle, READ_CONTROL, WRITE_DAC,
+        WRITE_OWNER,
     };
     use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -1078,20 +1118,20 @@ mod win_acl {
     ];
 
     pub(super) struct TrustedSids {
-        user_buf: Vec<u8>,
-        owner_buf: Vec<u8>,
-        system_buf: Vec<u8>,
-        admins_buf: Vec<u8>,
+        user_buf: Vec<u64>,
+        owner_buf: Vec<u64>,
+        system_buf: Vec<u64>,
+        admins_buf: Vec<u64>,
     }
 
     impl TrustedSids {
         pub(super) fn user_psid(&self) -> PSID {
-            // SAFETY: `user_buf` holds a `TOKEN_USER` retrieved from `GetTokenInformation`.
+            // SAFETY: `user_buf` is 8-byte aligned and holds a `TOKEN_USER` from `GetTokenInformation`.
             unsafe { (*(self.user_buf.as_ptr() as *const TOKEN_USER)).User.Sid }
         }
 
         fn owner_psid(&self) -> PSID {
-            // SAFETY: `owner_buf` holds a `TOKEN_OWNER` retrieved from `GetTokenInformation`.
+            // SAFETY: `owner_buf` is 8-byte aligned and holds a `TOKEN_OWNER` from `GetTokenInformation`.
             unsafe { (*(self.owner_buf.as_ptr() as *const TOKEN_OWNER)).Owner }
         }
 
@@ -1112,31 +1152,30 @@ mod win_acl {
         }
     }
 
-    fn query_token_info(token: HANDLE, class: i32, ctx: &str) -> Result<Vec<u8>, Fail> {
+    fn u64_words_for_bytes(bytes: usize) -> usize {
+        bytes.div_ceil(std::mem::size_of::<u64>()).max(1)
+    }
+
+    fn query_token_info(token: HANDLE, class: i32, ctx: &str) -> Result<Vec<u64>, Fail> {
         let mut needed: u32 = 0;
         // SAFETY: queries required buffer size for current process token.
         unsafe {
             GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut needed);
         }
-        let mut buf = vec![0u8; usize::try_from(needed.max(64)).unwrap_or(64)];
-        // SAFETY: `buf` is at least `needed` bytes for `class`.
-        let ok = unsafe {
-            GetTokenInformation(
-                token,
-                class,
-                buf.as_mut_ptr().cast(),
-                buf.len() as u32,
-                &mut needed,
-            )
-        };
+        let words = u64_words_for_bytes(usize::try_from(needed.max(64)).unwrap_or(64));
+        let mut buf = vec![0u64; words];
+        let cap = (buf.len() * std::mem::size_of::<u64>()) as u32;
+        // SAFETY: `buf` is 8-byte aligned and at least `needed` bytes for `class`.
+        let ok =
+            unsafe { GetTokenInformation(token, class, buf.as_mut_ptr().cast(), cap, &mut needed) };
         bool_check(ok, ctx)?;
         Ok(buf)
     }
 
-    fn well_known_sid(kind: i32, ctx: &str) -> Result<Vec<u8>, Fail> {
-        let mut size: u32 = 68;
-        let mut buf = vec![0u8; size as usize];
-        // SAFETY: writes well-known SID into `buf`.
+    fn well_known_sid(kind: i32, ctx: &str) -> Result<Vec<u64>, Fail> {
+        let mut buf = vec![0u64; u64_words_for_bytes(68)];
+        let mut size = (buf.len() * std::mem::size_of::<u64>()) as u32;
+        // SAFETY: writes well-known SID into 8-byte aligned `buf`.
         let ok = unsafe {
             CreateWellKnownSid(
                 kind,
@@ -1259,40 +1298,69 @@ mod win_acl {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn trusted_sids_for_test() -> Result<TrustedSids, Fail> {
+    pub(super) fn trusted_sids_ref() -> Result<TrustedSids, Fail> {
         trusted_sids()
     }
 
-    fn validate_named_sd(path: &Path, is_ancestor: bool, sids: &TrustedSids) -> Result<(), Fail> {
-        let wide = wide_path(path);
-        let mut owner: PSID = std::ptr::null_mut();
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: reads owner and DACL of existing object without following reparse points.
-        let rc = unsafe {
-            GetNamedSecurityInfoW(
-                wide.as_ptr(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                &mut owner,
-                std::ptr::null_mut(),
-                &mut dacl,
-                std::ptr::null_mut(),
-                &mut sd,
-            )
+    pub(super) fn handle_file_info(
+        file: &File,
+        path: &Path,
+    ) -> Result<BY_HANDLE_FILE_INFORMATION, Fail> {
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+        // SAFETY: queries handle attributes, link count and volume/file index on open handle.
+        let ok = unsafe {
+            GetFileInformationByHandle(file.as_raw_handle() as HANDLE, info.as_mut_ptr())
         };
-        let _sd_guard = LocalSd(sd);
-        win32_err_check(rc, &format!("GetNamedSecurityInfoW({})", path.display()))?;
-        validate_sd(owner, dacl, sids, is_ancestor, path)
+        bool_check(
+            ok,
+            &format!("GetFileInformationByHandle({})", path.display()),
+        )?;
+        // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+        Ok(unsafe { info.assume_init() })
     }
 
-    pub(super) fn check_open_file_private_win(file: &File, path: &Path) -> Result<(), Fail> {
-        let sids = trusted_sids()?;
+    pub(super) fn reject_handle_reparse(
+        info: &BY_HANDLE_FILE_INFORMATION,
+        label: &str,
+    ) -> Result<(), Fail> {
+        if check_reparse_attrs(false, info.dwFileAttributes) {
+            return Err(Fail::Os(format!("{label}: reparse point refused")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_dir_handle_no_follow(
+        path: &Path,
+    ) -> Result<(File, BY_HANDLE_FILE_INFORMATION), Fail> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let handle = ctx_io(
+            OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path),
+            &format!("unsafe state path (cannot open): {}", path.display()),
+        )?;
+        let info = handle_file_info(&handle, path)?;
+        reject_handle_reparse(&info, &format!("unsafe state path {}", path.display()))?;
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+            return Err(Fail::Os(format!(
+                "unsafe non-directory state path: {}",
+                path.display()
+            )));
+        }
+        Ok((handle, info))
+    }
+
+    fn validate_handle_sd(
+        file: &File,
+        is_ancestor: bool,
+        sids: &TrustedSids,
+        path: &Path,
+    ) -> Result<(), Fail> {
         let mut owner: PSID = std::ptr::null_mut();
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: reads owner and DACL from the open file handle.
+        // SAFETY: reads owner and DACL from the open handle without resolving a path.
         let rc = unsafe {
             GetSecurityInfo(
                 file.as_raw_handle() as HANDLE,
@@ -1307,7 +1375,14 @@ mod win_acl {
         };
         let _sd_guard = LocalSd(sd);
         win32_err_check(rc, &format!("GetSecurityInfo({})", path.display()))?;
-        validate_sd(owner, dacl, &sids, false, path)
+        validate_sd(owner, dacl, sids, is_ancestor, path)
+    }
+
+    pub(super) fn check_open_file_private_win(file: &File, path: &Path) -> Result<(), Fail> {
+        let info = handle_file_info(file, path)?;
+        reject_handle_reparse(&info, &format!("control file {}", path.display()))?;
+        let sids = trusted_sids()?;
+        validate_handle_sd(file, false, &sids, path)
     }
 
     pub(super) fn set_owner_only_dacl(path: &Path, is_dir: bool) -> Result<(), Fail> {
@@ -1318,9 +1393,9 @@ mod win_acl {
         let acl_size = std::mem::size_of::<ACL>() as u32
             + std::mem::size_of::<ACCESS_ALLOWED_ACE>() as u32
             + user_len;
-        let mut acl_buf = vec![0u8; acl_size as usize];
+        let mut acl_buf = vec![0u64; u64_words_for_bytes(acl_size as usize)];
         let pacl = acl_buf.as_mut_ptr() as *mut ACL;
-        // SAFETY: `acl_buf` is sized for one `ACCESS_ALLOWED_ACE` with `user_sid`.
+        // SAFETY: `acl_buf` is 8-byte aligned and sized for one `ACCESS_ALLOWED_ACE` with `user_sid`.
         let init_ok = unsafe { InitializeAcl(pacl, acl_size, ACL_REVISION) };
         bool_check(init_ok, "InitializeAcl")?;
         let flags = if is_dir {
@@ -1348,62 +1423,58 @@ mod win_acl {
         win32_err_check(rc, &format!("SetNamedSecurityInfoW({})", path.display()))
     }
 
-    pub(super) fn verify_dir_tree_win(abs_state: &Path) -> Result<(), Fail> {
-        let sids = trusted_sids()?;
+    pub(super) fn verify_ancestors_win(abs_state: &Path, sids: &TrustedSids) -> Result<(), Fail> {
         let prefixes = ancestor_prefixes(abs_state);
-        for (idx, p) in prefixes.iter().enumerate() {
-            let meta = fs_symlink_meta(p)?;
-            if has_redirect_meta(&meta) || !meta.is_dir() {
-                return Err(Fail::Os(format!(
-                    "unsafe state path (reparse or non-dir): {}",
-                    p.display()
-                )));
-            }
-            validate_named_sd(p, idx + 1 < prefixes.len(), &sids)?;
+        for p in prefixes.iter().take(prefixes.len().saturating_sub(1)) {
+            let (dir_handle, _info) = open_dir_handle_no_follow(p)?;
+            validate_handle_sd(&dir_handle, true, sids, p)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn verify_dir_tree_win(abs_state: &Path) -> Result<WinDirToken, Fail> {
+        let sids = trusted_sids()?;
+        verify_ancestors_win(abs_state, &sids)?;
+        let (state_handle, state_info) = open_dir_handle_no_follow(abs_state)?;
+        validate_handle_sd(&state_handle, false, &sids, abs_state)?;
         let stages = abs_state.join("stages");
-        let sm = fs_symlink_meta(&stages)?;
-        if has_redirect_meta(&sm) || !sm.is_dir() {
-            return Err(Fail::Os(format!(
-                "unsafe stages directory: {}",
-                stages.display()
-            )));
-        }
-        validate_named_sd(&stages, false, &sids)
+        let (stages_handle, _sinfo) = open_dir_handle_no_follow(&stages)?;
+        validate_handle_sd(&stages_handle, false, &sids, &stages)?;
+        Ok(WinDirToken(
+            state_info.dwVolumeSerialNumber,
+            (u64::from(state_info.nFileIndexHigh) << 32) | u64::from(state_info.nFileIndexLow),
+        ))
     }
 }
 
 #[cfg(windows)]
 fn check_open_file_private(file: &File, path: &Path) -> Result<(), Fail> {
-    let meta = io_err(file.metadata(), "stat", path)?;
-    ensure_regular(
-        &meta,
-        &format!("control file must be a regular file: {}", path.display()),
-    )?;
-    reject_redirect(
-        path,
-        &format!("control file reparse point refused: {}", path.display()),
-    )?;
+    check_open_regular_single_link(file, path, &format!("control file {}", path.display()))?;
     win_acl::check_open_file_private_win(file, path)
 }
 
 #[cfg(windows)]
-struct WinDirToken;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WinDirToken(u32, u64);
 
 #[cfg(windows)]
 fn verify_dir_tree_and_identity(abs_state: &Path) -> Result<WinDirToken, Fail> {
-    win_acl::verify_dir_tree_win(abs_state)?;
-    Ok(WinDirToken)
-}
-
-#[cfg(windows)]
-fn verify_state_not_swapped(abs_state: &Path, _: WinDirToken) -> Result<(), Fail> {
     win_acl::verify_dir_tree_win(abs_state)
 }
 
 #[cfg(windows)]
+fn verify_state_not_swapped(abs_state: &Path, expected_id: WinDirToken) -> Result<(), Fail> {
+    let current_id = win_acl::verify_dir_tree_win(abs_state)?;
+    check_same_identity(expected_id, current_id)
+}
+
+#[cfg(windows)]
 pub fn init_private_state_dir(dir: &Path) -> Result<(), Fail> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let abs = resolve_abs_no_parent_dot(dir)?;
+    let sids = win_acl::trusted_sids_ref()?;
+    win_acl::verify_ancestors_win(&abs, &sids)?;
     io_err(std::fs::create_dir(&abs), "create", &abs)?;
     win_acl::set_owner_only_dacl(&abs, true)?;
     let stages = abs.join("stages");
@@ -1412,25 +1483,36 @@ pub fn init_private_state_dir(dir: &Path) -> Result<(), Fail> {
     let journal = abs.join("journal.jsonl");
     let f = io_err(
         OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&journal),
         "create",
         &journal,
     )?;
     win_acl::set_owner_only_dacl(&journal, false)?;
+    check_open_file_private(&f, &journal)?;
     io_err(f.sync_all(), "sync", &journal)?;
-    win_acl::verify_dir_tree_win(&abs)
+    win_acl::verify_dir_tree_win(&abs).map(|_| ())
 }
 
 #[cfg(windows)]
 fn create_stage_file(path: &Path, content: &[u8]) -> Result<(), Fail> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let mut f = io_err(
-        OpenOptions::new().write(true).create_new(true).open(path),
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path),
         "create",
         path,
     )?;
     win_acl::set_owner_only_dacl(path, false)?;
+    check_open_file_private(&f, path)?;
     write_and_sync_file(&mut f, content, "control_stage_sync", path)
 }
 
@@ -1548,6 +1630,27 @@ fn opt_hex_or_null(val: &Json, label: &str) -> Result<Option<String>, Fail> {
     }
 }
 
+fn verify_journal_envelope(
+    m: &BTreeMap<&str, &Json>,
+    state: &mut JournalState,
+) -> Result<i64, Fail> {
+    require_schema_v1(m["schema_version"], "journal record")?;
+    let seq = require_u64(m["sequence"], "sequence")?;
+    if seq != state.next_seq {
+        return Err(Fail::Model(format!(
+            "journal sequence gap: expected {}, got {seq}",
+            state.next_seq
+        )));
+    }
+    if require_hex_field(m["prev_hash"], "prev_hash")? != state.prev_hash {
+        return Err(Fail::Model("journal prev_hash chain mismatch".into()));
+    }
+    let ts = require_i64(m["timestamp"], "timestamp")?;
+    state.check_hwm(ts)?;
+    state.hwm = Some(ts);
+    Ok(ts)
+}
+
 fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fail> {
     let parsed = pyjson::loads(line).map_err(|e| Fail::Model(format!("corrupt journal: {e}")))?;
     let pairs = as_obj(&parsed, "journal record")?;
@@ -1567,50 +1670,15 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
         return Err(Fail::Model("journal record checksum mismatch".into()));
     }
 
-    let hdr = check_closed_keys(
-        pairs,
-        &[
-            "schema_version",
-            "sequence",
-            "kind",
-            "timestamp",
-            "prev_hash",
-            "record_hash",
-        ],
-        &[
-            "stage_id",
-            "grant_id",
-            "attempt_id",
-            "operation_hash",
-            "stage_hash",
-            "postcondition_hash",
-            "issued_at",
-            "expires_at",
-            "status",
-            "evidence_hash",
-            "error_code",
-        ],
-        "journal record",
-    )?;
-    require_schema_v1(hdr["schema_version"], "journal record")?;
-    let seq = require_u64(hdr["sequence"], "sequence")?;
-    if seq != state.next_seq {
-        return Err(Fail::Model(format!(
-            "journal sequence gap: expected {}, got {seq}",
-            state.next_seq
-        )));
-    }
-    if require_hex_field(hdr["prev_hash"], "prev_hash")? != state.prev_hash {
-        return Err(Fail::Model("journal prev_hash chain mismatch".into()));
-    }
-    let ts = require_i64(hdr["timestamp"], "timestamp")?;
-    state.check_hwm(ts)?;
-    state.hwm = Some(ts);
-
-    let kind = non_empty_ident(hdr["kind"], 32, "journal.kind")?;
+    let kind_val = pairs
+        .iter()
+        .find(|(k, _)| k == "kind")
+        .map(|(_, v)| v)
+        .ok_or_else(|| Fail::Model("journal record missing kind".into()))?;
+    let kind = non_empty_ident(kind_val, 32, "journal.kind")?;
     match kind.as_str() {
         "CLOCK" => {
-            check_closed_keys(
+            let m = check_closed_keys(
                 pairs,
                 &[
                     "schema_version",
@@ -1623,6 +1691,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 &[],
                 "CLOCK record",
             )?;
+            verify_journal_envelope(&m, state)?;
         }
         "STAGED" => {
             let m = check_closed_keys(
@@ -1644,6 +1713,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 &[],
                 "STAGED record",
             )?;
+            verify_journal_envelope(&m, state)?;
             let sid = require_hex_field(m["stage_id"], "stage_id")?;
             if state.stages.contains_key(&sid) {
                 return Err(Fail::Model("duplicate stage_id in journal".into()));
@@ -1685,6 +1755,7 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 &[],
                 "GRANTED record",
             )?;
+            verify_journal_envelope(&m, state)?;
             let sid = require_hex_field(m["stage_id"], "stage_id")?;
             let issued_at = require_i64(m["issued_at"], "issued_at")?;
             let expires_at = require_i64(m["expires_at"], "expires_at")?;
@@ -1722,13 +1793,14 @@ fn verify_and_apply_line(state: &mut JournalState, line: &str) -> Result<(), Fai
                 &[],
                 "OUTBOX record",
             )?;
+            let ts = verify_journal_envelope(&m, state)?;
             let status =
                 OutboxStatus::from_str(&non_empty_ident(m["status"], 32, "outbox.status")?)?;
             let attempt_id = require_hex_field(m["attempt_id"], "attempt_id")?;
             let stage_id = require_hex_field(m["stage_id"], "stage_id")?;
             let grant_id = require_hex_field(m["grant_id"], "grant_id")?;
             let entry = OutboxEntry {
-                sequence: seq,
+                sequence: state.next_seq,
                 attempt_id: attempt_id.clone(),
                 stage_id: stage_id.clone(),
                 grant_id: grant_id.clone(),
@@ -1797,6 +1869,7 @@ fn open_locked_journal(
     let abs = resolve_abs_no_parent_dot(state_dir)?;
     let identity = verify_dir_tree_and_identity(&abs)?;
     let journal_path = abs.join("journal.jsonl");
+    preflight_regular_file(&journal_path, "journal.jsonl")?;
     let mut file = open_no_follow(&journal_path, read_only, "journal.jsonl")?;
     fault_err("control_lock")?;
     let lock_res = if read_only {
@@ -1860,7 +1933,7 @@ fn load_verified_stage_file(
     expected: &StagedEntry,
 ) -> Result<(), Fail> {
     let stage_path = abs_state.join("stages").join(format!("{stage_id}.json"));
-    reject_redirect(&stage_path, "stage file symlink or reparse refused")?;
+    preflight_regular_file(&stage_path, "stage file")?;
     let mut f = open_no_follow(&stage_path, true, "stage file")?;
     check_open_file_private(&f, &stage_path)?;
     let text = read_limited_utf8(&mut f, MAX_INPUT_BYTES, "stage file")?;
@@ -1941,16 +2014,87 @@ fn generate_hex_id(entropy: &dyn Entropy, label: &str) -> Result<String, Fail> {
     Ok(id)
 }
 
+fn record_outbox_entry(
+    journal_file: &mut File,
+    jstate: &mut JournalState,
+    mut entry: OutboxEntry,
+) -> Result<(u64, Json), Fail> {
+    let fields = vec![
+        ("kind".into(), Json::str_obj("OUTBOX")),
+        ("attempt_id".into(), Json::str_obj(&entry.attempt_id)),
+        ("stage_id".into(), Json::str_obj(&entry.stage_id)),
+        ("grant_id".into(), Json::str_obj(&entry.grant_id)),
+        (
+            "operation_hash".into(),
+            Json::str_obj(&entry.operation_hash),
+        ),
+        ("stage_hash".into(), Json::str_obj(&entry.stage_hash)),
+        ("timestamp".into(), Json::Int(entry.timestamp.into())),
+        ("status".into(), Json::str_obj(entry.status.as_str())),
+        (
+            "evidence_hash".into(),
+            entry
+                .evidence_hash
+                .as_deref()
+                .map_or(Json::Null, Json::str_obj),
+        ),
+        (
+            "error_code".into(),
+            entry
+                .error_code
+                .as_deref()
+                .map_or(Json::Null, Json::str_obj),
+        ),
+    ];
+    let seq = append_journal_record(journal_file, jstate, fields)?;
+    entry.sequence = seq;
+    Ok((seq, outbox_payload(&entry)))
+}
+
+fn blocked_outcome(cmd: &str, reason: &str) -> Outcome {
+    Outcome::of(EXIT_BLOCKED, Json::Null, format!("{cmd}: {reason}"))
+}
+
+fn check_stage_usable(
+    cmd: &str,
+    stage_id: &str,
+    parsed: &ParsedRequest,
+    jstate: &mut JournalState,
+    staged: &StagedEntry,
+    now: i64,
+    persist_target: Option<&mut File>,
+) -> Result<Option<Outcome>, Fail> {
+    if jstate.consumed_stages.contains(stage_id) {
+        return Ok(Some(blocked_outcome(cmd, "stage already consumed")));
+    }
+    if parsed.operation_hash != staged.operation_hash || parsed.stage_hash != staged.stage_hash {
+        let msg = if cmd == "fence" {
+            "live request preconditions or facts do not match staged hash"
+        } else {
+            "request does not match staged operation or facts hash"
+        };
+        return Ok(Some(blocked_outcome(cmd, msg)));
+    }
+    if now >= staged.expires_at {
+        if let Some(jf) = persist_target {
+            persist_clock_if_newer(jf, jstate, now)?;
+        }
+        return Ok(Some(blocked_outcome(cmd, "stage expired")));
+    }
+    Ok(None)
+}
+
 fn prepare_stage_op(
     stage_id: &str,
     request_from: &Path,
     state_dir: &Path,
     clock: &dyn Clock,
+    read_only: bool,
 ) -> Result<(ParsedRequest, i64, File, JournalState, StagedEntry), Fail> {
     valid_hex_id(stage_id, "STAGE_ID")?;
     let parsed = parse_request(&read_strict_json_file(request_from, "request")?)?;
     let now = clock.now_utc()?;
-    let (abs_state, journal_file, jstate) = open_locked_journal(state_dir, false)?;
+    let (abs_state, journal_file, jstate) = open_locked_journal(state_dir, read_only)?;
     jstate.check_hwm(now)?;
     let staged = jstate
         .stages
@@ -2036,42 +2180,43 @@ pub fn grant_with(
     prompt: &mut dyn ApprovalPrompt,
 ) -> Outcome {
     run_outcome("grant", || {
-        let (parsed, now, mut journal_file, mut jstate, staged) =
-            prepare_stage_op(stage_id, request_from, state_dir, clock)?;
-        if jstate.consumed_stages.contains(stage_id) {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "grant: stage already consumed",
-            ));
-        }
-        if parsed.operation_hash != staged.operation_hash || parsed.stage_hash != staged.stage_hash
-        {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "grant: request does not match staged operation or facts hash",
-            ));
-        }
-        if now >= staged.expires_at {
-            persist_clock_if_newer(&mut journal_file, &mut jstate, now)?;
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "grant: stage expired",
-            ));
-        }
-        let phrase = format!("APPROVE {}", &stage_id[..8]);
-        let summary = format!(
-            "{}\n  stage_id: {stage_id}\n  expires_at: {}",
-            parsed.summary, staged.expires_at
-        );
+        let (summary, phrase) = {
+            let (parsed, now0, jf, mut jstate, staged) =
+                prepare_stage_op(stage_id, request_from, state_dir, clock, true)?;
+            if let Some(blocked) =
+                check_stage_usable("grant", stage_id, &parsed, &mut jstate, &staged, now0, None)?
+            {
+                drop(jf);
+                if now0 >= staged.expires_at {
+                    let (_, _, mut wjf, mut wjs, _) =
+                        prepare_stage_op(stage_id, request_from, state_dir, clock, false)?;
+                    persist_clock_if_newer(&mut wjf, &mut wjs, now0)?;
+                }
+                return Ok(blocked);
+            }
+            (
+                format!(
+                    "{}\n  stage_id: {stage_id}\n  expires_at: {}",
+                    parsed.summary, staged.expires_at
+                ),
+                format!("APPROVE {}", &stage_id[..8]),
+            )
+        };
         if !prompt.confirm(&summary, &phrase)? {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "grant: declined by interactive reviewer",
-            ));
+            return Ok(blocked_outcome("grant", "declined by interactive reviewer"));
+        }
+        let (parsed, now, mut journal_file, mut jstate, staged) =
+            prepare_stage_op(stage_id, request_from, state_dir, clock, false)?;
+        if let Some(blocked) = check_stage_usable(
+            "grant",
+            stage_id,
+            &parsed,
+            &mut jstate,
+            &staged,
+            now,
+            Some(&mut journal_file),
+        )? {
+            return Ok(blocked);
         }
         let grant_id = generate_hex_id(entropy, "grant_id")?;
         let expires_at = now.saturating_add(GRANT_TTL_SECS).min(staged.expires_at);
@@ -2119,29 +2264,17 @@ pub fn fence_with(
 ) -> Outcome {
     run_outcome("fence", || {
         let (parsed, now, mut journal_file, mut jstate, staged) =
-            prepare_stage_op(stage_id, request_from, state_dir, clock)?;
-        if jstate.consumed_stages.contains(stage_id) {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "fence: stage already consumed",
-            ));
-        }
-        if parsed.operation_hash != staged.operation_hash || parsed.stage_hash != staged.stage_hash
-        {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "fence: live request preconditions or facts do not match staged hash",
-            ));
-        }
-        if now >= staged.expires_at {
-            persist_clock_if_newer(&mut journal_file, &mut jstate, now)?;
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "fence: stage expired",
-            ));
+            prepare_stage_op(stage_id, request_from, state_dir, clock, false)?;
+        if let Some(blocked) = check_stage_usable(
+            "fence",
+            stage_id,
+            &parsed,
+            &mut jstate,
+            &staged,
+            now,
+            Some(&mut journal_file),
+        )? {
+            return Ok(blocked);
         }
         let Some(grant) = jstate
             .grants
@@ -2156,55 +2289,32 @@ pub fn fence_with(
             ));
         };
         if jstate.consumed_grants.contains(&grant.grant_id) {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "fence: grant already consumed",
-            ));
+            return Ok(blocked_outcome("fence", "grant already consumed"));
         }
         if grant.operation_hash != staged.operation_hash || grant.stage_hash != staged.stage_hash {
             return Err(Fail::Model("grant digest mismatch in journal".into()));
         }
         if now >= grant.expires_at {
             persist_clock_if_newer(&mut journal_file, &mut jstate, now)?;
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "fence: grant expired",
-            ));
+            return Ok(blocked_outcome("fence", "grant expired"));
         }
         let attempt_id = generate_hex_id(entropy, "attempt_id")?;
-        let fields = vec![
-            ("kind".into(), Json::str_obj("OUTBOX")),
-            ("attempt_id".into(), Json::str_obj(&attempt_id)),
-            ("stage_id".into(), Json::str_obj(stage_id)),
-            ("grant_id".into(), Json::str_obj(&grant.grant_id)),
-            (
-                "operation_hash".into(),
-                Json::str_obj(&staged.operation_hash),
-            ),
-            ("stage_hash".into(), Json::str_obj(&staged.stage_hash)),
-            ("timestamp".into(), Json::Int(now.into())),
-            (
-                "status".into(),
-                Json::str_obj(OutboxStatus::Pending.as_str()),
-            ),
-            ("evidence_hash".into(), Json::Null),
-            ("error_code".into(), Json::Null),
-        ];
-        let seq = append_journal_record(&mut journal_file, &mut jstate, fields)?;
-        let payload = outbox_payload(&OutboxEntry {
-            sequence: seq,
-            attempt_id: attempt_id.clone(),
-            stage_id: stage_id.to_string(),
-            grant_id: grant.grant_id,
-            operation_hash: staged.operation_hash,
-            stage_hash: staged.stage_hash,
-            timestamp: now,
-            status: OutboxStatus::Pending,
-            evidence_hash: None,
-            error_code: None,
-        });
+        let (seq, payload) = record_outbox_entry(
+            &mut journal_file,
+            &mut jstate,
+            OutboxEntry {
+                sequence: 0,
+                attempt_id: attempt_id.clone(),
+                stage_id: stage_id.to_string(),
+                grant_id: grant.grant_id,
+                operation_hash: staged.operation_hash,
+                stage_hash: staged.stage_hash,
+                timestamp: now,
+                status: OutboxStatus::Pending,
+                evidence_hash: None,
+                error_code: None,
+            },
+        )?;
         Ok(Outcome::of(
             EXIT_OK,
             payload,
@@ -2269,34 +2379,22 @@ pub fn settle_with(
                 "settle: OUTCOME_UNKNOWN can only settle to SUCCEEDED or FAILED",
             ));
         }
-        let fields = vec![
-            ("kind".into(), Json::str_obj("OUTBOX")),
-            ("attempt_id".into(), Json::str_obj(attempt_id)),
-            ("stage_id".into(), Json::str_obj(&last.stage_id)),
-            ("grant_id".into(), Json::str_obj(&last.grant_id)),
-            ("operation_hash".into(), Json::str_obj(&last.operation_hash)),
-            ("stage_hash".into(), Json::str_obj(&last.stage_hash)),
-            ("timestamp".into(), Json::Int(now.into())),
-            ("status".into(), Json::str_obj(status.as_str())),
-            ("evidence_hash".into(), Json::str_obj(&evidence_hash)),
-            (
-                "error_code".into(),
-                error_code.as_deref().map_or(Json::Null, Json::str_obj),
-            ),
-        ];
-        let seq = append_journal_record(&mut journal_file, &mut jstate, fields)?;
-        let payload = outbox_payload(&OutboxEntry {
-            sequence: seq,
-            attempt_id: attempt_id.to_string(),
-            stage_id: last.stage_id,
-            grant_id: last.grant_id,
-            operation_hash: last.operation_hash,
-            stage_hash: last.stage_hash,
-            timestamp: now,
-            status,
-            evidence_hash: Some(evidence_hash),
-            error_code,
-        });
+        let (seq, payload) = record_outbox_entry(
+            &mut journal_file,
+            &mut jstate,
+            OutboxEntry {
+                sequence: 0,
+                attempt_id: attempt_id.to_string(),
+                stage_id: last.stage_id,
+                grant_id: last.grant_id,
+                operation_hash: last.operation_hash,
+                stage_hash: last.stage_hash,
+                timestamp: now,
+                status,
+                evidence_hash: Some(evidence_hash),
+                error_code,
+            },
+        )?;
         let code = match settlement {
             SettlementStatus::Succeeded => EXIT_OK,
             SettlementStatus::Failed => EXIT_BLOCKED,
@@ -2374,7 +2472,22 @@ fn emit_cli(out: Outcome, json: bool) -> u8 {
         return EXIT_INVALID;
     }
     if json {
-        outln!("{}", pyjson::dumps(&out.payload, false));
+        let obj = match &out.payload {
+            Json::Null => {
+                let status = if out.code == EXIT_PENDING {
+                    "PENDING"
+                } else {
+                    "BLOCKED"
+                };
+                Json::Object(vec![
+                    ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
+                    ("status".into(), Json::str_obj(status)),
+                    ("message".into(), Json::str_obj(&out.message)),
+                ])
+            }
+            payload => payload.clone(),
+        };
+        outln!("{}", pyjson::dumps(&obj, false));
     } else {
         outln!("{}", out.message);
     }
@@ -2627,6 +2740,21 @@ mod tests {
         assert!(validate_non_null_value(&Json::str_obj(" "), "x").is_err());
 
         let dir = tempfile::tempdir().unwrap();
+        assert!(ensure_abs_path(Path::new("rel"), Path::new("rel")).is_err());
+        assert!(preflight_regular_file(dir.path(), "req").is_err());
+        assert!(check_single_link(2, "req").is_err());
+        assert_ne!(
+            canonical_json(&Json::Str("caf\u{00e9}".into())).unwrap(),
+            canonical_json(&Json::Str("cafe\u{0301}".into())).unwrap()
+        );
+        assert_eq!(
+            canonical_json(&Json::Object(vec![
+                ("\u{10000}".into(), Json::Int(1.into())),
+                ("\u{E000}".into(), Json::Int(2.into())),
+            ]))
+            .unwrap(),
+            "{\"\u{E000}\":2,\"\u{10000}\":1}"
+        );
         assert!(read_strict_json_file(dir.path(), "req").is_err());
         assert!(resolve_abs_no_parent_dot(Path::new("")).is_err());
         assert!(resolve_abs_no_parent_dot(Path::new("../bad")).is_err());
@@ -3211,6 +3339,100 @@ mod tests {
 
         let (_abs, mut jf, mut js) = open_locked_journal(&state_syn, false).unwrap();
         assert!(persist_clock_if_newer(&mut jf, &mut js, 104).is_ok());
+        drop(jf);
+
+        // Missing "kind" in signed journal line fails closed.
+        let no_kind = sign_record(vec![("timestamp".into(), Json::Int(1.into()))], &z, 1);
+        assert!(parse_journal_text(&format!("{no_kind}\n")).is_err());
+
+        // Missing stages/<id>.json fails closed on both grant and fence; direct clock rollbacks fail closed.
+        let st_extra = dir.path().join("st_extra");
+        init_private_state_dir(&st_extra).unwrap();
+        let ex_clk = TestClock(Cell::new(10_000));
+        let ex_s = stage_with(
+            &req,
+            &st_extra,
+            &ex_clk,
+            &ConstEntropy("f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"),
+        );
+        let ex_sid = ex_s
+            .payload
+            .get("stage_id")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        let ex_sp = st_extra.join("stages").join(format!("{ex_sid}.json"));
+        let ex_sp_bak = dir.path().join("stage_bak.json");
+        std::fs::rename(&ex_sp, &ex_sp_bak).unwrap();
+        assert_eq!(
+            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut ok_p).code,
+            EXIT_INVALID
+        );
+        assert_eq!(
+            fence_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy).code,
+            EXIT_INVALID
+        );
+        std::fs::rename(&ex_sp_bak, &ex_sp).unwrap();
+
+        // Grant releases lock across prompt and re-checks post-prompt clock expiry.
+        struct ClockAdvancingPrompt<'a> {
+            clock: &'a TestClock,
+            state: &'a Path,
+            new_time: i64,
+        }
+        impl ApprovalPrompt for ClockAdvancingPrompt<'_> {
+            fn confirm(&mut self, _summary: &str, _phrase: &str) -> Result<bool, Fail> {
+                assert_eq!(recover_with(self.state).code, EXIT_OK);
+                self.clock.0.set(self.new_time);
+                Ok(true)
+            }
+        }
+        let mut adv_p = ClockAdvancingPrompt {
+            clock: &ex_clk,
+            state: &st_extra,
+            new_time: 10_000 + STAGE_TTL_SECS,
+        };
+        assert_eq!(
+            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut adv_p).code,
+            EXIT_BLOCKED
+        );
+
+        // Direct clock rollback on stage, grant and settle -> EXIT_INVALID.
+        ex_clk.0.set(10_000 + STAGE_TTL_SECS - 1);
+        assert_eq!(
+            stage_with(&req, &st_extra, &ex_clk, &OsEntropy).code,
+            EXIT_INVALID
+        );
+        assert_eq!(
+            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut ok_p).code,
+            EXIT_INVALID
+        );
+        assert_eq!(
+            settle_with(&aid_a, &ev_unk, &st_extra, &ex_clk).code,
+            EXIT_INVALID
+        );
+
+        // Hardlinked REQUEST.json and hardlinked journal.jsonl fail closed on Unix and Windows.
+        let hard_req = dir.path().join("hard_req.json");
+        std::fs::hard_link(&req, &hard_req).unwrap();
+        assert_eq!(
+            stage_with(&hard_req, &st_extra, &ex_clk, &OsEntropy).code,
+            EXIT_INVALID
+        );
+        let hard_j = dir.path().join("hard_journal.jsonl");
+        std::fs::hard_link(st_extra.join("journal.jsonl"), &hard_j).unwrap();
+        assert_eq!(recover_with(&st_extra).code, EXIT_INVALID);
+
+        // Journal larger than MAX_JOURNAL_BYTES fails closed.
+        let st_big = dir.path().join("st_big");
+        init_private_state_dir(&st_big).unwrap();
+        std::fs::write(
+            st_big.join("journal.jsonl"),
+            vec![b' '; MAX_JOURNAL_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert_eq!(recover_with(&st_big).code, EXIT_INVALID);
     }
 
     #[cfg(unix)]
@@ -3250,6 +3472,10 @@ mod tests {
 
         assert!(check_ancestor_uid(999_999, 1000, Path::new("/x")).is_err());
         assert!(check_same_identity((1, 2), (1, 3)).is_err());
+        assert!(
+            check_open_regular_single_link(&File::open(dir.path()).unwrap(), dir.path(), "req")
+                .is_err()
+        );
 
         // Symlinked <stage_id>.json stage file is rejected.
         let staged = stage_with(&req, &state, &clk, &OsEntropy);
@@ -3297,7 +3523,7 @@ mod tests {
         assert!(!check_reparse_attrs(false, 0));
 
         let p = Path::new("C:\\sample");
-        let sids = win_acl::trusted_sids_for_test().unwrap();
+        let sids = win_acl::trusted_sids_ref().unwrap();
         assert!(
             win_acl::validate_sd(std::ptr::null_mut(), std::ptr::null(), &sids, false, p).is_err()
         );
@@ -3354,8 +3580,8 @@ mod tests {
         let state = dir.path().join("st");
         init_private_state_dir(&state).unwrap();
 
-        let mut world = vec![0u8; 68];
-        let mut sz = 68u32;
+        let mut world = vec![0u64; 10];
+        let mut sz = 80u32;
         assert_ne!(
             unsafe {
                 CreateWellKnownSid(
@@ -3367,7 +3593,7 @@ mod tests {
             },
             0
         );
-        let mut acl_buf = vec![0u8; 128];
+        let mut acl_buf = vec![0u64; 16];
         let pacl = acl_buf.as_mut_ptr() as *mut ACL;
         assert_ne!(unsafe { InitializeAcl(pacl, 128, ACL_REVISION) }, 0);
         assert_ne!(
@@ -3400,6 +3626,9 @@ mod tests {
         };
         assert_eq!(rc, 0);
         assert_eq!(recover_with(&state).code, EXIT_INVALID);
+        let uncreated = state.join("st_uncreated");
+        assert!(init_private_state_dir(&uncreated).is_err());
+        assert!(!uncreated.exists());
 
         let state_ok = dir.path().join("st_ok");
         init_private_state_dir(&state_ok).unwrap();
@@ -3412,6 +3641,7 @@ mod tests {
             .unwrap();
         assert!(status.status.success());
         assert_eq!(recover_with(&junc).code, EXIT_INVALID);
+        assert!(win_acl::open_dir_handle_no_follow(&junc).is_err());
         assert!(open_no_follow(&junc, true, "x").is_err());
         assert_eq!(recover_with(&state_ok).code, EXIT_OK);
 
@@ -3422,7 +3652,7 @@ mod tests {
             .unwrap();
         assert!(check_open_file_private(&dir_handle, &state_ok).is_err());
 
-        let mut bad_ace_acl = vec![0u8; 128];
+        let mut bad_ace_acl = vec![0u64; 16];
         let bad_pacl = bad_ace_acl.as_mut_ptr() as *mut ACL;
         assert_ne!(unsafe { InitializeAcl(bad_pacl, 128, ACL_REVISION) }, 0);
         assert_ne!(
@@ -3457,6 +3687,8 @@ mod tests {
         let ti_psid = win_acl::TRUSTED_INSTALLER_SID.as_ptr() as windows_sys::Win32::Security::PSID;
         assert!(sids.is_trusted_sid(ti_psid, true));
         assert!(!sids.is_trusted_sid(ti_psid, false));
+        assert!(resolve_abs_no_parent_dot(Path::new("C:state")).is_err());
+        assert!(check_same_identity(WinDirToken(1, 2), WinDirToken(1, 3)).is_err());
         drop(win_acl::LocalSd(std::ptr::null_mut()));
         drop(win_acl::OwnedHandle(std::ptr::null_mut()));
         drop(win_acl::OwnedHandle(
