@@ -1432,3 +1432,157 @@ fn state_anchored_host_policy_missing_hardlink_and_tamper_fail_closed() {
         Some(staged_policy_hash.as_str())
     );
 }
+
+#[test]
+fn concurrent_policy_update_serialises_behind_journal_lock_on_grant_and_fence() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SpawnPolicyWriterOnEntropy {
+        state: PathBuf,
+        new_policy: HostExecutionPolicy,
+        byte: u8,
+        done: Arc<AtomicBool>,
+        handle: std::cell::RefCell<Option<std::thread::JoinHandle<()>>>,
+    }
+
+    impl Entropy for SpawnPolicyWriterOnEntropy {
+        fn random_id_hex(&self) -> Result<String, Fail> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let st = self.state.clone();
+            let pol = self.new_policy.clone();
+            let done = Arc::clone(&self.done);
+            let h = std::thread::spawn(move || {
+                tx.send(()).unwrap();
+                write_host_policy_file(&st, &pol).unwrap();
+                done.store(true, Ordering::SeqCst);
+            });
+            rx.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(
+                !self.done.load(Ordering::SeqCst),
+                "write_host_policy_file bypassed journal lock before durable commit"
+            );
+            *self.handle.borrow_mut() = Some(h);
+            Ok(format!("{:02x}", self.byte).repeat(32))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = setup_state(dir.path());
+    let strong_policy = HostExecutionPolicy {
+        bound_entity: "sample-client".into(),
+        lock_closed: false,
+        lock_date: Some("2026-01-01".into()),
+        require_draft_status: true,
+    };
+    let weak_policy = HostExecutionPolicy {
+        lock_date: None,
+        require_draft_status: false,
+        ..strong_policy.clone()
+    };
+    write_host_policy_file(&state, &strong_policy).unwrap();
+
+    let req = write_file(
+        dir.path(),
+        "req.json",
+        &sample_request_json("v1", "100.00", "lock-race").replace(
+            r#""status": "DRAFT""#,
+            r#""status": "DRAFT", "transaction_date": "2026-02-01""#,
+        ),
+    );
+    let clock = FixedClock::new(1_860_100_000);
+    let entropy = SeqEntropy::new(0xd0);
+
+    let staged = stage_with(&req, &state, &clock, &entropy);
+    assert_eq!(staged.code, EXIT_PENDING, "{}", staged.message);
+    let stage_id = staged
+        .payload
+        .get("stage_id")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Mid-grant exclusive lock serialises concurrent write_host_policy_file until GRANTED commits.
+    let grant_done = Arc::new(AtomicBool::new(false));
+    let grant_ent = SpawnPolicyWriterOnEntropy {
+        state: state.clone(),
+        new_policy: weak_policy.clone(),
+        byte: 0x33,
+        done: Arc::clone(&grant_done),
+        handle: std::cell::RefCell::new(None),
+    };
+    let mut prompt = ScriptedPrompt::approve_expected();
+    let granted = grant_with(&stage_id, &req, &state, &clock, &grant_ent, &mut prompt);
+    assert_eq!(granted.code, EXIT_OK, "{}", granted.message);
+    grant_ent
+        .handle
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(grant_done.load(Ordering::SeqCst));
+
+    // Post-grant policy update before fence deterministically fails closed with EXIT_BLOCKED.
+    let blocked_fence = fence_with(&stage_id, &req, &state, &clock, &entropy);
+    assert_eq!(
+        blocked_fence.code, EXIT_BLOCKED,
+        "{}",
+        blocked_fence.message
+    );
+    assert!(
+        blocked_fence
+            .message
+            .contains("host policy changed since request was staged")
+    );
+
+    // 2. Restore original policy and verify mid-fence exclusive lock serialises write_host_policy_file
+    //    until OUTBOX PENDING commits cleanly, whilst a fresh post-stage update before grant fails closed.
+    write_host_policy_file(&state, &strong_policy).unwrap();
+    let fence_done = Arc::new(AtomicBool::new(false));
+    let fence_ent = SpawnPolicyWriterOnEntropy {
+        state: state.clone(),
+        new_policy: weak_policy.clone(),
+        byte: 0x44,
+        done: Arc::clone(&fence_done),
+        handle: std::cell::RefCell::new(None),
+    };
+    let fenced = fence_with(&stage_id, &req, &state, &clock, &fence_ent);
+    assert_eq!(fenced.code, EXIT_OK, "{}", fenced.message);
+    fence_ent
+        .handle
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(fence_done.load(Ordering::SeqCst));
+    assert_eq!(recover_with(&state).code, EXIT_PENDING);
+
+    // 3. Post-stage policy weakening before grant also deterministically rejects with EXIT_BLOCKED.
+    write_host_policy_file(&state, &strong_policy).unwrap();
+    let s2 = stage_with(&req, &state, &clock, &entropy);
+    assert_eq!(s2.code, EXIT_PENDING, "{}", s2.message);
+    let sid2 = s2
+        .payload
+        .get("stage_id")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    write_host_policy_file(&state, &weak_policy).unwrap();
+    let mut prompt2 = ScriptedPrompt::approve_expected();
+    let blocked_grant = grant_with(&sid2, &req, &state, &clock, &entropy, &mut prompt2);
+    assert_eq!(
+        blocked_grant.code, EXIT_BLOCKED,
+        "{}",
+        blocked_grant.message
+    );
+    assert!(
+        blocked_grant
+            .message
+            .contains("host policy changed since request was staged")
+    );
+}

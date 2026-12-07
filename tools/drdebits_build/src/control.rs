@@ -844,13 +844,35 @@ fn load_host_policy_from_abs(abs_state: &Path) -> Result<(HostExecutionPolicy, S
     Ok((policy, hash))
 }
 
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> Result<(), Fail> {
+    io_err(File::open(dir).and_then(|d| d.sync_all()), "sync", dir)
+}
+
+#[cfg(windows)]
+fn sync_dir(_dir: &Path) -> Result<(), Fail> {
+    Ok(())
+}
+
 pub fn write_host_policy_file(state_dir: &Path, policy: &HostExecutionPolicy) -> Result<(), Fail> {
-    let abs = resolve_abs_no_parent_dot(state_dir)?;
-    let identity = verify_dir_tree_and_identity(&abs)?;
     let bytes = format!("{}\n", canonical_json(&host_policy_to_json(policy)?)?);
-    let path = abs.join(HOST_POLICY_FILENAME);
-    write_private_file(&path, bytes.as_bytes(), false)?;
-    verify_state_not_swapped(&abs, identity)
+    let abs = resolve_abs_no_parent_dot(state_dir)?;
+    if std::fs::symlink_metadata(&abs)
+        .err()
+        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        init_private_state_dir(&abs)?;
+    }
+    let identity = verify_dir_tree_and_identity(&abs)?;
+    let (abs_locked, journal_lock, _) = open_locked_journal(&abs, false)?;
+    let tmp = abs_locked.join(format!("{HOST_POLICY_FILENAME}.tmp"));
+    let dest = abs_locked.join(HOST_POLICY_FILENAME);
+    write_private_file(&tmp, bytes.as_bytes(), false)?;
+    io_err(std::fs::rename(&tmp, &dest), "rename", &dest)?;
+    sync_dir(&abs_locked)?;
+    verify_state_not_swapped(&abs_locked, identity)?;
+    drop(journal_lock);
+    Ok(())
 }
 
 fn check_bound_entity(
@@ -5171,6 +5193,40 @@ mod tests {
         let mut swap = SwapOnConfirm(req_p.clone());
         let res = grant_with(&sid, &req_p, &state, &clk, &ent, &mut swap);
         assert_eq!(res.code, EXIT_BLOCKED);
+
+        // write_host_policy_file auto-initialises a fresh state_dir cleanly and serialises via journal.jsonl lock.
+        let fresh_state = dir.path().join("fresh_policy_state");
+        write_host_policy_file(&fresh_state, &pol).unwrap();
+        assert_eq!(load_host_policy_from_abs(&fresh_state).unwrap().0, pol);
+
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_abs, lock_file, _) = open_locked_journal(&fresh_state, false).unwrap();
+        let fs_clone = fresh_state.clone();
+        let done_clone = std::sync::Arc::clone(&done);
+        let weaker = HostExecutionPolicy {
+            bound_entity: "client-a".into(),
+            lock_closed: false,
+            lock_date: None,
+            require_draft_status: false,
+        };
+        let handle = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            write_host_policy_file(&fs_clone, &weaker).unwrap();
+            done_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+        drop(lock_file);
+        handle.join().unwrap();
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(
+            !load_host_policy_from_abs(&fresh_state)
+                .unwrap()
+                .0
+                .require_draft_status
+        );
     }
 
     #[cfg(windows)]
