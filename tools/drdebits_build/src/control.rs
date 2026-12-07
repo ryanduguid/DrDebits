@@ -51,9 +51,12 @@ const DOMAIN_JOURNAL_RECORD: &str = "drdebits.control.journal_record.v1";
 
 #[derive(clap::Args)]
 pub struct StageArgs {
-    /// Path to the versioned stage request JSON file.
+    /// Path to the versioned stage request JSON file, or '-' to read stdin in memory before persistence.
     #[arg(long)]
     request_from: String,
+    /// Path to the host-owned execution policy JSON file.
+    #[arg(long)]
+    policy: String,
     /// Path to the pre-provisioned private control state directory.
     #[arg(long)]
     state_dir: String,
@@ -69,6 +72,9 @@ pub struct GrantArgs {
     /// Path to the versioned request JSON file being approved.
     #[arg(long)]
     request_from: String,
+    /// Path to the host-owned execution policy JSON file.
+    #[arg(long)]
+    policy: String,
     /// Path to the pre-provisioned private control state directory.
     #[arg(long)]
     state_dir: String,
@@ -81,9 +87,12 @@ pub struct GrantArgs {
 pub struct FenceArgs {
     /// 64-character hex stage identifier to fence before dispatch.
     stage_id: String,
-    /// Path to the live-checked request JSON file at dispatch time.
+    /// Path to the live-checked request JSON file at dispatch time, or '-' to read stdin in memory.
     #[arg(long)]
     request_from: String,
+    /// Path to the host-owned execution policy JSON file.
+    #[arg(long)]
+    policy: String,
     /// Path to the pre-provisioned private control state directory.
     #[arg(long)]
     state_dir: String,
@@ -96,7 +105,7 @@ pub struct FenceArgs {
 pub struct SettleArgs {
     /// 64-character hex attempt identifier returned by `fence`.
     attempt_id: String,
-    /// Path to the settlement evidence JSON file.
+    /// Path to the settlement evidence JSON file, or '-' to read stdin in memory before journal write.
     #[arg(long)]
     evidence_from: String,
     /// Path to the pre-provisioned private control state directory.
@@ -105,6 +114,14 @@ pub struct SettleArgs {
     /// Print structured JSON output.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostExecutionPolicy {
+    pub bound_entity: String,
+    pub lock_closed: bool,
+    pub lock_date: Option<String>,
+    pub require_draft_status: bool,
 }
 
 #[derive(clap::Args)]
@@ -415,16 +432,20 @@ fn as_obj<'a>(val: &'a Json, label: &str) -> Result<&'a [(String, Json)], Fail> 
     }
 }
 
-fn non_empty_ident(val: &Json, max_chars: usize, label: &str) -> Result<String, Fail> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| Fail::Model(format!("{label}: expected string")))?;
+fn non_empty_ident_str(s: &str, max_chars: usize, label: &str) -> Result<String, Fail> {
     if s.trim().is_empty() || s.chars().count() > max_chars || s.chars().any(char::is_control) {
         return Err(Fail::Model(format!(
             "{label}: must be a non-empty single-line string within {max_chars} chars"
         )));
     }
     Ok(s.to_string())
+}
+
+fn non_empty_ident(val: &Json, max_chars: usize, label: &str) -> Result<String, Fail> {
+    let s = val
+        .as_str()
+        .ok_or_else(|| Fail::Model(format!("{label}: expected string")))?;
+    non_empty_ident_str(s, max_chars, label)
 }
 
 fn require_schema_v1(val: &Json, label: &str) -> Result<(), Fail> {
@@ -581,88 +602,166 @@ fn parse_request(root: &Json) -> Result<ParsedRequest, Fail> {
 static RAW_PII_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)
-        \b(?:tfn|tax[_\s-]?file[_\s-]?number|abn|bsb|bank[_\s-]?account|account[_\s-]?number|medicare)\b
+        \b(?:tfn|tax[_\s-]?file[_\s-]?(?:number|no\.?)|abn|australian[_\s-]?business[_\s-]?number|bsb|bank[_\s-]?account|account[_\s-]?(?:number|no\.?)|medicare(?:[_\s-]?(?:number|no\.?|card))?)\b
         \s*[:=\x23-]?\s*\d[\d\s-]{4,}
-        | \b\d{3}\s\d{3}\s\d{3}\b
-        | \b\d{2}\s\d{3}\s\d{3}\s\d{3}\b
-        | \b[2-6]\d{3}\s\d{5}\s\d\b",
+        | \b\d{3}[\s-]\d{3}[\s-]\d{2,3}\b
+        | \b\d{2}[\s-]\d{3}[\s-]\d{3}[\s-]\d{3}\b
+        | \b[2-6]\d{3}[\s-]\d{5}[\s-]\d\b
+        | \b\d{3}-\d{3}\b",
     )
     .expect("pii pattern")
 });
 
-fn is_raw_pii_key(key: &str) -> bool {
-    matches!(
-        key.to_ascii_lowercase().as_str(),
-        "tfn"
-            | "tax_file_number"
-            | "abn"
-            | "bsb"
-            | "bank_account"
-            | "account_number"
-            | "medicare"
-            | "medicare_number"
-            | "salary"
-            | "contact_name"
-            | "full_name"
-            | "employee_name"
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SensitiveKind {
+    None,
+    NumericOrId,
+    Name,
 }
 
-fn is_masked_pii_value(s: &str) -> bool {
+fn key_sensitive_kind(key: &str) -> SensitiveKind {
+    let norm: String = key
+        .chars()
+        .map(|c| {
+            if matches!(c, '-' | ' ') {
+                '_'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    match norm.as_str() {
+        "contact_name" | "full_name" | "employee_name" | "client_name" | "first_name"
+        | "last_name" | "given_name" | "family_name" | "payee_name" | "person_name" => {
+            SensitiveKind::Name
+        }
+        "tfn"
+        | "tax_file_number"
+        | "tax_file_no"
+        | "abn"
+        | "australian_business_number"
+        | "bsb"
+        | "bank_account"
+        | "bank_account_number"
+        | "account_number"
+        | "account_no"
+        | "medicare"
+        | "medicare_number"
+        | "medicare_no"
+        | "medicare_card"
+        | "salary"
+        | "payroll_salary"
+        | "gross_salary" => SensitiveKind::NumericOrId,
+        _ => SensitiveKind::None,
+    }
+}
+
+fn has_contiguous_pii_digits(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let left_ok = start == 0
+                || (!b[start - 1].is_ascii_alphanumeric() && !matches!(b[start - 1], b'.' | b'_'));
+            let right_ok =
+                i == b.len() || (!b[i].is_ascii_alphanumeric() && !matches!(b[i], b'.' | b'_'));
+            if left_ok && right_ok {
+                let run = &b[start..i];
+                match run.len() {
+                    6 if run[0] == b'0' => return true,
+                    9 | 11 => return true,
+                    10 if matches!(run[0], b'2'..=b'6') => return true,
+                    _ => {}
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn has_pii_text(s: &str) -> bool {
+    RAW_PII_RE.is_match(s) || has_contiguous_pii_digits(s)
+}
+
+fn is_masked_pii_value(s: &str, name_only_mask: bool) -> bool {
     let trimmed = s.trim();
     if trimmed.eq_ignore_ascii_case("[REDACTED]") {
         return true;
     }
+    let mut mask_count = 0usize;
     let mut trailing_digits = 0usize;
     let mut seen_digit = false;
-    let mut has_mask = false;
     for b in trimmed.bytes() {
         if matches!(b, b'*' | b'x' | b'X') {
             if seen_digit {
                 return false;
             }
-            has_mask = true;
+            mask_count += 1;
         } else if b.is_ascii_digit() {
+            if name_only_mask {
+                return false;
+            }
             seen_digit = true;
             trailing_digits += 1;
+        } else if !matches!(b, b'-' | b' ') {
+            return false;
         }
     }
-    has_mask && trailing_digits <= 4
+    mask_count >= 2 && trailing_digits <= 4
 }
 
 fn find_raw_pii(root: &Json, root_label: &str) -> Option<String> {
-    let mut stack = vec![(root_label.to_string(), root)];
-    while let Some((path, node)) = stack.pop() {
+    let mut stack = vec![(root_label.to_string(), root, SensitiveKind::None)];
+    while let Some((path, node, ctx)) = stack.pop() {
         match node {
-            Json::Str(s) if RAW_PII_RE.is_match(s) => return Some(path),
+            Json::Str(s) => {
+                if has_pii_text(s)
+                    || (ctx != SensitiveKind::None
+                        && !is_masked_pii_value(s, ctx == SensitiveKind::Name))
+                {
+                    return Some(path);
+                }
+            }
+            Json::Int(n) => {
+                if ctx != SensitiveKind::None || has_contiguous_pii_digits(&n.to_string()) {
+                    return Some(path);
+                }
+            }
+            Json::Float(f) => {
+                if ctx != SensitiveKind::None || has_contiguous_pii_digits(&f.to_string()) {
+                    return Some(path);
+                }
+            }
             Json::Array(items) => {
                 for (i, item) in items.iter().enumerate().rev() {
-                    stack.push((format!("{path}[{i}]"), item));
+                    stack.push((format!("{path}[{i}]"), item, ctx));
                 }
             }
             Json::Object(pairs) => {
                 for (k, v) in pairs.iter().rev() {
-                    let child_path = format!("{path}.{k}");
-                    if is_raw_pii_key(k) {
-                        match v {
-                            Json::Str(s) if !is_masked_pii_value(s) => return Some(child_path),
-                            Json::Int(_) => return Some(child_path),
-                            _ => {}
-                        }
+                    if has_pii_text(k) {
+                        return Some(format!("{path}.<redacted_key>"));
                     }
-                    stack.push((child_path, v));
+                    let child_ctx = match key_sensitive_kind(k) {
+                        SensitiveKind::None => ctx,
+                        own => own,
+                    };
+                    stack.push((format!("{path}.{k}"), v, child_ctx));
                 }
             }
-            _ => {}
+            Json::Null | Json::Bool(_) => {}
         }
     }
     None
 }
 
-fn strict_iso_date<'a>(val: &'a Json, label: &str) -> Result<((i32, u32, u32), &'a str), Fail> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| Fail::Model(format!("{label}: expected ISO date YYYY-MM-DD")))?;
+fn strict_iso_date_str<'a>(s: &'a str, label: &str) -> Result<((i32, u32, u32), &'a str), Fail> {
     let bytes = s.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return Err(Fail::Model(format!(
@@ -674,11 +773,100 @@ fn strict_iso_date<'a>(val: &'a Json, label: &str) -> Result<((i32, u32, u32), &
     Ok(((d.year, d.month, d.day), s))
 }
 
+fn strict_iso_date<'a>(val: &'a Json, label: &str) -> Result<((i32, u32, u32), &'a str), Fail> {
+    let s = val
+        .as_str()
+        .ok_or_else(|| Fail::Model(format!("{label}: expected ISO date YYYY-MM-DD")))?;
+    strict_iso_date_str(s, label)
+}
+
+fn require_bool(val: &Json, label: &str) -> Result<bool, Fail> {
+    match val {
+        Json::Bool(b) => Ok(*b),
+        _ => Err(Fail::Model(format!("{label}: expected boolean"))),
+    }
+}
+
+pub fn parse_host_policy(val: &Json) -> Result<HostExecutionPolicy, Fail> {
+    let m = closed_obj(
+        val,
+        &[
+            "schema_version",
+            "bound_entity",
+            "lock_closed",
+            "require_draft_status",
+        ],
+        &["lock_date"],
+        "policy",
+    )?;
+    require_schema_v1(m["schema_version"], "policy")?;
+    let bound_entity = non_empty_ident(m["bound_entity"], MAX_IDENT_CHARS, "policy.bound_entity")?;
+    let lock_closed = require_bool(m["lock_closed"], "policy.lock_closed")?;
+    let require_draft_status =
+        require_bool(m["require_draft_status"], "policy.require_draft_status")?;
+    let lock_date = match m.get("lock_date") {
+        None | Some(Json::Null) => None,
+        Some(v) => Some(strict_iso_date(v, "policy.lock_date")?.1.to_string()),
+    };
+    Ok(HostExecutionPolicy {
+        bound_entity,
+        lock_closed,
+        lock_date,
+        require_draft_status,
+    })
+}
+
+pub fn read_host_policy_file(path: &Path) -> Result<HostExecutionPolicy, Fail> {
+    let json = read_strict_json_file(path, "policy")?;
+    parse_host_policy(&json)
+}
+
+fn check_bound_entity(
+    obj: Option<&Json>,
+    obj_label: &str,
+    expected: &str,
+    cmd: &str,
+) -> Result<Option<Outcome>, Fail> {
+    match obj.and_then(|v| v.get("entity")) {
+        None => Ok(Some(blocked_outcome(
+            cmd,
+            &format!(
+                "wrong-entity write refused: missing {obj_label}.entity for host-bound entity '{}'",
+                escape_terminal(expected)
+            ),
+        ))),
+        Some(Json::Str(s)) if !s.trim().is_empty() => {
+            if s != expected {
+                Ok(Some(blocked_outcome(
+                    cmd,
+                    &format!(
+                        "wrong-entity write refused: {obj_label}.entity '{}' does not match host-bound entity '{}'",
+                        escape_terminal(s),
+                        escape_terminal(expected)
+                    ),
+                )))
+            } else {
+                Ok(None)
+            }
+        }
+        Some(_) => Err(Fail::Model(format!(
+            "{obj_label}.entity: expected non-empty string"
+        ))),
+    }
+}
+
 fn enforce_execution_policy(
     root: &Json,
     cmd: &str,
     parsed: &ParsedRequest,
+    policy: &HostExecutionPolicy,
 ) -> Result<Option<Outcome>, Fail> {
+    let bound = non_empty_ident_str(&policy.bound_entity, MAX_IDENT_CHARS, "policy.bound_entity")?;
+    let policy_lock = match policy.lock_date.as_deref() {
+        Some(d) => Some(strict_iso_date_str(d, "policy.lock_date")?),
+        None => None,
+    };
+
     if let Some(field_path) = find_raw_pii(root, "request") {
         return Ok(Some(blocked_outcome(
             cmd,
@@ -691,58 +879,97 @@ fn enforce_execution_policy(
     let mutation = root.get("desired").and_then(|d| d.get("mutation"));
 
     if let Some(bound_val) = constraints.get("bound_entity") {
-        let bound = non_empty_ident(
+        let caller_bound = non_empty_ident(
             bound_val,
             MAX_IDENT_CHARS,
             "preconditions.constraints.bound_entity",
         )?;
-        let op_entity = op_target
-            .and_then(|t| t.get("entity"))
-            .and_then(Json::as_str);
-        let mut_entity = mutation
-            .and_then(|m| m.get("entity"))
-            .and_then(Json::as_str);
-        let target_entity = op_entity.or(mut_entity);
-        if target_entity.is_none()
-            || op_entity.is_some_and(|e| e != bound)
-            || mut_entity.is_some_and(|e| e != bound)
-        {
-            let shown = target_entity
-                .map(escape_terminal)
-                .unwrap_or_else(|| "<missing>".into());
+        if caller_bound != bound {
             return Ok(Some(blocked_outcome(
                 cmd,
                 &format!(
-                    "wrong-entity write refused: target entity '{shown}' does not match host-bound entity '{}'",
+                    "caller constraint bound_entity '{}' cannot override host-bound entity '{}'",
+                    escape_terminal(&caller_bound),
                     escape_terminal(&bound)
                 ),
             )));
         }
     }
-
-    if let Some(closed_val) = constraints.get("lock_closed") {
-        let Json::Bool(closed) = closed_val else {
-            return Err(Fail::Model(
-                "preconditions.constraints.lock_closed: expected boolean".into(),
-            ));
-        };
-        if *closed {
-            return Ok(Some(blocked_outcome(cmd, "period lock is closed")));
+    for (obj, obj_label) in [
+        (op_target, "operation.target_key"),
+        (mutation, "desired.mutation"),
+    ] {
+        if let Some(refused) = check_bound_entity(obj, obj_label, &bound, cmd)? {
+            return Ok(Some(refused));
         }
     }
 
-    if let Some(lock_val) = constraints.get("lock_date") {
-        let (lock_ymd, lock_s) = strict_iso_date(lock_val, "preconditions.constraints.lock_date")?;
-        let Some(tx_val) = constraints
-            .get("transaction_date")
-            .or_else(|| mutation.and_then(|m| m.get("transaction_date").or_else(|| m.get("date"))))
-        else {
+    if let Some(closed_val) = constraints.get("lock_closed") {
+        let closed = require_bool(closed_val, "preconditions.constraints.lock_closed")?;
+        if !closed && policy.lock_closed {
+            return Ok(Some(blocked_outcome(
+                cmd,
+                "caller constraint lock_closed=false cannot weaken host closed period lock",
+            )));
+        }
+        if closed {
+            return Ok(Some(blocked_outcome(cmd, "period lock is closed")));
+        }
+    }
+    if policy.lock_closed {
+        return Ok(Some(blocked_outcome(cmd, "period lock is closed")));
+    }
+
+    let caller_lock = match constraints.get("lock_date") {
+        None => None,
+        Some(v) => Some(strict_iso_date(v, "preconditions.constraints.lock_date")?),
+    };
+    let effective_lock = match (policy_lock, caller_lock) {
+        (Some((p_ymd, p_s)), Some((c_ymd, c_s))) => {
+            if c_ymd < p_ymd {
+                return Ok(Some(blocked_outcome(
+                    cmd,
+                    &format!("caller lock_date {c_s} cannot weaken host lock_date {p_s}"),
+                )));
+            }
+            Some((c_ymd, c_s))
+        }
+        (p, c) => p.or(c),
+    };
+
+    let mut tx_dates = Vec::new();
+    for (label, maybe_val) in [
+        (
+            "preconditions.constraints.transaction_date",
+            constraints.get("transaction_date"),
+        ),
+        (
+            "desired.mutation.transaction_date",
+            mutation.and_then(|m| m.get("transaction_date")),
+        ),
+        (
+            "desired.mutation.date",
+            mutation.and_then(|m| m.get("date")),
+        ),
+    ] {
+        if let Some(v) = maybe_val {
+            tx_dates.push(strict_iso_date(v, label)?);
+        }
+    }
+    if tx_dates.windows(2).any(|w| w[0].0 != w[1].0) {
+        return Ok(Some(blocked_outcome(
+            cmd,
+            "conflicting transaction dates supplied across request fields",
+        )));
+    }
+    if let Some((lock_ymd, lock_s)) = effective_lock {
+        if tx_dates.is_empty() {
             return Ok(Some(blocked_outcome(
                 cmd,
                 "pre-lock-date write refused: missing transaction_date",
             )));
-        };
-        let (tx_ymd, tx_s) = strict_iso_date(tx_val, "transaction_date")?;
+        }
+        let (tx_ymd, tx_s) = tx_dates[0];
         if tx_ymd <= lock_ymd {
             return Ok(Some(blocked_outcome(
                 cmd,
@@ -753,55 +980,72 @@ fn enforce_execution_policy(
         }
     }
 
-    if let Some(draft_req) = constraints.get("require_draft_status") {
-        let Json::Bool(req_draft) = draft_req else {
-            return Err(Fail::Model(
-                "preconditions.constraints.require_draft_status: expected boolean".into(),
-            ));
-        };
-        if *req_draft
-            && mutation
-                .and_then(|m| m.get("status"))
-                .and_then(Json::as_str)
-                != Some("DRAFT")
-        {
-            return Ok(Some(blocked_outcome(
-                cmd,
-                "draft-by-default control requires desired.mutation.status='DRAFT'",
-            )));
+    let caller_req_draft = match constraints.get("require_draft_status") {
+        None => false,
+        Some(v) => {
+            let b = require_bool(v, "preconditions.constraints.require_draft_status")?;
+            if !b && policy.require_draft_status {
+                return Ok(Some(blocked_outcome(
+                    cmd,
+                    "caller constraint require_draft_status=false cannot weaken host draft-by-default policy",
+                )));
+            }
+            b
+        }
+    };
+    if policy.require_draft_status || caller_req_draft {
+        match mutation.and_then(|m| m.get("status")) {
+            Some(Json::Str(s)) if s == "DRAFT" => {}
+            None | Some(Json::Str(_)) => {
+                return Ok(Some(blocked_outcome(
+                    cmd,
+                    "draft-by-default control requires desired.mutation.status='DRAFT'",
+                )));
+            }
+            Some(_) => {
+                return Err(Fail::Model(
+                    "desired.mutation.status: expected string".into(),
+                ));
+            }
         }
     }
 
     let dup_flag = match constraints.get("duplicate_detected") {
         None => false,
-        Some(Json::Bool(b)) => *b,
-        Some(_) => {
-            return Err(Fail::Model(
-                "preconditions.constraints.duplicate_detected: expected boolean".into(),
-            ));
-        }
+        Some(v) => require_bool(v, "preconditions.constraints.duplicate_detected")?,
     };
-    let existing_keys = match constraints.get("existing_bill_keys") {
+    let existing_keys: Option<Vec<&str>> = match constraints.get("existing_bill_keys") {
         None => None,
-        Some(Json::Array(items)) => Some(items),
+        Some(Json::Array(items)) => Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| match v {
+                    Json::Str(s) if !s.trim().is_empty() => Ok(s.as_str()),
+                    _ => Err(Fail::Model(format!(
+                        "preconditions.constraints.existing_bill_keys[{i}]: expected non-empty string"
+                    ))),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
         Some(_) => {
             return Err(Fail::Model(
                 "preconditions.constraints.existing_bill_keys: expected array".into(),
             ));
         }
     };
+    let bill_key = match mutation.and_then(|m| m.get("bill_key")) {
+        None => None,
+        Some(Json::Str(s)) if !s.trim().is_empty() => Some(s.as_str()),
+        Some(_) => {
+            return Err(Fail::Model(
+                "desired.mutation.bill_key: expected non-empty string".into(),
+            ));
+        }
+    };
     let bill_match = existing_keys
-        .zip(
-            mutation
-                .and_then(|m| m.get("bill_key"))
-                .and_then(Json::as_str),
-        )
-        .is_some_and(|(existing, bill_key)| {
-            existing
-                .iter()
-                .filter_map(Json::as_str)
-                .any(|k| k == bill_key)
-        });
+        .zip(bill_key)
+        .is_some_and(|(existing, key)| existing.contains(&key));
     if dup_flag || bill_match {
         let payload = Json::Object(vec![
             ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
@@ -995,16 +1239,24 @@ fn check_reparse_attrs(is_symlink: bool, attrs: u32) -> bool {
     is_symlink || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
-fn read_limited_utf8(file: &mut File, max_bytes: u64, label: &str) -> Result<String, Fail> {
+fn read_limited_utf8_from<R: io::Read>(
+    reader: R,
+    max_bytes: u64,
+    label: &str,
+) -> Result<String, Fail> {
     fault_err("control_read")?;
     let mut bytes = Vec::new();
-    ctx_io(file.take(max_bytes + 1).read_to_end(&mut bytes), label)?;
+    ctx_io(reader.take(max_bytes + 1).read_to_end(&mut bytes), label)?;
     if bytes.len() as u64 > max_bytes {
         return Err(Fail::Model(format!(
             "{label}: exceeds maximum {max_bytes} bytes"
         )));
     }
     String::from_utf8(bytes).map_err(|e| Fail::Decode(format!("{label}: invalid UTF-8: {e}")))
+}
+
+fn read_limited_utf8(file: &mut File, max_bytes: u64, label: &str) -> Result<String, Fail> {
+    read_limited_utf8_from(file, max_bytes, label)
 }
 
 fn ensure_regular(meta: &Metadata, msg: &str) -> Result<(), Fail> {
@@ -1051,14 +1303,34 @@ fn check_open_regular_single_link(file: &File, path: &Path, label: &str) -> Resu
     )
 }
 
-fn read_strict_json_file(path: &Path, label: &str) -> Result<Json, Fail> {
-    preflight_regular_file(path, label)?;
-    let mut f = open_no_follow(path, true, label)?;
-    check_open_regular_single_link(&f, path, label)?;
-    let text = read_limited_utf8(&mut f, MAX_INPUT_BYTES, label)?;
-    let parsed = pyjson::loads(&text).map_err(|e| Fail::Model(format!("{label}: {e}")))?;
+fn parse_strict_json_str(text: &str, label: &str) -> Result<Json, Fail> {
+    let parsed = pyjson::loads(text).map_err(|e| Fail::Model(format!("{label}: {e}")))?;
     canonical_json(&parsed)?;
     Ok(parsed)
+}
+
+enum JsonInput<'a> {
+    File(&'a Path),
+    Bytes(&'a [u8]),
+    Stdin,
+}
+
+fn read_strict_json_input(input: JsonInput<'_>, label: &str) -> Result<Json, Fail> {
+    let text = match input {
+        JsonInput::File(path) => {
+            preflight_regular_file(path, label)?;
+            let mut f = open_no_follow(path, true, label)?;
+            check_open_regular_single_link(&f, path, label)?;
+            read_limited_utf8(&mut f, MAX_INPUT_BYTES, label)?
+        }
+        JsonInput::Bytes(bytes) => read_limited_utf8_from(bytes, MAX_INPUT_BYTES, label)?,
+        JsonInput::Stdin => read_limited_utf8_from(io::stdin().lock(), MAX_INPUT_BYTES, label)?,
+    };
+    parse_strict_json_str(&text, label)
+}
+
+fn read_strict_json_file(path: &Path, label: &str) -> Result<Json, Fail> {
+    read_strict_json_input(JsonInput::File(path), label)
 }
 
 #[cfg(unix)]
@@ -2494,15 +2766,16 @@ enum StageOpPrep {
 fn prepare_stage_op(
     cmd: &str,
     stage_id: &str,
-    request_from: &Path,
+    request_input: JsonInput<'_>,
     state_dir: &Path,
+    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     read_only: bool,
 ) -> Result<StageOpPrep, Fail> {
     valid_hex_id(stage_id, "STAGE_ID")?;
-    let req_json = read_strict_json_file(request_from, "request")?;
+    let req_json = read_strict_json_input(request_input, "request")?;
     let parsed = parse_request(&req_json)?;
-    if let Some(refused) = enforce_execution_policy(&req_json, cmd, &parsed)? {
+    if let Some(refused) = enforce_execution_policy(&req_json, cmd, &parsed, policy)? {
         return Ok(StageOpPrep::Refused(refused));
     }
     let now = clock.now_utc()?;
@@ -2521,71 +2794,106 @@ fn prepare_stage_op(
 
 // --- Public command entry points ---
 
+fn stage_inner(
+    request_input: JsonInput<'_>,
+    state_dir: &Path,
+    policy: &HostExecutionPolicy,
+    clock: &dyn Clock,
+    entropy: &dyn Entropy,
+) -> Result<Outcome, Fail> {
+    let req_json = read_strict_json_input(request_input, "request")?;
+    let parsed = parse_request(&req_json)?;
+    if let Some(refused) = enforce_execution_policy(&req_json, "stage", &parsed, policy)? {
+        return Ok(refused);
+    }
+    let now = clock.now_utc()?;
+    let (abs_state, mut journal_file, mut jstate) = open_locked_journal(state_dir, false)?;
+    jstate.check_hwm(now)?;
+    let stage_id = generate_hex_id(entropy, "stage_id")?;
+    let expires_at = now.saturating_add(STAGE_TTL_SECS);
+    let stage_obj = Json::Object(vec![
+        ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
+        ("stage_id".into(), Json::str_obj(&stage_id)),
+        (
+            "operation_hash".into(),
+            Json::str_obj(&parsed.operation_hash),
+        ),
+        ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
+        ("issued_at".into(), Json::Int(now.into())),
+        ("expires_at".into(), Json::Int(expires_at.into())),
+    ]);
+    let stage_bytes = format!("{}\n", canonical_json(&stage_obj)?);
+    let stage_path = abs_state.join("stages").join(format!("{stage_id}.json"));
+    create_stage_file(&stage_path, stage_bytes.as_bytes())?;
+    let rec_fields = vec![
+        ("kind".into(), Json::str_obj("STAGED")),
+        ("timestamp".into(), Json::Int(now.into())),
+        ("stage_id".into(), Json::str_obj(&stage_id)),
+        (
+            "operation_hash".into(),
+            Json::str_obj(&parsed.operation_hash),
+        ),
+        ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
+        (
+            "postcondition_hash".into(),
+            Json::str_obj(&parsed.postcondition_hash),
+        ),
+        ("issued_at".into(), Json::Int(now.into())),
+        ("expires_at".into(), Json::Int(expires_at.into())),
+    ];
+    append_journal_record(&mut journal_file, &mut jstate, rec_fields)?;
+    let payload = Json::Object(vec![
+        ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
+        ("stage_id".into(), Json::str_obj(&stage_id)),
+        (
+            "operation_hash".into(),
+            Json::str_obj(&parsed.operation_hash),
+        ),
+        ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
+        ("issued_at".into(), Json::Int(now.into())),
+        ("expires_at".into(), Json::Int(expires_at.into())),
+        ("status".into(), Json::str_obj("STAGED_AWAITING_APPROVAL")),
+    ]);
+    Ok(Outcome::of(
+        EXIT_PENDING,
+        payload,
+        format!("stage: staged {stage_id} (awaiting human grant; expires_at={expires_at})"),
+    ))
+}
+
 pub fn stage_with(
     request_from: &Path,
     state_dir: &Path,
+    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
 ) -> Outcome {
     run_outcome("stage", || {
-        let req_json = read_strict_json_file(request_from, "request")?;
-        let parsed = parse_request(&req_json)?;
-        if let Some(refused) = enforce_execution_policy(&req_json, "stage", &parsed)? {
-            return Ok(refused);
-        }
-        let now = clock.now_utc()?;
-        let (abs_state, mut journal_file, mut jstate) = open_locked_journal(state_dir, false)?;
-        jstate.check_hwm(now)?;
-        let stage_id = generate_hex_id(entropy, "stage_id")?;
-        let expires_at = now.saturating_add(STAGE_TTL_SECS);
-        let stage_obj = Json::Object(vec![
-            ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
-            ("stage_id".into(), Json::str_obj(&stage_id)),
-            (
-                "operation_hash".into(),
-                Json::str_obj(&parsed.operation_hash),
-            ),
-            ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
-            ("issued_at".into(), Json::Int(now.into())),
-            ("expires_at".into(), Json::Int(expires_at.into())),
-        ]);
-        let stage_bytes = format!("{}\n", canonical_json(&stage_obj)?);
-        let stage_path = abs_state.join("stages").join(format!("{stage_id}.json"));
-        create_stage_file(&stage_path, stage_bytes.as_bytes())?;
-        let rec_fields = vec![
-            ("kind".into(), Json::str_obj("STAGED")),
-            ("timestamp".into(), Json::Int(now.into())),
-            ("stage_id".into(), Json::str_obj(&stage_id)),
-            (
-                "operation_hash".into(),
-                Json::str_obj(&parsed.operation_hash),
-            ),
-            ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
-            (
-                "postcondition_hash".into(),
-                Json::str_obj(&parsed.postcondition_hash),
-            ),
-            ("issued_at".into(), Json::Int(now.into())),
-            ("expires_at".into(), Json::Int(expires_at.into())),
-        ];
-        append_journal_record(&mut journal_file, &mut jstate, rec_fields)?;
-        let payload = Json::Object(vec![
-            ("schema_version".into(), Json::Int(SCHEMA_VERSION.into())),
-            ("stage_id".into(), Json::str_obj(&stage_id)),
-            (
-                "operation_hash".into(),
-                Json::str_obj(&parsed.operation_hash),
-            ),
-            ("stage_hash".into(), Json::str_obj(&parsed.stage_hash)),
-            ("issued_at".into(), Json::Int(now.into())),
-            ("expires_at".into(), Json::Int(expires_at.into())),
-            ("status".into(), Json::str_obj("STAGED_AWAITING_APPROVAL")),
-        ]);
-        Ok(Outcome::of(
-            EXIT_PENDING,
-            payload,
-            format!("stage: staged {stage_id} (awaiting human grant; expires_at={expires_at})"),
-        ))
+        stage_inner(
+            JsonInput::File(request_from),
+            state_dir,
+            policy,
+            clock,
+            entropy,
+        )
+    })
+}
+
+pub fn stage_bytes_with(
+    request_bytes: &[u8],
+    state_dir: &Path,
+    policy: &HostExecutionPolicy,
+    clock: &dyn Clock,
+    entropy: &dyn Entropy,
+) -> Outcome {
+    run_outcome("stage", || {
+        stage_inner(
+            JsonInput::Bytes(request_bytes),
+            state_dir,
+            policy,
+            clock,
+            entropy,
+        )
     })
 }
 
@@ -2593,6 +2901,7 @@ pub fn grant_with(
     stage_id: &str,
     request_from: &Path,
     state_dir: &Path,
+    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
     prompt: &mut dyn ApprovalPrompt,
@@ -2605,7 +2914,15 @@ pub fn grant_with(
                 journal_file: jf,
                 mut jstate,
                 staged,
-            } = match prepare_stage_op("grant", stage_id, request_from, state_dir, clock, true)? {
+            } = match prepare_stage_op(
+                "grant",
+                stage_id,
+                JsonInput::File(request_from),
+                state_dir,
+                policy,
+                clock,
+                true,
+            )? {
                 StageOpPrep::Ready(data) => *data,
                 StageOpPrep::Refused(refused) => return Ok(refused),
             };
@@ -2614,8 +2931,15 @@ pub fn grant_with(
             {
                 drop(jf);
                 if now0 >= staged.expires_at
-                    && let StageOpPrep::Ready(wdata) =
-                        prepare_stage_op("grant", stage_id, request_from, state_dir, clock, false)?
+                    && let StageOpPrep::Ready(wdata) = prepare_stage_op(
+                        "grant",
+                        stage_id,
+                        JsonInput::File(request_from),
+                        state_dir,
+                        policy,
+                        clock,
+                        false,
+                    )?
                 {
                     let (mut wjf, mut wjs) = (wdata.journal_file, wdata.jstate);
                     persist_clock_if_newer(&mut wjf, &mut wjs, now0)?;
@@ -2625,8 +2949,10 @@ pub fn grant_with(
             (
                 now0,
                 format!(
-                    "{}\n  stage_id: {stage_id}\n  expires_at: {}",
-                    parsed.summary, staged.expires_at
+                    "{}\n  host_bound_entity: {}\n  stage_id: {stage_id}\n  expires_at: {}",
+                    parsed.summary,
+                    escape_terminal(&policy.bound_entity),
+                    staged.expires_at
                 ),
                 format!("APPROVE {}", &stage_id[..8]),
             )
@@ -2640,7 +2966,15 @@ pub fn grant_with(
             mut journal_file,
             mut jstate,
             staged,
-        } = match prepare_stage_op("grant", stage_id, request_from, state_dir, clock, false)? {
+        } = match prepare_stage_op(
+            "grant",
+            stage_id,
+            JsonInput::File(request_from),
+            state_dir,
+            policy,
+            clock,
+            false,
+        )? {
             StageOpPrep::Ready(data) => *data,
             StageOpPrep::Refused(refused) => return Ok(refused),
         };
@@ -2697,75 +3031,190 @@ pub fn grant_with(
     })
 }
 
+fn fence_inner(
+    stage_id: &str,
+    request_input: JsonInput<'_>,
+    state_dir: &Path,
+    policy: &HostExecutionPolicy,
+    clock: &dyn Clock,
+    entropy: &dyn Entropy,
+) -> Result<Outcome, Fail> {
+    let StageOpData {
+        parsed,
+        now,
+        mut journal_file,
+        mut jstate,
+        staged,
+    } = match prepare_stage_op(
+        "fence",
+        stage_id,
+        request_input,
+        state_dir,
+        policy,
+        clock,
+        false,
+    )? {
+        StageOpPrep::Ready(data) => *data,
+        StageOpPrep::Refused(refused) => return Ok(refused),
+    };
+    if let Some(blocked) = check_stage_usable(
+        "fence",
+        stage_id,
+        &parsed,
+        &mut jstate,
+        &staged,
+        now,
+        Some(&mut journal_file),
+    )? {
+        return Ok(blocked);
+    }
+    let Some(grant) = jstate
+        .grants
+        .get(stage_id)
+        .and_then(|list| list.last())
+        .cloned()
+    else {
+        return Ok(Outcome::of(
+            EXIT_PENDING,
+            Json::Null,
+            format!("fence: missing grant for stage {stage_id}"),
+        ));
+    };
+    ensure_not_consumed(&jstate.consumed_grants, &grant.grant_id, "grant_id")?;
+    if now >= grant.expires_at {
+        persist_clock_if_newer(&mut journal_file, &mut jstate, now)?;
+        return Ok(blocked_outcome("fence", "grant expired"));
+    }
+    let attempt_id = generate_hex_id(entropy, "attempt_id")?;
+    let (seq, payload) = record_outbox_entry(
+        &mut journal_file,
+        &mut jstate,
+        OutboxEntry {
+            sequence: 0,
+            attempt_id: attempt_id.clone(),
+            stage_id: stage_id.to_string(),
+            grant_id: grant.grant_id,
+            operation_hash: staged.operation_hash,
+            stage_hash: staged.stage_hash,
+            timestamp: now,
+            status: OutboxStatus::Pending,
+            evidence_hash: None,
+            error_code: None,
+        },
+    )?;
+    Ok(Outcome::of(
+        EXIT_OK,
+        payload,
+        format!("fence: authorised attempt {attempt_id} (seq={seq}, status=PENDING)"),
+    ))
+}
+
 pub fn fence_with(
     stage_id: &str,
     request_from: &Path,
     state_dir: &Path,
+    policy: &HostExecutionPolicy,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
 ) -> Outcome {
     run_outcome("fence", || {
-        let StageOpData {
-            parsed,
-            now,
-            mut journal_file,
-            mut jstate,
-            staged,
-        } = match prepare_stage_op("fence", stage_id, request_from, state_dir, clock, false)? {
-            StageOpPrep::Ready(data) => *data,
-            StageOpPrep::Refused(refused) => return Ok(refused),
-        };
-        if let Some(blocked) = check_stage_usable(
-            "fence",
+        fence_inner(
             stage_id,
-            &parsed,
-            &mut jstate,
-            &staged,
-            now,
-            Some(&mut journal_file),
-        )? {
-            return Ok(blocked);
-        }
-        let Some(grant) = jstate
-            .grants
-            .get(stage_id)
-            .and_then(|list| list.last())
-            .cloned()
-        else {
-            return Ok(Outcome::of(
-                EXIT_PENDING,
-                Json::Null,
-                format!("fence: missing grant for stage {stage_id}"),
-            ));
-        };
-        ensure_not_consumed(&jstate.consumed_grants, &grant.grant_id, "grant_id")?;
-        if now >= grant.expires_at {
-            persist_clock_if_newer(&mut journal_file, &mut jstate, now)?;
-            return Ok(blocked_outcome("fence", "grant expired"));
-        }
-        let attempt_id = generate_hex_id(entropy, "attempt_id")?;
-        let (seq, payload) = record_outbox_entry(
-            &mut journal_file,
-            &mut jstate,
-            OutboxEntry {
-                sequence: 0,
-                attempt_id: attempt_id.clone(),
-                stage_id: stage_id.to_string(),
-                grant_id: grant.grant_id,
-                operation_hash: staged.operation_hash,
-                stage_hash: staged.stage_hash,
-                timestamp: now,
-                status: OutboxStatus::Pending,
-                evidence_hash: None,
-                error_code: None,
-            },
-        )?;
-        Ok(Outcome::of(
-            EXIT_OK,
-            payload,
-            format!("fence: authorised attempt {attempt_id} (seq={seq}, status=PENDING)"),
-        ))
+            JsonInput::File(request_from),
+            state_dir,
+            policy,
+            clock,
+            entropy,
+        )
     })
+}
+
+fn settle_inner(
+    attempt_id: &str,
+    evidence_input: JsonInput<'_>,
+    state_dir: &Path,
+    clock: &dyn Clock,
+) -> Result<Outcome, Fail> {
+    valid_hex_id(attempt_id, "ATTEMPT_ID")?;
+    let ev_json = read_strict_json_input(evidence_input, "evidence")?;
+    if let Some(field_path) = find_raw_pii(&ev_json, "evidence") {
+        return Ok(blocked_outcome(
+            "settle",
+            &format!("raw PII refused before persistence under {field_path}"),
+        ));
+    }
+    let now = clock.now_utc()?;
+    let (_abs_state, mut journal_file, mut jstate) = open_locked_journal(state_dir, false)?;
+    jstate.check_hwm(now)?;
+    let last = jstate
+        .attempts
+        .get(attempt_id)
+        .and_then(|hist| hist.last())
+        .cloned()
+        .ok_or_else(|| Fail::Model(format!("unknown attempt_id {attempt_id}")))?;
+    let staged = require_staged(&jstate.stages, &last.stage_id)?.clone();
+    if matches!(last.status, OutboxStatus::Succeeded | OutboxStatus::Failed) {
+        return Ok(Outcome::of(
+            EXIT_BLOCKED,
+            Json::Null,
+            format!(
+                "settle: attempt {attempt_id} already settled as {}",
+                last.status.as_str()
+            ),
+        ));
+    }
+    let (settlement, evidence_hash, error_code) =
+        match parse_evidence(&ev_json, attempt_id, &staged.postcondition_hash)? {
+            EvidenceOutcome::Apply {
+                status,
+                evidence_hash,
+                error_code,
+            } => (status, evidence_hash, error_code),
+            EvidenceOutcome::Blocked(reason) => {
+                return Ok(Outcome::of(
+                    EXIT_BLOCKED,
+                    Json::Null,
+                    format!("settle: {reason}"),
+                ));
+            }
+        };
+    let status: OutboxStatus = settlement.into();
+    if last.status == OutboxStatus::OutcomeUnknown && status == OutboxStatus::OutcomeUnknown {
+        return Ok(Outcome::of(
+            EXIT_BLOCKED,
+            Json::Null,
+            "settle: OUTCOME_UNKNOWN can only settle to SUCCEEDED or FAILED",
+        ));
+    }
+    let (seq, payload) = record_outbox_entry(
+        &mut journal_file,
+        &mut jstate,
+        OutboxEntry {
+            sequence: 0,
+            attempt_id: attempt_id.to_string(),
+            stage_id: last.stage_id,
+            grant_id: last.grant_id,
+            operation_hash: last.operation_hash,
+            stage_hash: last.stage_hash,
+            timestamp: now,
+            status,
+            evidence_hash: Some(evidence_hash),
+            error_code,
+        },
+    )?;
+    let code = match settlement {
+        SettlementStatus::Succeeded => EXIT_OK,
+        SettlementStatus::Failed => EXIT_BLOCKED,
+        SettlementStatus::OutcomeUnknown => EXIT_PENDING,
+    };
+    Ok(Outcome::of(
+        code,
+        payload,
+        format!(
+            "settle: attempt {attempt_id} recorded {} (seq={seq})",
+            status.as_str()
+        ),
+    ))
 }
 
 pub fn settle_with(
@@ -2775,86 +3224,7 @@ pub fn settle_with(
     clock: &dyn Clock,
 ) -> Outcome {
     run_outcome("settle", || {
-        valid_hex_id(attempt_id, "ATTEMPT_ID")?;
-        let ev_json = read_strict_json_file(evidence_from, "evidence")?;
-        if let Some(field_path) = find_raw_pii(&ev_json, "evidence") {
-            return Ok(blocked_outcome(
-                "settle",
-                &format!("raw PII refused before persistence under {field_path}"),
-            ));
-        }
-        let now = clock.now_utc()?;
-        let (_abs_state, mut journal_file, mut jstate) = open_locked_journal(state_dir, false)?;
-        jstate.check_hwm(now)?;
-        let last = jstate
-            .attempts
-            .get(attempt_id)
-            .and_then(|hist| hist.last())
-            .cloned()
-            .ok_or_else(|| Fail::Model(format!("unknown attempt_id {attempt_id}")))?;
-        let staged = require_staged(&jstate.stages, &last.stage_id)?.clone();
-        if matches!(last.status, OutboxStatus::Succeeded | OutboxStatus::Failed) {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                format!(
-                    "settle: attempt {attempt_id} already settled as {}",
-                    last.status.as_str()
-                ),
-            ));
-        }
-        let (settlement, evidence_hash, error_code) =
-            match parse_evidence(&ev_json, attempt_id, &staged.postcondition_hash)? {
-                EvidenceOutcome::Apply {
-                    status,
-                    evidence_hash,
-                    error_code,
-                } => (status, evidence_hash, error_code),
-                EvidenceOutcome::Blocked(reason) => {
-                    return Ok(Outcome::of(
-                        EXIT_BLOCKED,
-                        Json::Null,
-                        format!("settle: {reason}"),
-                    ));
-                }
-            };
-        let status: OutboxStatus = settlement.into();
-        if last.status == OutboxStatus::OutcomeUnknown && status == OutboxStatus::OutcomeUnknown {
-            return Ok(Outcome::of(
-                EXIT_BLOCKED,
-                Json::Null,
-                "settle: OUTCOME_UNKNOWN can only settle to SUCCEEDED or FAILED",
-            ));
-        }
-        let (seq, payload) = record_outbox_entry(
-            &mut journal_file,
-            &mut jstate,
-            OutboxEntry {
-                sequence: 0,
-                attempt_id: attempt_id.to_string(),
-                stage_id: last.stage_id,
-                grant_id: last.grant_id,
-                operation_hash: last.operation_hash,
-                stage_hash: last.stage_hash,
-                timestamp: now,
-                status,
-                evidence_hash: Some(evidence_hash),
-                error_code,
-            },
-        )?;
-        let code = match settlement {
-            SettlementStatus::Succeeded => EXIT_OK,
-            SettlementStatus::Failed => EXIT_BLOCKED,
-            SettlementStatus::OutcomeUnknown => EXIT_PENDING,
-        };
-        Ok(Outcome::of(
-            code,
-            payload,
-            format!(
-                "settle: attempt {attempt_id} recorded {} (seq={seq})",
-                status.as_str()
-            ),
-        ))
+        settle_inner(attempt_id, JsonInput::File(evidence_from), state_dir, clock)
     })
 }
 
@@ -2941,47 +3311,75 @@ fn emit_cli(out: Outcome, json: bool) -> u8 {
     out.code
 }
 
+fn cli_json_input(arg: &str) -> JsonInput<'_> {
+    if arg == "-" {
+        JsonInput::Stdin
+    } else {
+        JsonInput::File(Path::new(arg))
+    }
+}
+
 pub fn stage_main(args: StageArgs) -> u8 {
-    let out = stage_with(
-        Path::new(&args.request_from),
-        Path::new(&args.state_dir),
-        &SystemClock,
-        &OsEntropy,
-    );
+    let out = run_outcome("stage", || {
+        let policy = read_host_policy_file(Path::new(&args.policy))?;
+        stage_inner(
+            cli_json_input(&args.request_from),
+            Path::new(&args.state_dir),
+            &policy,
+            &SystemClock,
+            &OsEntropy,
+        )
+    });
     emit_cli(out, args.json)
 }
 
 pub fn grant_main(args: GrantArgs) -> u8 {
-    let mut prompt = TerminalApproval;
-    let out = grant_with(
-        &args.stage_id,
-        Path::new(&args.request_from),
-        Path::new(&args.state_dir),
-        &SystemClock,
-        &OsEntropy,
-        &mut prompt,
-    );
+    let out = run_outcome("grant", || {
+        if args.request_from == "-" {
+            return Err(Fail::Model(
+                "grant cannot read --request-from '-' because stdin carries interactive approval"
+                    .into(),
+            ));
+        }
+        let policy = read_host_policy_file(Path::new(&args.policy))?;
+        let mut prompt = TerminalApproval;
+        Ok(grant_with(
+            &args.stage_id,
+            Path::new(&args.request_from),
+            Path::new(&args.state_dir),
+            &policy,
+            &SystemClock,
+            &OsEntropy,
+            &mut prompt,
+        ))
+    });
     emit_cli(out, args.json)
 }
 
 pub fn fence_main(args: FenceArgs) -> u8 {
-    let out = fence_with(
-        &args.stage_id,
-        Path::new(&args.request_from),
-        Path::new(&args.state_dir),
-        &SystemClock,
-        &OsEntropy,
-    );
+    let out = run_outcome("fence", || {
+        let policy = read_host_policy_file(Path::new(&args.policy))?;
+        fence_inner(
+            &args.stage_id,
+            cli_json_input(&args.request_from),
+            Path::new(&args.state_dir),
+            &policy,
+            &SystemClock,
+            &OsEntropy,
+        )
+    });
     emit_cli(out, args.json)
 }
 
 pub fn settle_main(args: SettleArgs) -> u8 {
-    let out = settle_with(
-        &args.attempt_id,
-        Path::new(&args.evidence_from),
-        Path::new(&args.state_dir),
-        &SystemClock,
-    );
+    let out = run_outcome("settle", || {
+        settle_inner(
+            &args.attempt_id,
+            cli_json_input(&args.evidence_from),
+            Path::new(&args.state_dir),
+            &SystemClock,
+        )
+    });
     emit_cli(out, args.json)
 }
 
@@ -3050,6 +3448,15 @@ mod tests {
         }
     }
 
+    fn sample_policy() -> HostExecutionPolicy {
+        HostExecutionPolicy {
+            bound_entity: "sample-client".into(),
+            lock_closed: false,
+            lock_date: None,
+            require_draft_status: false,
+        }
+    }
+
     fn write_sample_req(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
         std::fs::write(
@@ -3061,11 +3468,11 @@ mod tests {
     "tool": "submit_bas",
     "tenant": "t-sample",
     "environment": "test",
-    "target_key": "acc-42"
+    "target_key": {"entity": "sample-client", "account": "acc-42"}
   },
   "desired": {
     "action": "submit",
-    "mutation": {"amount": "100.00"},
+    "mutation": {"entity": "sample-client", "amount": "100.00", "status": "DRAFT"},
     "expected_postcondition": {"rev": 2}
   },
   "facts": {"total": "100.00"},
@@ -3211,7 +3618,16 @@ mod tests {
 
         let req_p = write_sample_req(dir.path(), "req.json");
         let base_req = std::fs::read_to_string(&req_p).unwrap();
-        let bad_tk = pyjson::loads(&base_req.replace(r#""acc-42""#, "5")).unwrap();
+        let str_tk = pyjson::loads(&base_req.replace(
+            r#"{"entity": "sample-client", "account": "acc-42"}"#,
+            r#""acc-42""#,
+        ))
+        .unwrap();
+        assert!(parse_request(&str_tk).is_ok());
+        let bad_tk = pyjson::loads(
+            &base_req.replace(r#"{"entity": "sample-client", "account": "acc-42"}"#, "5"),
+        )
+        .unwrap();
         assert!(parse_request(&bad_tk).is_err());
         let bad_tv = pyjson::loads(
             &base_req.replace(r#""target_version": 1"#, r#""target_version": false"#),
@@ -3229,10 +3645,12 @@ mod tests {
         let clk = TestClock(Cell::new(500));
         let ent = ConstEntropy("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
+        let pol = sample_policy();
+
         for fault_name in ["control_entropy", "control_read", "control_stage_sync"] {
             arm_fault(fault_name);
             assert_eq!(
-                stage_with(&req, &state, &clk, &OsEntropy).code,
+                stage_with(&req, &state, &pol, &clk, &OsEntropy).code,
                 EXIT_INVALID
             );
         }
@@ -3241,29 +3659,35 @@ mod tests {
         init_private_state_dir(&state2).unwrap();
         for fault_name in ["control_lock", "control_journal_sync"] {
             arm_fault(fault_name);
-            assert_eq!(stage_with(&req, &state2, &clk, &ent).code, EXIT_INVALID);
+            assert_eq!(
+                stage_with(&req, &state2, &pol, &clk, &ent).code,
+                EXIT_INVALID
+            );
         }
 
         // Non-regular file & oversized file rejected.
         assert_eq!(
-            stage_with(dir.path(), &state2, &clk, &ent).code,
+            stage_with(dir.path(), &state2, &pol, &clk, &ent).code,
             EXIT_INVALID
         );
         let huge = dir.path().join("huge.json");
         std::fs::write(&huge, vec![b' '; (MAX_INPUT_BYTES + 16) as usize]).unwrap();
-        assert_eq!(stage_with(&huge, &state2, &clk, &ent).code, EXIT_INVALID);
+        assert_eq!(
+            stage_with(&huge, &state2, &pol, &clk, &ent).code,
+            EXIT_INVALID
+        );
 
         // Error clock / entropy / ID checks.
         assert_eq!(
-            stage_with(&req, &state2, &ErrClock, &OsEntropy).code,
+            stage_with(&req, &state2, &pol, &ErrClock, &OsEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(
-            stage_with(&req, &state2, &clk, &ErrEntropy).code,
+            stage_with(&req, &state2, &pol, &clk, &ErrEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(
-            stage_with(&req, &state2, &clk, &ConstEntropy("bad")).code,
+            stage_with(&req, &state2, &pol, &clk, &ConstEntropy("bad")).code,
             EXIT_INVALID
         );
         assert_eq!(
@@ -3271,6 +3695,7 @@ mod tests {
                 "bad",
                 &req,
                 &state2,
+                &pol,
                 &clk,
                 &OsEntropy,
                 &mut FixedPrompt(Ok(true))
@@ -3279,7 +3704,7 @@ mod tests {
             EXIT_INVALID
         );
         assert_eq!(
-            fence_with("bad", &req, &state2, &clk, &OsEntropy).code,
+            fence_with("bad", &req, &state2, &pol, &clk, &OsEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(settle_with("bad", &req, &state2, &clk).code, EXIT_INVALID);
@@ -3337,9 +3762,10 @@ mod tests {
         let state = dir.path().join("st");
         init_private_state_dir(&state).unwrap();
         let req = write_sample_req(dir.path(), "req.json");
+        let pol = sample_policy();
         let clk = TestClock(Cell::new(1000));
         let ent = ConstEntropy("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-        let out = stage_with(&req, &state, &clk, &ent);
+        let out = stage_with(&req, &state, &pol, &clk, &ent);
         assert_eq!(out.code, EXIT_PENDING);
 
         let sid = out
@@ -3359,35 +3785,35 @@ mod tests {
         .unwrap();
         let mut ok_p = FixedPrompt(Ok(true));
         assert_eq!(
-            grant_with(&sid, &req2, &state, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid, &req2, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_BLOCKED
         );
         let mut err_p = FixedPrompt(Err(Fail::Harness("no tty".into())));
         assert_eq!(
-            grant_with(&sid, &req, &state, &clk, &OsEntropy, &mut err_p).code,
+            grant_with(&sid, &req, &state, &pol, &clk, &OsEntropy, &mut err_p).code,
             EXIT_INVALID
         );
         let missing = "c".repeat(64);
         assert_eq!(
-            grant_with(&missing, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&missing, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
         assert_eq!(
-            fence_with(&missing, &req, &state, &clk, &OsEntropy).code,
+            fence_with(&missing, &req, &state, &pol, &clk, &OsEntropy).code,
             EXIT_INVALID
         );
 
         // Stage expired before grant -> EXIT_BLOCKED + persists clock.
         clk.0.set(1000 + STAGE_TTL_SECS);
         assert_eq!(
-            grant_with(&sid, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_BLOCKED
         );
 
         // New stage at 5000, grant, fence, then test replay on grant_with(consumed) and settle transitions.
         clk.0.set(5000);
         let ent2 = ConstEntropy("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
-        let s2 = stage_with(&req, &state, &clk, &ent2);
+        let s2 = stage_with(&req, &state, &pol, &clk, &ent2);
         let sid2 = s2
             .payload
             .get("stage_id")
@@ -3396,10 +3822,10 @@ mod tests {
             .unwrap()
             .to_string();
         assert_eq!(
-            grant_with(&sid2, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid2, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_OK
         );
-        let fenced = fence_with(&sid2, &req, &state, &clk, &OsEntropy);
+        let fenced = fence_with(&sid2, &req, &state, &pol, &clk, &OsEntropy);
         assert_eq!(fenced.code, EXIT_OK);
         let aid = fenced
             .payload
@@ -3409,7 +3835,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert_eq!(
-            grant_with(&sid2, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid2, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_BLOCKED
         );
 
@@ -3432,6 +3858,7 @@ mod tests {
         let s3 = stage_with(
             &req,
             &state,
+            &pol,
             &clk,
             &ConstEntropy("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
         );
@@ -3446,7 +3873,7 @@ mod tests {
         let orig = std::fs::read_to_string(&stage_path).unwrap();
         std::fs::write(&stage_path, orig.replace("5000", "5001")).unwrap();
         assert_eq!(
-            grant_with(&sid3, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid3, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
         std::fs::write(&stage_path, orig).unwrap();
@@ -3712,7 +4139,7 @@ mod tests {
         let syn_clk = TestClock(Cell::new(105));
         // sid_a has digest-mismatched GRANTED -> rejected on replay (EXIT_INVALID).
         assert_eq!(
-            fence_with(&sid_a, &req, &state_syn, &syn_clk, &OsEntropy).code,
+            fence_with(&sid_a, &req, &state_syn, &pol, &syn_clk, &OsEntropy).code,
             EXIT_INVALID
         );
 
@@ -4233,6 +4660,7 @@ mod tests {
         let ex_s = stage_with(
             &req,
             &st_extra,
+            &pol,
             &ex_clk,
             &ConstEntropy("f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"),
         );
@@ -4247,11 +4675,14 @@ mod tests {
         let ex_sp_bak = dir.path().join("stage_bak.json");
         std::fs::rename(&ex_sp, &ex_sp_bak).unwrap();
         assert_eq!(
-            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut ok_p).code,
+            grant_with(
+                &ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy, &mut ok_p
+            )
+            .code,
             EXIT_INVALID
         );
         assert_eq!(
-            fence_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy).code,
+            fence_with(&ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy).code,
             EXIT_INVALID
         );
         std::fs::rename(&ex_sp_bak, &ex_sp).unwrap();
@@ -4275,6 +4706,7 @@ mod tests {
         let rb_s = stage_with(
             &req,
             &st_rb,
+            &pol,
             &rb_clk,
             &ConstEntropy("e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"),
         );
@@ -4292,12 +4724,21 @@ mod tests {
             new_time: 10_499,
         };
         assert_eq!(
-            grant_with(&rb_sid, &req, &st_rb, &rb_clk, &OsEntropy, &mut rollback_p).code,
+            grant_with(
+                &rb_sid,
+                &req,
+                &st_rb,
+                &pol,
+                &rb_clk,
+                &OsEntropy,
+                &mut rollback_p
+            )
+            .code,
             EXIT_INVALID
         );
         rb_clk.0.set(10_500);
         assert_eq!(
-            fence_with(&rb_sid, &req, &st_rb, &rb_clk, &OsEntropy).code,
+            fence_with(&rb_sid, &req, &st_rb, &pol, &rb_clk, &OsEntropy).code,
             EXIT_PENDING
         );
 
@@ -4308,18 +4749,24 @@ mod tests {
             new_time: 10_000 + STAGE_TTL_SECS,
         };
         assert_eq!(
-            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut adv_p).code,
+            grant_with(
+                &ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy, &mut adv_p
+            )
+            .code,
             EXIT_BLOCKED
         );
 
         // Direct clock rollback on stage, grant and settle -> EXIT_INVALID.
         ex_clk.0.set(10_000 + STAGE_TTL_SECS - 1);
         assert_eq!(
-            stage_with(&req, &st_extra, &ex_clk, &OsEntropy).code,
+            stage_with(&req, &st_extra, &pol, &ex_clk, &OsEntropy).code,
             EXIT_INVALID
         );
         assert_eq!(
-            grant_with(&ex_sid, &req, &st_extra, &ex_clk, &OsEntropy, &mut ok_p).code,
+            grant_with(
+                &ex_sid, &req, &st_extra, &pol, &ex_clk, &OsEntropy, &mut ok_p
+            )
+            .code,
             EXIT_INVALID
         );
         assert_eq!(
@@ -4331,7 +4778,7 @@ mod tests {
         let hard_req = dir.path().join("hard_req.json");
         std::fs::hard_link(&req, &hard_req).unwrap();
         assert_eq!(
-            stage_with(&hard_req, &st_extra, &ex_clk, &OsEntropy).code,
+            stage_with(&hard_req, &st_extra, &pol, &ex_clk, &OsEntropy).code,
             EXIT_INVALID
         );
         let hard_j = dir.path().join("hard_journal.jsonl");
@@ -4357,6 +4804,7 @@ mod tests {
         let state = dir.path().join("st");
         init_private_state_dir(&state).unwrap();
         let req = write_sample_req(dir.path(), "req.json");
+        let pol = sample_policy();
         let clk = TestClock(Cell::new(1000));
 
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -4376,7 +4824,7 @@ mod tests {
         let sym_req = dir.path().join("sym_req.json");
         std::os::unix::fs::symlink(&req, &sym_req).unwrap();
         assert_eq!(
-            stage_with(&sym_req, &state, &clk, &OsEntropy).code,
+            stage_with(&sym_req, &state, &pol, &clk, &OsEntropy).code,
             EXIT_INVALID
         );
 
@@ -4392,7 +4840,7 @@ mod tests {
         );
 
         // Symlinked <stage_id>.json stage file is rejected.
-        let staged = stage_with(&req, &state, &clk, &OsEntropy);
+        let staged = stage_with(&req, &state, &pol, &clk, &OsEntropy);
         let sid = staged
             .payload
             .get("stage_id")
@@ -4406,7 +4854,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &sp).unwrap();
         let mut ok_p = FixedPrompt(Ok(true));
         assert_eq!(
-            grant_with(&sid, &req, &state, &clk, &OsEntropy, &mut ok_p).code,
+            grant_with(&sid, &req, &state, &pol, &clk, &OsEntropy, &mut ok_p).code,
             EXIT_INVALID
         );
     }
@@ -4414,30 +4862,98 @@ mod tests {
     #[test]
     fn policy_guards_cover_array_pii_and_post_prompt_swap() {
         let sample_tfn = ["123", "456", "782"].join(" ");
+        let joined_tfn = ["123", "456", "782"].join("");
         let arr_pii = pyjson::loads(&format!(r#"{{"facts": ["ok", "{sample_tfn}"]}}"#)).unwrap();
         assert_eq!(
             find_raw_pii(&arr_pii, "request").as_deref(),
             Some("request.facts[1]")
         );
-        assert!(is_masked_pii_value("XXX-456"));
-        assert!(!is_masked_pii_value(&["062", "000"].join("-")));
+        assert!(is_masked_pii_value("XXX-456", false));
+        assert!(!is_masked_pii_value("XXX-456", true));
+        assert!(is_masked_pii_value("*** ***", true));
+        assert!(!is_masked_pii_value("Alex Citizen", true));
+        assert!(!is_masked_pii_value("Xavier Smith", false));
+        assert!(!is_masked_pii_value("approx 5000", false));
+        assert!(!is_masked_pii_value("x1234", false));
+        assert!(!is_masked_pii_value(&["062", "000"].join("-"), false));
+
+        // Propagated sensitive-key context across nested objects/arrays, floats, redacted keys, and unlabelled IDs.
+        let nested_tfn = Json::Object(vec![(
+            "tfn".into(),
+            Json::Object(vec![(
+                "parts".into(),
+                Json::Array(vec![Json::str_obj("123")]),
+            )]),
+        )]);
+        assert_eq!(
+            find_raw_pii(&nested_tfn, "request").as_deref(),
+            Some("request.tfn.parts[0]")
+        );
+        let float_salary = Json::Object(vec![("salary".into(), Json::Float(120_000.5))]);
+        assert_eq!(
+            find_raw_pii(&float_salary, "request").as_deref(),
+            Some("request.salary")
+        );
+        let unlabelled_float_tfn = Json::Object(vec![("ref".into(), Json::Float(123_456_782.0))]);
+        assert_eq!(
+            find_raw_pii(&unlabelled_float_tfn, "request").as_deref(),
+            Some("request.ref")
+        );
+        let key_pii = Json::Object(vec![(
+            format!("{} {sample_tfn}", "tfn"),
+            Json::str_obj("ok"),
+        )]);
+        let found_key = find_raw_pii(&key_pii, "request").unwrap();
+        assert_eq!(found_key, "request.<redacted_key>");
+        assert!(!found_key.contains(&sample_tfn));
+        let int_tfn = Json::Object(vec![("ref".into(), Json::Int(joined_tfn.parse().unwrap()))]);
+        assert_eq!(
+            find_raw_pii(&int_tfn, "request").as_deref(),
+            Some("request.ref")
+        );
 
         let dir = tempfile::tempdir().unwrap();
+        let pol_p = dir.path().join("policy.json");
+        std::fs::write(
+            &pol_p,
+            r#"{"schema_version": 1, "bound_entity": "client-a", "lock_closed": false, "require_draft_status": true, "lock_date": "2026-09-30"}"#,
+        )
+        .unwrap();
+        let parsed_pol = read_host_policy_file(&pol_p).unwrap();
+        assert_eq!(parsed_pol.bound_entity, "client-a");
+        assert_eq!(parsed_pol.lock_date.as_deref(), Some("2026-09-30"));
+        let pol_no_date = pyjson::loads(
+            r#"{"schema_version": 1, "bound_entity": "client-a", "lock_closed": false, "require_draft_status": true}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_host_policy(&pol_no_date).unwrap().lock_date, None);
+        let bad_pol = pyjson::loads(
+            r#"{"schema_version": 1, "bound_entity": "client-a", "lock_closed": "no", "require_draft_status": true}"#,
+        )
+        .unwrap();
+        assert!(parse_host_policy(&bad_pol).is_err());
+
         let req_p = dir.path().join("swap_req.json");
         let valid_body = r#"{
   "schema_version": 1,
   "operation": {"system": "ledger-bridge", "tool": "post_bill", "tenant": "t1", "environment": "test", "target_key": {"entity": "client-a"}},
-  "desired": {"action": "post", "mutation": {"entity": "client-a", "status": "DRAFT"}, "expected_postcondition": {"status": "DRAFT"}},
+  "desired": {"action": "post", "mutation": {"entity": "client-a", "transaction_date": "2026-10-01", "status": "DRAFT"}, "expected_postcondition": {"status": "DRAFT"}},
   "facts": {},
-  "preconditions": {"target_version": 1, "constraints": {"bound_entity": "client-a"}}
+  "preconditions": {"target_version": 1, "constraints": {}}
 }"#;
         std::fs::write(&req_p, valid_body).unwrap();
         let state = dir.path().join("st");
         init_private_state_dir(&state).unwrap();
         let clk = TestClock(Cell::new(1000));
         let ent = ConstEntropy("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-        let staged = stage_with(&req_p, &state, &clk, &ent);
-        assert_eq!(staged.code, EXIT_PENDING);
+        let pol = HostExecutionPolicy {
+            bound_entity: "client-a".into(),
+            lock_closed: false,
+            lock_date: Some("2026-09-30".into()),
+            require_draft_status: true,
+        };
+        let staged = stage_bytes_with(valid_body.as_bytes(), &state, &pol, &clk, &ent);
+        assert_eq!(staged.code, EXIT_PENDING, "{}", staged.message);
         let sid = staged
             .payload
             .get("stage_id")
@@ -4449,16 +4965,15 @@ mod tests {
         struct SwapOnConfirm(PathBuf);
         impl ApprovalPrompt for SwapOnConfirm {
             fn confirm(&mut self, _: &str, _: &str) -> Result<bool, Fail> {
-                let swapped = std::fs::read_to_string(&self.0).unwrap().replace(
-                    r#""bound_entity": "client-a""#,
-                    r#""bound_entity": "client-a", "lock_closed": true"#,
-                );
+                let swapped = std::fs::read_to_string(&self.0)
+                    .unwrap()
+                    .replace(r#""status": "DRAFT""#, r#""status": "AUTHORISED""#);
                 std::fs::write(&self.0, swapped).unwrap();
                 Ok(true)
             }
         }
         let mut swap = SwapOnConfirm(req_p.clone());
-        let res = grant_with(&sid, &req_p, &state, &clk, &ent, &mut swap);
+        let res = grant_with(&sid, &req_p, &state, &pol, &clk, &ent, &mut swap);
         assert_eq!(res.code, EXIT_BLOCKED);
     }
 
@@ -4609,7 +5124,14 @@ mod tests {
         assert!(win_acl::open_dir_handle_no_follow(&junc).is_err());
         assert!(open_no_follow(&junc, true, "x").is_err());
         assert_eq!(
-            stage_with(&junc, &state_ok, &TestClock(Cell::new(100)), &OsEntropy).code,
+            stage_with(
+                &junc,
+                &state_ok,
+                &sample_policy(),
+                &TestClock(Cell::new(100)),
+                &OsEntropy
+            )
+            .code,
             EXIT_INVALID
         );
         assert_eq!(recover_with(&state_ok).code, EXIT_OK);

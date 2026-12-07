@@ -41,3 +41,4 @@ Isolate deterministic statutory computation from the LLM explanation layer:
 - Execute tax, Payday Super, PAYG withholding, Medicare levy, GST and BAS calculations in deterministic code or exact decimal arithmetic backed by SHA-256 attested, dated rate schedules carrying an explicit `as_at` date or operative income year and a primary statutory or ATO citation.
 - When a rate schedule, operative law date or required statutory parameter is missing or unverified, fail closed and refuse rather than interpolating or estimating from model memory.
 - Restrict the LLM layer to intake classification, identifying missing facts, explaining deterministic results verbatim and preparing reviewable exception notes without freehand recalculation or silent rounding.
+
