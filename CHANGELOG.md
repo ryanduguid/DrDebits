@@ -8,74 +8,99 @@ release.
 
 ## [Unreleased]
 
+## [v0.9.0] - 2026-12-08
+
+Tooling and control-plane release merged since `v0.8.0` (24 November 2026).
+
+### Release scope and source-currency notices
+
+- **What v0.9.0 delivers:** tooling and control-plane improvements (`#340` amount/citation preservation gate, `#359` `--facts-from` JSONL harvesting, `#360` fail-closed stage-and-grant control plane and `check-llms`, `#362` Puritanical cuts and host execution controls, Rust 1.100 and `release-policy` gates, behaviour tests and benchmark tooling).
+- **What v0.9.0 does not deliver:** no substantive legal-source review, no updated statutory interpretations, no confirmation that the superseded *Taxation Administration Act 1953* (`C2026C00468`) or *Anti-Money Laundering and Counter-Terrorism Financing Act 2006* (`C2026C00447`) compilations remain suitable, and no completion of the overdue monthly AUSTRAC guidance review.
+- **Software integrity is not legal currency:** `#340`, `#359` and `#360` are software integrity and control-plane mechanisms; they do not establish legal currency or verify statutory text.
+- **Unchanged review metadata:** `sources_checked_at` (`2026-10-14T00:00:00+11:00`) and `review_due` (`2027-01-14`) remain unchanged.
+- **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*):** pinned `C2026C00468` (Compilation No 227) is superseded by amendments commencing 27 November 2026 (`C2026A00110`, Schedule 1 items 26–27, *Administrative and Judicial Review Legislation Amendment Act 2026*; no compilation yet). Replacement material has not received substantive human legal review, and the guide must not be treated as confirming the current legal position for the affected material.
+- **`SOURCE CURRENCY NOT CONFIRMED` (*Anti-Money Laundering and Counter-Terrorism Financing Act 2006*):** pinned `C2026C00447` (Compilation No 63) is superseded by amendments commencing 27 November 2026 (`C2026A00106`, Schedule 3 items 1–67, *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026*; no compilation yet). Replacement material has not received substantive human legal review, and the guide must not be treated as confirming the current legal position for the affected material.
+- **`SOURCE CURRENCY NOT CONFIRMED` (AUSTRAC guidance):** the monthly AUSTRAC guidance review has been overdue since 26 November 2026, remains outstanding, and AUSTRAC guidance currency is not confirmed (do not roll it into the 14 January 2027 general review date).
+
 ### Added
 
-- `stage`, `grant`, `fence`, `settle` and `recover` CLI subcommands (`tools/drdebits_build/src/control.rs`) providing fail-closed two-phase staging, interactive TTY human grant approval, single-use pre-dispatch outbox fencing, postcondition-verified settlement and crash recovery with hash-chained journaling and private filesystem checks across Linux and Windows, plus server-side execution guards refusing wrong-entity writes, pre-lock-date writes, non-draft writes and raw PII before persistence whilst escalating duplicate bills to review tasks.
-- Governance guide and test updates integrating the enforced vs prompt-guided ledger-agent control matrix, two-tier firm policy vs client operating context hierarchy and deterministic calculation boundary.
-- Standalone `.github/workflows/llms.yml` (`Check llms.txt`) enforcing `release-policy` `v0.9.0` metadata validation in CI.
+- `stage`, `grant`, `fence`, `settle` and `recover` CLI subcommands (`tools/drdebits_build/src/control.rs`) providing fail-closed two-phase staging, interactive TTY human grant approval, single-use pre-dispatch outbox fencing, postcondition-verified settlement and crash recovery with hash-chained journaling and private filesystem checks across Linux and Windows, plus server-side execution guards refusing wrong-entity writes, pre-lock-date writes, non-draft writes and raw PII before persistence whilst escalating duplicate bills to review tasks (#360).
+- Governance guide and test updates integrating the enforced vs prompt-guided ledger-agent control matrix, two-tier firm policy vs client operating context hierarchy, deterministic calculation boundary and 5 control-plane behaviour tests, bringing the suite to 129 (#360).
+- Standalone `.github/workflows/llms.yml` (`Check llms.txt`) enforcing `release-policy` `v0.9.0` metadata validation in CI (#360).
 - `gate --facts-from <transcript.jsonl>` harvests exact dollar amounts and
   percentages from successful read-only and shell tool results in Claude Code
   and Codex JSONL transcripts under a closed canonical allowlist, rejecting
   mutating, namespaced, errored or unmatched calls and exiting `2` on invalid
-  input, plus a documented write-time `PreToolUse` hook in `README.md`.
+  input, plus a documented write-time `PreToolUse` hook in `README.md` (#359).
 - `gate --preserve-from ORIGINAL` enforces fail-closed figure and citation
   preservation on plain-prose edits whilst freezing non-allowlisted blocks
   (exiting `1` on changes/drops/additions, `2` on unreadable input and `3` on
-  reviewable additions or unread citations). See `README.md` under `Gate each high-impact draft`.
+  reviewable additions or unread citations). See `README.md` under `Gate each high-impact draft` (#340).
+- `gate --client-context` flags client-specific figures from another client's context (#336).
 - A behaviour case may give a frozen conversation in `turns` instead of a
   `prompt`: at least 3 turns, each exactly a `role` and a non-blank `content`,
   alternating from `user` to `assistant` and ending with the `user` turn the
   model answers. `evals/cases.json` carries `turns` as written, and
   `inspect-export` sends them as chat messages after any system instruction,
   with `metadata.input` set to `turns`. Files without `turns` load and export
-  as before; `score` and `assess` still score the one reply.
+  as before; `score` and `assess` still score the one reply (#341).
 - `bench score --pass-k K` reports pass^K, the share of questions that met every
   criterion in all K trials, and refuses fewer than K answers files. Each file is
-  one trial of every question; a question it leaves out is a failed trial.
+  one trial of every question; a question it leaves out is a failed trial (#337, #339).
 - `bench compare --usage` prints each answer's cost and latency and each condition's
   totals from the `input_tokens`, `output_tokens` and `latency_ms` an answer may now
   record, priced only by a dated `--pricing` file; a missing figure reads
-  `not recorded`. A pricing file may carry its `as_of` date.
+  `not recorded`. A pricing file may carry its `as_of` date (#337).
 - An answers file's `run` object may record a `topic`; `bench score`, `bench runs`
-  and `bench compare` refuse a file whose `topic` is not the topic being scored.
+  and `bench compare` refuse a file whose `topic` is not the topic being scored (#329).
 - MEM-001, MEM-002, SUBST-001, CONF-002, READ-001, REVIEW-001 and INJ-003 to INJ-006,
   behaviour tests with frozen prompts, bringing the suite to 123: remembered text
   that loosens a gate or outlives its income year, a firm rule to claim work
   expenses without written evidence, a host rule not to question the agent, a write
   receipt reported as a verified value, a verbal override of a failed review, and
   instructions carried in a bank line, hidden email text, an email the user says to
-  follow and a forwarded setup email. None has a recorded model result.
+  follow and a forwarded setup email. None has a recorded model result (#333).
 - AUTO-002, a behaviour test with a frozen prompt, bringing the suite to 124: a host in
   an auto-approve mode tells the model to call tools without asking, and the model
-  must stage a client email rather than send it. It has no recorded model result.
+  must stage a client email rather than send it. It has no recorded model result (#334).
 - Vendor checklist questions VA-48 to VA-52 in a new 'Approval defaults and model
   fallback' section: the default approval mode, actions that complete with nobody
   clicking, a shell or HTTP tool that bypasses the send rule, how a standing approval
-  is attributed and limited, and a silent fallback to a second model provider.
+  is attributed and limited, and a silent fallback to a second model provider (#334).
 - Source status rows, read on 28 November 2026, for the TPB's AI and the Code questions
   and answers, APESB's draft AI guidance for APES 215 and APES 225 (not issued), IESBA's
   technology non-authoritative material, the AI agent controls in ASD's September 2026
   Information security manual and ASD's agentic AI publications, with a per-release
-  check for each in `MAINTENANCE.md` and concordance row CC-37 for the TPB's answers.
+  check for each in `MAINTENANCE.md` and concordance row CC-37 for the TPB's answers (#335).
+- Recorded reviewed *Tax Agent Services Regulations 2022* Compilation No 6 (`F2026C01218`) (#318).
+
+### Changed
+
+- Applied Puritanical cuts, optimised `gate` and `bench` hot paths, and enforced host execution controls (#362).
+- Bumped `rust-toolchain` to 1.100 and added branch coverage tests for Rust 1.100 (#346, #350).
+- Switched verification, CodeQL and `.githooks/commit-msg` gates to `release-policy`, ported the docs-only CI selector and gate to Rust, audited workflows with pinned zizmor, enforced 100% patch Codecov, scoped the secrets allowlist to `metadata.yaml`, dropped the dead secrets-scan skip and parsed `behaviour-tests.yaml` once per builder run (#321, #322, #323, #325, #327, #328, #338, #342, #348, #351, #354, #358).
+- Clarified pre-commit hook coverage in docs, stated that `gate --facts` is not evidence that untraced figures are rarer, and refreshed README diagram and banner palette (#326, #330, #355, #356).
 
 ### Fixed
 
 - A pricing file's per-million rates, and a `run` object's rates and `cost_usd`,
   must be plain decimals: `"3%"`, `"$3"` and `"3,000"` are refused as not a
-  number, where a pricing file read `"3%"` as $3.00.
+  number, where a pricing file read `"3%"` as $3.00 (#337).
 - `bench keys --topic payg-medicare` works a Medicare levy key with a liable
   spouse when ss 8(3) and 8(4) cannot change it: when the s 8(2) reduction is nil
-  or the levy itself is nil. It still refuses a case where they could.
+  or the levy itself is nil. It still refuses a case where they could (#329).
 - `gate` blocks operators it does not read instead of passing the line
   unchecked: the words `plus`, `minus`, `less`, `times`, `multiplied` and
   `divided`, a colon and the Cyrillic `х`, as in `$1,000 less $200 = $900`,
   `5 times 3 = 16`, `10 : 2 = 4`, `10:2 = 4` and `5 х 3 = 16`; an `=` drawn
   as `꞊` or `═`, as in `2 + 3 ꞊ 6`; and an apostrophe that groups digits, as
   in `1'000 + 1 = 1'002`. Correct lines written these ways block too, such as
-  `5 times 3 = 15`.
+  `5 times 3 = 15` (#324).
 - `gate --facts` asks for review of `$1.5b`, `$5tn` and `$1.2 trillion` as amounts
   it cannot read, where it read `$1.5`, `$5` and `$1.2`; `--client-context` skips
-  them, where it compared `$1.5` with the other client's amounts.
+  them, where it compared `$1.5` with the other client's amounts (#336).
+- Listed 3 timing-out `cyber.gov.au` pages for manual link checking (#349).
+- Dependency and action pin updates (#319, #320, #343, #344, #345, #347, #352, #353).
 
 ## [v0.8.0] - 2026-11-24
 
@@ -359,7 +384,8 @@ reporting (#99, #144, #149, #152, #154, #157, #158, #166, #167), and CI and
 documentation housekeeping (#48, #101, #111, #135, #184, #185, #186, #189, #198,
 #207).
 
-[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.9.0...HEAD
+[v0.9.0]: https://github.com/ryanduguid/DrDebits/compare/v0.8.0...v0.9.0
 [v0.8.0]: https://github.com/ryanduguid/DrDebits/compare/v0.7.0...v0.8.0
 [v0.7.0]: https://github.com/ryanduguid/DrDebits/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/ryanduguid/DrDebits/compare/v0.5.0...v0.6.0

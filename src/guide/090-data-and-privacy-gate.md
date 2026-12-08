@@ -24,3 +24,5 @@ Where the firm has no recorded answers for a tool and its use, raise these quest
 
 The firm reaches the legal conclusion at each step. The LLM must not state that a firm, tool or decision is or is not covered, and must record an unknown answer as open. An open answer does not stop the task; the rest of this gate still applies.
 
+**`SOURCE CURRENCY NOT CONFIRMED` (AML/CTF Act 2006):** for reporting-entity and AML/CTF activity questions referenced above, amendments to the *Anti-Money Laundering and Counter-Terrorism Financing Act 2006* commenced 27 November 2026 (`C2026A00106`, Schedule 3 items 1–67, *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026*; no compilation yet). Previously pinned compilation `C2026C00447` (Compilation No 63) is superseded, the replacement material has not received substantive human legal review, and this guide must not be treated as confirming the current legal position for the affected AML/CTF material. The monthly AUSTRAC guidance review has also been overdue since 26 November 2026 and remains outstanding.
+
