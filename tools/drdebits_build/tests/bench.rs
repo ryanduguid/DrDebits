@@ -1770,3 +1770,275 @@ fn bench_estimate_previews_tokens_and_usd_across_subsets_and_models() {
         missing_guide.stderr
     );
 }
+
+#[test]
+fn bench_estimate_budget_guardrail_exact_rational_and_overflow() {
+    let root = repo_root();
+    let dir = tempfile::tempdir().unwrap();
+    let pricing_path = dir.path().join("pricing.json");
+    // Rate 1.00 USD per million tokens so exact USD = total_tokens / 1_000_000.
+    std::fs::write(
+        &pricing_path,
+        r#"{"models": [
+            {"name": "unit-model", "input_per_million": "1.00", "output_per_million": "1.00"},
+            {"name": "second-model", "input_per_million": "2.00", "output_per_million": "2.00"}
+        ]}"#,
+    )
+    .unwrap();
+    let pricing = pricing_path.to_str().unwrap();
+
+    // Omitted --budget-usd yields null fields.
+    let no_budget = run_in(
+        &root,
+        &[
+            "bench",
+            "estimate",
+            "--cases",
+            "PDS-001",
+            "--pricing",
+            pricing,
+            "--models",
+            "unit-model",
+            "--json",
+        ],
+        true,
+    );
+    assert_eq!(no_budget.code, 0, "{}", no_budget.stderr);
+    let parsed_no_budget = pyjson::loads(&no_budget.stdout).unwrap();
+    assert_eq!(parsed_no_budget.get("budget_usd"), Some(&Json::Null));
+    assert_eq!(parsed_no_budget.get("within_budget"), Some(&Json::Null));
+    let Json::Int(total_tokens) = parsed_no_budget.get("total_tokens").unwrap() else {
+        panic!("expected int total_tokens");
+    };
+    let total_tokens: u64 = total_tokens.try_into().unwrap();
+    // Exact USD with 6 decimal places (unit-model is $1/1M tokens).
+    let exact_usd = format!("0.{total_tokens:06}");
+    let one_ten_millionth_below = format!("0.{:06}9", total_tokens - 1);
+
+    // Exact equality passes (text and JSON), even with leading '$' and arbitrary decimals.
+    let exact_text = run_in(
+        &root,
+        &[
+            "bench",
+            "estimate",
+            "--cases",
+            "PDS-001",
+            "--pricing",
+            pricing,
+            "--models",
+            "unit-model",
+            "--budget-usd",
+            &format!("${exact_usd}"),
+        ],
+        true,
+    );
+    assert_eq!(exact_text.code, 0, "{}", exact_text.stderr);
+    assert!(
+        exact_text.stdout.contains("within budget"),
+        "{}",
+        exact_text.stdout
+    );
+
+    // Exceeding by 0.0000001 USD fails with exit 1 even though rounded 4-decimal
+    // display strings would match, and still prints JSON before exiting 1.
+    let over_json = run_in(
+        &root,
+        &[
+            "bench",
+            "estimate",
+            "--cases",
+            "PDS-001",
+            "--pricing",
+            pricing,
+            "--models",
+            "unit-model",
+            "--budget-usd",
+            &one_ten_millionth_below,
+            "--json",
+        ],
+        true,
+    );
+    assert_eq!(over_json.code, 1, "{}", over_json.stderr);
+    let parsed_over = pyjson::loads(&over_json.stdout).unwrap();
+    assert_eq!(
+        parsed_over.get("budget_usd").and_then(Json::as_str),
+        Some(one_ten_millionth_below.as_str())
+    );
+    assert_eq!(parsed_over.get("within_budget"), Some(&Json::Bool(false)));
+
+    // Text mode when exceeded prints "exceeds budget" and exits 1.
+    let over_text = run_in(
+        &root,
+        &[
+            "bench",
+            "estimate",
+            "--cases",
+            "PDS-001",
+            "--pricing",
+            pricing,
+            "--budget-usd",
+            "0.0000001",
+        ],
+        true,
+    );
+    assert_eq!(over_text.code, 1, "{}", over_text.stderr);
+    assert!(
+        over_text.stdout.contains("exceeds budget"),
+        "{}",
+        over_text.stdout
+    );
+
+    // Valid comma-grouped currency passes.
+    let comma_ok = run_in(
+        &root,
+        &[
+            "bench",
+            "estimate",
+            "--cases",
+            "PDS-001",
+            "--pricing",
+            pricing,
+            "--budget-usd",
+            "$1,000.50",
+            "--json",
+        ],
+        true,
+    );
+    assert_eq!(comma_ok.code, 0, "{}", comma_ok.stderr);
+    let parsed_comma = pyjson::loads(&comma_ok.stdout).unwrap();
+    assert_eq!(
+        parsed_comma.get("budget_usd").and_then(Json::as_str),
+        Some("1000.50")
+    );
+    assert_eq!(parsed_comma.get("within_budget"), Some(&Json::Bool(true)));
+
+    // Budget without pricing is rejected (exit 2).
+    let no_pricing = run_in(&root, &["bench", "estimate", "--budget-usd", "5.00"], true);
+    assert_eq!(no_pricing.code, 2);
+    assert!(
+        no_pricing
+            .stderr
+            .contains("--budget-usd requires --pricing")
+    );
+
+    // Unreadable pricing file returns exit 2.
+    let missing_pricing = run_in(
+        &root,
+        &[
+            "bench",
+            "estimate",
+            "--pricing",
+            dir.path().join("missing.json").to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(missing_pricing.code, 2);
+    assert!(missing_pricing.stderr.contains("pricing file:"));
+
+    // Invalid budget syntax is rejected (exit 2).
+    for bad in [
+        "-1", "$-1", "-$1", "$$1", "10%", "1,00", "1000,000", ",100", "1,,000", "5.", ".5", "",
+        "abc",
+    ] {
+        let out = run_in(
+            &root,
+            &[
+                "bench",
+                "estimate",
+                "--pricing",
+                pricing,
+                "--budget-usd",
+                bad,
+            ],
+            true,
+        );
+        assert_eq!(out.code, 2, "expected exit 2 for budget {bad:?}");
+        assert!(
+            out.stderr.contains("--budget-usd"),
+            "budget {bad:?}: {}",
+            out.stderr
+        );
+    }
+
+    // Token arithmetic overflow returns exit 2 rather than wrapping.
+    let overflow = run_in(
+        &root,
+        &[
+            "bench",
+            "estimate",
+            "--reps",
+            "4294967295",
+            "--output-tokens",
+            "4294967295",
+        ],
+        true,
+    );
+    assert_eq!(overflow.code, 2);
+    assert!(
+        overflow.stderr.contains("overflowed u64"),
+        "{}",
+        overflow.stderr
+    );
+}
+
+#[test]
+fn bench_selftest_exercises_all_six_strategies_and_both_topics() {
+    let root = repo_root();
+
+    let text = run_in(&root, &["bench", "selftest"], true);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(
+        text.stdout
+            .contains("bench selftest: 2 topic(s), 51 keys, 6 strategies: PASS"),
+        "{}",
+        text.stdout
+    );
+    for expected in [
+        "topic payday-div7a (31 keys): PASS",
+        "topic payg-medicare (20 keys): PASS",
+        "oracle: PASS",
+        "all-blank: PASS",
+        "wrong-authority: PASS",
+        "authority-spam: PASS",
+        "unreadable-citation: PASS",
+        "wrong-value: PASS",
+        "does not validate legal correctness",
+    ] {
+        assert!(
+            text.stdout.contains(expected),
+            "{expected} missing in:\n{}",
+            text.stdout
+        );
+    }
+
+    // JSON output is deterministic across runs and includes exact integer counts.
+    let json1 = run_in(&root, &["bench", "selftest", "--json"], true);
+    let json2 = run_in(&root, &["bench", "selftest", "--json"], true);
+    assert_eq!(json1.code, 0, "{}", json1.stderr);
+    assert_eq!(json1.stdout, json2.stdout);
+
+    let report = bench::selftest(&py(&root)).unwrap();
+    assert!(report.passed);
+    assert_eq!(report.topics.len(), 2);
+    assert_eq!(report.topics[0].topic, "payday-div7a");
+    assert_eq!(report.topics[0].keys, 31);
+    assert_eq!(report.topics[1].topic, "payg-medicare");
+    assert_eq!(report.topics[1].keys, 20);
+    for topic in &report.topics {
+        assert!(topic.passed);
+        assert_eq!(topic.strategies.len(), 6);
+        let unreadable = topic
+            .strategies
+            .iter()
+            .find(|s| s.name == "unreadable-citation")
+            .unwrap();
+        let partly = unreadable.partly_unreadable.as_ref().unwrap();
+        assert_eq!(partly.cited_partly_unreadable, topic.keys);
+        assert_eq!(partly.value_correct, topic.keys);
+        assert_eq!(partly.strict_passed, 0);
+    }
+
+    // Missing benchmark files fail cleanly with an error.
+    let empty_root = tempfile::tempdir().unwrap();
+    assert!(bench::selftest(&py(empty_root.path())).is_err());
+}

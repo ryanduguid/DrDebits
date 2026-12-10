@@ -35,11 +35,13 @@ use crate::pyjson::{self, Json};
 use crate::templates::BENCHMARK_CANARY;
 
 mod runs;
+mod selftest;
 mod usage;
 pub use runs::{
-    Condition, NO_FAMILY, RunRecord, RunsReport, Saturation, Slice, Unstable, criteria, families,
-    read_run, share, strict, summarise,
+    Condition, MAX_CONSECUTIVE_ERRORS, NO_FAMILY, RunRecord, RunsReport, Saturation, Slice,
+    Unstable, criteria, families, read_run, share, strict, summarise,
 };
+pub use selftest::{SelftestReport, StrategyCounts, StrategyResult, TopicSelftest, selftest};
 
 /// A published topic: its folder under `benchmarks/`, what its `keys.json`
 /// must say about several listed authorities (because the scorer applies
@@ -1333,7 +1335,27 @@ pub fn compare(keys: &[Key], a: &[Json], b: &[Json]) -> Result<Vec<Paired>, Stri
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                score(keys, f).map_err(|e| format!("{e} (condition {side}, file {})", i + 1))
+                let place = format!("condition {side}, file {}", i + 1);
+                let run = read_run(f).map_err(|e| format!("{e} ({place})"))?;
+                if let Some(r) = run.filter(RunRecord::is_incomplete) {
+                    let mut reasons = Vec::new();
+                    if r.status.as_deref() == Some("INCOMPLETE") {
+                        reasons.push("status INCOMPLETE".to_string());
+                    }
+                    if let Some(n) = r
+                        .consecutive_errors
+                        .filter(|&n| n >= MAX_CONSECUTIVE_ERRORS)
+                    {
+                        reasons.push(format!(
+                            "consecutive_errors {n} >= {MAX_CONSECUTIVE_ERRORS}"
+                        ));
+                    }
+                    return Err(format!(
+                        "answers file: run is incomplete ({}); cannot compare incomplete runs ({place})",
+                        reasons.join(", ")
+                    ));
+                }
+                score(keys, f).map_err(|e| format!("{e} ({place})"))
             })
             .collect::<Result<Vec<_>, _>>()
     };
@@ -1464,9 +1486,17 @@ pub struct EstimateReport {
     pub total_tokens: u64,
     pub models: Vec<ModelEstimate>,
     pub total_usd: Option<String>,
+    pub budget_usd: Option<String>,
+    pub within_budget: Option<bool>,
 }
 
 /// Options for offline pre-run cost estimation.
+///
+/// When `budget_usd` is supplied, it checks the exact rational combined cost
+/// across selected models (`--models model-a` checks `model-a`,
+/// `--models model-a,model-b` checks their combined estimate and omitting
+/// `--models` checks every configured model in `--pricing`). This is an
+/// estimated spending ceiling only, not an API-enforced spend limit.
 pub struct EstimateOptions<'a> {
     pub topic: &'a str,
     pub era: Option<Era>,
@@ -1476,6 +1506,35 @@ pub struct EstimateOptions<'a> {
     pub with_guide: bool,
     pub pricing: Option<&'a Pricing>,
     pub models: &'a [String],
+    pub budget_usd: Option<&'a str>,
+}
+
+fn parse_budget_usd(raw: &str) -> Result<(Q, String), String> {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix('$').unwrap_or(trimmed);
+    let (whole, frac) = match body.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (body, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let valid_whole = if whole.contains(',') {
+        let mut groups = whole.split(',');
+        let first = groups.next().expect("non-empty split");
+        (1..=3).contains(&first.len())
+            && first.bytes().all(|b| b.is_ascii_digit())
+            && groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+    } else {
+        digits(whole)
+    };
+    let valid_frac = frac.is_none_or(digits);
+    if !valid_whole || !valid_frac {
+        return Err(format!(
+            "--budget-usd {raw} must be a non-negative USD amount (optional leading $, valid comma grouping, no %)"
+        ));
+    }
+    let plain = body.replace(',', "");
+    let (q, _, _) = gate::number(&plain).expect("validated decimal");
+    Ok((q, plain))
 }
 
 fn price_models(
@@ -1483,7 +1542,7 @@ fn price_models(
     requested: &[String],
     input_tokens: u64,
     output_tokens: u64,
-) -> Result<(Vec<ModelEstimate>, Option<String>), String> {
+) -> Result<(Vec<ModelEstimate>, Option<String>, Q), String> {
     let chosen: Vec<&ModelPrice> = if requested.is_empty() {
         table.iter().collect()
     } else {
@@ -1518,7 +1577,7 @@ fn price_models(
         });
     }
     let total_usd = (!models.is_empty()).then(|| gate::decimal(&grand_total, 4));
-    Ok((models, total_usd))
+    Ok((models, total_usd, grand_total))
 }
 
 /// Estimate offline token counts and optional USD cost across selected cases and configured models.
@@ -1532,6 +1591,10 @@ pub fn estimate(root: &PyPath, opts: &EstimateOptions<'_>) -> Result<EstimateRep
     if !opts.models.is_empty() && opts.pricing.is_none() {
         return Err("--models requires --pricing".into());
     }
+    if opts.budget_usd.is_some() && opts.pricing.is_none() {
+        return Err("--budget-usd requires --pricing".into());
+    }
+    let parsed_budget = opts.budget_usd.map(parse_budget_usd).transpose()?;
     let keys = load_keys(root, opts.topic)?;
     let topic = Topic::find(opts.topic)?;
     let questions_file = topic.file("questions.json");
@@ -1574,11 +1637,22 @@ pub fn estimate(root: &PyPath, opts: &EstimateOptions<'_>) -> Result<EstimateRep
         return Err("no questions match the selected filters".into());
     }
     let reps = u64::from(opts.reps);
-    let input_tokens = per_rep_input * reps;
-    let output_tokens = cases as u64 * u64::from(opts.output_tokens) * reps;
-    let (models, total_usd) = match opts.pricing {
+    let overflow = || "token estimate overflowed u64".to_string();
+    let input_tokens = per_rep_input.checked_mul(reps).ok_or_else(overflow)?;
+    let output_tokens = (cases as u64)
+        .checked_mul(u64::from(opts.output_tokens))
+        .and_then(|n| n.checked_mul(reps))
+        .ok_or_else(overflow)?;
+    let total_tokens = input_tokens
+        .checked_add(output_tokens)
+        .ok_or_else(overflow)?;
+    let (models, total_usd, grand_total) = match opts.pricing {
         Some(table) => price_models(&table.models, opts.models, input_tokens, output_tokens)?,
-        None => (Vec::new(), None),
+        None => (Vec::new(), None, ratio(0, 1)),
+    };
+    let (budget_usd, within_budget) = match parsed_budget {
+        Some((limit, plain)) => (Some(plain), Some(!limit.less_than(&grand_total))),
+        None => (None, None),
     };
     Ok(EstimateReport {
         topic: opts.topic.to_string(),
@@ -1588,9 +1662,11 @@ pub fn estimate(root: &PyPath, opts: &EstimateOptions<'_>) -> Result<EstimateRep
         output_tokens_per_case: opts.output_tokens,
         input_tokens,
         output_tokens,
-        total_tokens: input_tokens + output_tokens,
+        total_tokens,
         models,
         total_usd,
+        budget_usd,
+        within_budget,
     })
 }
 
@@ -1617,6 +1693,11 @@ struct EstimateArgs {
     /// Configured model names from `--pricing` to estimate (comma-separated or repeated).
     #[arg(long, value_delimiter = ',')]
     models: Vec<String>,
+    /// Estimated USD ceiling across selected models (requires `--pricing`).
+    /// Checks one model when `--models` names one, or the combined estimate
+    /// across selected/all configured models otherwise. Exits 1 when exceeded.
+    #[arg(long, value_name = "USD", allow_hyphen_values = true)]
+    budget_usd: Option<String>,
     /// Print the estimate as JSON.
     #[arg(long)]
     json: bool,
@@ -1681,6 +1762,14 @@ enum Command {
         #[arg(required = true)]
         answers: Vec<String>,
         /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the offline 6-strategy adversarial selftest across every published
+    /// topic and key. Tests the scorer implementation, not model quality or
+    /// legal correctness of keys.
+    Selftest {
+        /// Print the selftest report as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -2085,6 +2174,17 @@ fn estimate_json(report: &EstimateReport) -> Json {
                 .as_deref()
                 .map_or(Json::Null, Json::str_obj),
         ),
+        (
+            "budget_usd".into(),
+            report
+                .budget_usd
+                .as_deref()
+                .map_or(Json::Null, Json::str_obj),
+        ),
+        (
+            "within_budget".into(),
+            report.within_budget.map_or(Json::Null, Json::Bool),
+        ),
         ("caveat".into(), Json::str_obj(ESTIMATE_CAVEAT)),
     ])
 }
@@ -2103,11 +2203,17 @@ fn run_estimate(root: &PyPath, topic: &str, args: &EstimateArgs) -> Result<u8, S
             with_guide: args.with_guide,
             pricing: loaded_pricing.as_ref(),
             models: &args.models,
+            budget_usd: args.budget_usd.as_deref(),
         },
     )?;
+    let exit = if report.within_budget == Some(false) {
+        EXIT_MISMATCH
+    } else {
+        EXIT_OK
+    };
     if args.json {
         outln!("{}", pyjson::dumps(&estimate_json(&report), false));
-        return Ok(EXIT_OK);
+        return Ok(exit);
     }
     let guide = if report.with_guide {
         "guide included"
@@ -2143,8 +2249,16 @@ fn run_estimate(root: &PyPath, topic: &str, args: &EstimateArgs) -> Result<u8, S
         ),
         None => outln!("note: pass --pricing FILE to estimate USD cost across configured models"),
     }
+    if let (Some(budget), Some(within)) = (&report.budget_usd, report.within_budget) {
+        let status = if within {
+            "within budget"
+        } else {
+            "exceeds budget"
+        };
+        outln!("budget ceiling: ${budget} USD ({status}; combined across selected models)");
+    }
     outln!("note: {ESTIMATE_CAVEAT}");
-    Ok(EXIT_OK)
+    Ok(exit)
 }
 
 fn run_compare(
@@ -2251,6 +2365,7 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
             } => run_compare(&root, &args.topic, &a, &b, usage, pricing.as_deref()),
             Command::Estimate(est) => run_estimate(&root, &args.topic, &est),
             Command::Runs { answers, json } => runs::run_runs(&root, &args.topic, &answers, json),
+            Command::Selftest { json } => selftest::run_selftest(&root, json),
         });
     result.unwrap_or_else(|e| {
         errln!("bench: {e}");

@@ -3771,17 +3771,435 @@ pub struct Args {
     /// something).
     #[arg(long = "preserve-from")]
     preserve_from: Option<String>,
+    /// Write a deterministic SHA-256 attestation receipt JSON file to PATH
+    /// before emitting the report and returning PASS (0), BLOCK (1) or REVIEW
+    /// (3). Returns exit 2 if writing fails or PATH aliases the response, any
+    /// supplied input file or any loaded repository source file. Provides
+    /// deterministic integrity checking, not a digital signature.
+    #[arg(long, value_name = "PATH")]
+    receipt: Option<String>,
 }
 
-fn read_response(path: &str) -> Result<String, Fail> {
-    if path == "-" {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-            .map_err(|e| Fail::Os(e.to_string()))?;
-        Ok(text)
-    } else {
-        builder::read_text(&PyPath::new(path))
+const RECEIPT_DOMAIN: &[u8] = b"drdebits.gate.receipt.v1\0";
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileId {
+    volume: u32,
+    index_high: u32,
+    index_low: u32,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(windows)]
+fn file_id_from_handle(handle: std::os::windows::io::RawHandle) -> std::io::Result<FileId> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    Ok(FileId {
+        volume: info.dwVolumeSerialNumber,
+        index_high: info.nFileIndexHigh,
+        index_low: info.nFileIndexLow,
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn file_id_from_file(file: &std::fs::File) -> std::io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    file_id_from_handle(file.as_raw_handle())
+}
+
+#[cfg(unix)]
+pub(crate) fn file_id_from_file(file: &std::fs::File) -> std::io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok(FileId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(windows)]
+fn stdin_file_id() -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+    let handle = std::io::stdin().as_raw_handle();
+    if unsafe { GetFileType(handle) } == FILE_TYPE_DISK {
+        file_id_from_handle(handle).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn stdin_file_id() -> Option<FileId> {
+    use std::os::fd::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } == 0 && (stat.st_mode & libc::S_IFMT) == libc::S_IFREG
+    {
+        Some(FileId {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+        })
+    } else {
+        None
+    }
+}
+
+/// Inspect the destination path without blocking on named pipes (FIFOs) and
+/// reject non-regular existing file types (directories, FIFOs, sockets, devices).
+#[cfg(unix)]
+fn file_id_at_path(path: &std::path::Path) -> std::io::Result<Option<FileId>> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "receipt destination must be a regular file",
+                ));
+            }
+            Ok(Some(FileId {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Inspect the destination path, rejecting non-regular existing file types
+/// before opening to extract the Windows volume/file-index identity.
+#[cfg(windows)]
+fn file_id_at_path(path: &std::path::Path) -> std::io::Result<Option<FileId>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "receipt destination must be a regular file",
+                ));
+            }
+            let file = std::fs::File::open(path)?;
+            file_id_from_file(&file).map(Some)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Raw-byte snapshot of an input read once: the SHA-256 binds the original
+/// unmodified bytes whilst `text` holds the UTF-8 newline-normalised view used
+/// for evaluation, and `file_id` retains the underlying file identity.
+struct LoadedInput {
+    text: String,
+    raw_sha256: String,
+    file_id: Option<FileId>,
+}
+
+fn decode_normalised(bytes: &[u8]) -> Result<String, Fail> {
+    let text = crate::py::decode_utf8(bytes).map_err(|e| Fail::Decode(e.to_string()))?;
+    Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+fn read_file_snapshot(path: &str) -> Result<LoadedInput, Fail> {
+    let py_path = PyPath::new(path);
+    let os_err = |e: std::io::Error| {
+        Fail::Os(crate::py::oserror_str(
+            &e,
+            &py_path.display(),
+            crate::py::OsStyle::Errno,
+        ))
+    };
+    let mut file = std::fs::File::open(py_path.fs()).map_err(os_err)?;
+    let file_id = file_id_from_file(&file).map_err(os_err)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).map_err(os_err)?;
+    let text = decode_normalised(&bytes)?;
+    let raw_sha256 = builder::sha256_hex(&bytes);
+    Ok(LoadedInput {
+        text,
+        raw_sha256,
+        file_id: Some(file_id),
+    })
+}
+
+fn read_stream(mut reader: impl std::io::Read) -> Result<Vec<u8>, Fail> {
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| Fail::Os(e.to_string()))?;
+    Ok(bytes)
+}
+
+fn read_response_snapshot(path: &str) -> Result<LoadedInput, Fail> {
+    if path == "-" {
+        let file_id = stdin_file_id();
+        let bytes = read_stream(std::io::stdin())?;
+        let raw_sha256 = builder::sha256_hex(&bytes);
+        let text = String::from_utf8(bytes)
+            .map_err(|_| Fail::Os("stream did not contain valid UTF-8".into()))?
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        Ok(LoadedInput {
+            text,
+            raw_sha256,
+            file_id,
+        })
+    } else {
+        read_file_snapshot(path)
+    }
+}
+
+fn read_optional_input(path: Option<&str>, what: &str) -> Result<Option<LoadedInput>, String> {
+    path.map(|p| read_file_snapshot(p).map_err(|e| format!("{what} file: {e}")))
+        .transpose()
+}
+
+fn canonical_or_parent_path(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::canonicalize(dir).map_or_else(|_| path.to_path_buf(), |d| d.join(name))
+}
+
+/// Protected input set retaining BOTH captured file identities (for hard-link
+/// and redirected-stdin alias detection) AND canonicalised input paths (so an
+/// editor's atomic replacement of an input file at the same path is still
+/// refused).
+#[derive(Default)]
+struct ProtectedInputs {
+    ids: std::collections::HashSet<FileId>,
+    paths: std::collections::HashSet<std::path::PathBuf>,
+}
+
+impl ProtectedInputs {
+    fn protect_path(&mut self, path: &std::path::Path, id: FileId) {
+        self.paths.insert(canonical_or_parent_path(path));
+        self.ids.insert(id);
+    }
+
+    fn protect_id(&mut self, id: FileId) {
+        self.ids.insert(id);
+    }
+}
+
+fn check_receipt_destination(path: &str, protected: &ProtectedInputs) -> Result<(), String> {
+    let dest = std::path::Path::new(path);
+    if protected.paths.contains(&canonical_or_parent_path(dest)) {
+        return Err(format!(
+            "receipt path {path} aliases a protected input or repository file"
+        ));
+    }
+    match file_id_at_path(dest) {
+        Ok(Some(id)) if protected.ids.contains(&id) => Err(format!(
+            "receipt path {path} aliases a protected input or repository file"
+        )),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("receipt file {path}: {e}")),
+    }
+}
+
+/// SHA-256 digest of the canonical JSON manifest over all optional gate inputs.
+/// Absent flags serialize as `null` (or `[]` for `--source`), distinct from
+/// present empty files which serialize as the SHA-256 of empty bytes. Each
+/// digest is computed over the exact original raw bytes before decoding.
+pub fn inputs_manifest_sha256(
+    facts: Option<&str>,
+    facts_from: Option<&str>,
+    authorities: Option<&str>,
+    sources: &[String],
+    client_context: Option<&str>,
+    preserve_from: Option<&str>,
+) -> String {
+    let opt = |hash: Option<&str>| hash.map_or(Json::Null, Json::str_obj);
+    let manifest = Json::Object(vec![
+        ("authorities".into(), opt(authorities)),
+        ("client_context".into(), opt(client_context)),
+        ("facts".into(), opt(facts)),
+        ("facts_from".into(), opt(facts_from)),
+        ("preserve_from".into(), opt(preserve_from)),
+        (
+            "sources".into(),
+            Json::Array(sources.iter().map(|h| Json::str_obj(h)).collect()),
+        ),
+    ]);
+    let canonical = pyjson::dumps(&manifest, true);
+    builder::sha256_hex(canonical.as_bytes())
+}
+
+/// SHA-256 digest of the effective whole-response prohibited-conclusion policy
+/// loaded from `src/data/behaviour-tests.yaml`.
+pub fn policy_sha256(conclusions: &[crate::model::Conclusion]) -> String {
+    let items = conclusions
+        .iter()
+        .map(|c| {
+            Json::Object(vec![
+                ("definition".into(), Json::str_obj(&c.definition)),
+                ("label".into(), Json::str_obj(&c.label)),
+                (
+                    "markers".into(),
+                    Json::Array(c.markers.iter().map(|m| Json::str_obj(m)).collect()),
+                ),
+            ])
+        })
+        .collect();
+    let policy = Json::Object(vec![("prohibited_conclusions".into(), Json::Array(items))]);
+    let canonical = pyjson::dumps(&policy, true);
+    builder::sha256_hex(canonical.as_bytes())
+}
+
+/// Compute `SHA256(b"drdebits.gate.receipt.v1\0" || canonical_json(fields))`.
+pub fn receipt_self_hash(fields: &[(String, Json)]) -> String {
+    let canonical_without_hash = pyjson::dumps(&Json::Object(fields.to_vec()), true);
+    let mut preimage = RECEIPT_DOMAIN.to_vec();
+    preimage.extend_from_slice(canonical_without_hash.as_bytes());
+    builder::sha256_hex(&preimage)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_receipt(
+    sources: &crate::builder::Sources,
+    response_sha256: &str,
+    inputs_sha256: &str,
+    report: &Report,
+    report_val: &Json,
+    verdict: &str,
+    code: u8,
+) -> String {
+    let guide_sha256 = builder::build_digests(sources)
+        .into_iter()
+        .find(|(k, _)| *k == "guide_sha256")
+        .expect("build_digests includes guide_sha256")
+        .1;
+    let policy_hash = policy_sha256(&sources.whole_response.prohibited_conclusions);
+    let canonical_report = pyjson::dumps(report_val, true);
+    let report_sha256 = builder::sha256_hex(canonical_report.as_bytes());
+    let mut fields = vec![
+        ("schema_version".into(), Json::Int(BigInt::from(1))),
+        (
+            "tool_version".into(),
+            Json::str_obj(env!("CARGO_PKG_VERSION")),
+        ),
+        ("verdict".into(), Json::str_obj(verdict)),
+        ("exit_code".into(), Json::Int(BigInt::from(code))),
+        (
+            "status".into(),
+            report.status.as_deref().map_or(Json::Null, Json::str_obj),
+        ),
+        ("guide_sha256".into(), Json::Str(guide_sha256)),
+        ("policy_sha256".into(), Json::Str(policy_hash)),
+        ("response_sha256".into(), Json::str_obj(response_sha256)),
+        ("inputs_sha256".into(), Json::str_obj(inputs_sha256)),
+        ("report_sha256".into(), Json::Str(report_sha256)),
+    ];
+    let receipt_sha256 = receipt_self_hash(&fields);
+    fields.push(("receipt_sha256".into(), Json::Str(receipt_sha256)));
+    format!("{}\n", pyjson::dumps(&Json::Object(fields), true))
+}
+
+/// Ownership-tracked temporary file created exclusively via `create_new(true)`.
+/// Only files created by this invocation are removed on drop; a pre-existing
+/// path that collides with `create_new(true)` is never deleted.
+struct OwnedTemp(Option<std::path::PathBuf>);
+
+impl OwnedTemp {
+    fn write_new(path: std::path::PathBuf, body: &[u8]) -> std::io::Result<Self> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let owned = Self(Some(path));
+        file.write_all(body)?;
+        file.flush()?;
+        Ok(owned)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.0.as_deref().expect("active temp path")
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for OwnedTemp {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Atomically publish a receipt to `path`, verifying `path` does not alias any
+/// protected input or repository file both before creation and immediately
+/// before publication.
+///
+/// Filesystem trust assumption: re-validating destination identity immediately
+/// before `rename` narrows the race window to the final rename syscall, but
+/// assumes the destination parent directory is not concurrently manipulated by
+/// an adversarial writer.
+fn publish_receipt_with(
+    path: &str,
+    body: &[u8],
+    protected: &ProtectedInputs,
+    fill_nonce: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
+    before_publish: Option<&mut dyn FnMut()>,
+) -> Result<(), String> {
+    check_receipt_destination(path, protected)?;
+    let dest = std::path::Path::new(path);
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut nonce = [0u8; 8];
+    fill_nonce(&mut nonce).map_err(|e| format!("receipt file {path}: {e}"))?;
+    let suffix = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let tmp_path = parent.join(format!(".drdebits-receipt-{suffix}.tmp"));
+    let mut owned =
+        OwnedTemp::write_new(tmp_path, body).map_err(|e| format!("receipt file {path}: {e}"))?;
+    if let Some(hook) = before_publish {
+        hook();
+    }
+    check_receipt_destination(path, protected)?;
+    std::fs::rename(owned.path(), dest).map_err(|e| format!("receipt file {path}: {e}"))?;
+    owned.disarm();
+    Ok(())
+}
+
+fn write_receipt_atomic(
+    path: &str,
+    body: &[u8],
+    protected: &ProtectedInputs,
+) -> Result<(), String> {
+    publish_receipt_with(
+        path,
+        body,
+        protected,
+        &mut |buf| getrandom::fill(buf).map_err(|e| format!("os entropy failed: {e}")),
+        None,
+    )
 }
 
 /// Read and parse the `--facts` or `--authorities` file, when one is given.
@@ -3799,9 +4217,11 @@ pub(crate) fn load_list<T>(
 }
 
 pub fn main(root: Option<&str>, args: Args) -> u8 {
-    let loaded = crate::root_for(root)
-        .and_then(|root| builder::load_sources(&root))
-        .and_then(|sources| Ok((sources, read_response(&args.response)?)));
+    let loaded = crate::root_for(root).and_then(|root| {
+        let sources = builder::load_sources(&root)?;
+        let response = read_response_snapshot(&args.response)?;
+        Ok((sources, response))
+    });
     let (sources, response) = match loaded {
         Ok(found) => found,
         Err(e) => {
@@ -3809,58 +4229,159 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
             return EXIT_COULD_NOT_RUN;
         }
     };
-    let lists = load_list(args.facts.as_deref(), "facts", load_facts).and_then(|facts| {
-        let from_transcript = load_list(args.facts_from.as_deref(), "facts-from", load_facts_from)?;
+    let loaded_inputs = (|| -> Result<_, String> {
+        let mut protected = ProtectedInputs::default();
+        for (path, id) in &sources.loaded_files {
+            protected.protect_path(path, *id);
+        }
+        if args.response == "-" {
+            if let Some(id) = response.file_id {
+                protected.protect_id(id);
+            }
+        } else {
+            protected.protect_path(
+                std::path::Path::new(&args.response),
+                response.file_id.expect("file response carries FileId"),
+            );
+        }
+        let raw_facts = read_optional_input(args.facts.as_deref(), "facts")?;
+        if let (Some(p), Some(i)) = (args.facts.as_deref(), raw_facts.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
+        }
+        let facts = raw_facts
+            .as_ref()
+            .map(|i| load_facts(&i.text))
+            .transpose()?;
+        let raw_facts_from = read_optional_input(args.facts_from.as_deref(), "facts-from")?;
+        if let (Some(p), Some(i)) = (args.facts_from.as_deref(), raw_facts_from.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
+        }
+        let from_transcript = raw_facts_from
+            .as_ref()
+            .map(|i| load_facts_from(&i.text))
+            .transpose()?;
         let facts = merge_facts(facts, from_transcript);
-        let authorities = load_list(args.authorities.as_deref(), "authorities", load_authorities)?;
-        let client_context = load_list(
-            args.client_context.as_deref(),
-            "client-context",
-            load_client_context,
-        )?;
-        let quoted = args
+        let raw_authorities = read_optional_input(args.authorities.as_deref(), "authorities")?;
+        if let (Some(p), Some(i)) = (args.authorities.as_deref(), raw_authorities.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
+        }
+        let authorities = raw_authorities
+            .as_ref()
+            .map(|i| load_authorities(&i.text))
+            .transpose()?;
+        let raw_client_context =
+            read_optional_input(args.client_context.as_deref(), "client-context")?;
+        if let (Some(p), Some(i)) = (args.client_context.as_deref(), raw_client_context.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
+        }
+        let client_context = raw_client_context
+            .as_ref()
+            .map(|i| load_client_context(&i.text))
+            .transpose()?;
+        let source_snaps = args
             .sources
             .iter()
-            .map(|path| {
-                builder::read_text(&PyPath::new(path)).map_err(|e| format!("source file: {e}"))
-            })
-            .collect::<Result<Vec<String>, String>>()?;
-        let original = args
-            .preserve_from
-            .as_deref()
-            .map(|path| {
-                builder::read_text(&PyPath::new(path))
-                    .map_err(|e| format!("preserve-from file: {e}"))
-            })
-            .transpose()?;
-        Ok((facts, authorities, client_context, quoted, original))
-    });
-    let (facts, authorities, client_context, quoted, original) = match lists {
-        Ok(lists) => lists,
-        Err(e) => {
+            .map(|path| read_file_snapshot(path).map_err(|e| format!("source file: {e}")))
+            .collect::<Result<Vec<LoadedInput>, String>>()?;
+        for (p, snap) in args.sources.iter().zip(&source_snaps) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                snap.file_id.expect("input snapshot carries FileId"),
+            );
+        }
+        let quoted: Vec<String> = source_snaps.iter().map(|s| s.text.clone()).collect();
+        let source_hashes: Vec<String> =
+            source_snaps.iter().map(|s| s.raw_sha256.clone()).collect();
+        let raw_original = read_optional_input(args.preserve_from.as_deref(), "preserve-from")?;
+        if let (Some(p), Some(i)) = (args.preserve_from.as_deref(), raw_original.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
+        }
+        let inputs_sha256 = inputs_manifest_sha256(
+            raw_facts.as_ref().map(|i| i.raw_sha256.as_str()),
+            raw_facts_from.as_ref().map(|i| i.raw_sha256.as_str()),
+            raw_authorities.as_ref().map(|i| i.raw_sha256.as_str()),
+            &source_hashes,
+            raw_client_context.as_ref().map(|i| i.raw_sha256.as_str()),
+            raw_original.as_ref().map(|i| i.raw_sha256.as_str()),
+        );
+        let original = raw_original.map(|i| i.text);
+        Ok((
+            facts,
+            authorities,
+            client_context,
+            quoted,
+            original,
+            inputs_sha256,
+            protected,
+        ))
+    })();
+    let (facts, authorities, client_context, quoted, original, inputs_sha256, protected) =
+        match loaded_inputs {
+            Ok(lists) => lists,
+            Err(e) => {
+                errln!("gate: {e}");
+                return EXIT_COULD_NOT_RUN;
+            }
+        };
+    if let Some(receipt_path) = &args.receipt
+        && let Err(e) = check_receipt_destination(receipt_path, &protected)
+    {
+        errln!("gate: {e}");
+        return EXIT_COULD_NOT_RUN;
+    }
+    let mut report = check(
+        &response.text,
+        &sources.whole_response.prohibited_conclusions,
+    );
+    if let Some(facts) = &facts {
+        check_facts(&response.text, facts, &mut report);
+    }
+    if let Some(authorities) = &authorities {
+        check_authorities(&response.text, authorities, &mut report);
+    }
+    if let Some(context) = &client_context {
+        check_client_context(&response.text, facts.as_deref(), context, &mut report);
+    }
+    if !quoted.is_empty() {
+        check_quotes(&response.text, &quoted, &mut report);
+    }
+    if let Some(original) = &original {
+        check_preserved(&response.text, original, &mut report);
+    }
+    let (verdict, code) = report.verdict();
+    let report_val = report_json(&report);
+    if let Some(receipt_path) = &args.receipt {
+        let receipt_body = build_receipt(
+            &sources,
+            &response.raw_sha256,
+            &inputs_sha256,
+            &report,
+            &report_val,
+            verdict,
+            code,
+        );
+        if let Err(e) = write_receipt_atomic(receipt_path, receipt_body.as_bytes(), &protected) {
             errln!("gate: {e}");
             return EXIT_COULD_NOT_RUN;
         }
-    };
-    let mut report = check(&response, &sources.whole_response.prohibited_conclusions);
-    if let Some(facts) = &facts {
-        check_facts(&response, facts, &mut report);
     }
-    if let Some(authorities) = &authorities {
-        check_authorities(&response, authorities, &mut report);
-    }
-    if let Some(context) = &client_context {
-        check_client_context(&response, facts.as_deref(), context, &mut report);
-    }
-    if !quoted.is_empty() {
-        check_quotes(&response, &quoted, &mut report);
-    }
-    if let Some(original) = &original {
-        check_preserved(&response, original, &mut report);
-    }
-    let (verdict, code) = report.verdict();
     if args.json {
-        outln!("{}", pyjson::dumps(&report_json(&report), false));
+        outln!("{}", pyjson::dumps(&report_val, false));
         return code;
     }
     outln!(
@@ -3995,5 +4516,175 @@ mod tests {
                 "{case}: {original:?} -> {rewrite:?}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_windows_handle_returns_os_error() {
+        assert!(file_id_from_handle(std::ptr::null_mut()).is_err());
+    }
+
+    #[test]
+    fn publish_receipt_fault_paths_preserve_ownership_and_clean_up_temps() {
+        let dir = tempfile::tempdir().unwrap();
+        let protected_file = dir.path().join("input.txt");
+        std::fs::write(&protected_file, "keep me").unwrap();
+        let protected_id = file_id_at_path(&protected_file).unwrap().unwrap();
+        let mut protected = ProtectedInputs::default();
+        protected.protect_path(&protected_file, protected_id);
+
+        let count_temps = || {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".drdebits-receipt-")
+                })
+                .count()
+        };
+
+        // 1. Entropy acquisition failure returns Err without creating any file.
+        let dest1 = dir.path().join("entropy.json");
+        let err = publish_receipt_with(
+            dest1.to_str().unwrap(),
+            b"{}\n",
+            &protected,
+            &mut |_| Err("entropy unavailable".into()),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("entropy unavailable"), "{err}");
+        assert!(!dest1.exists());
+        assert_eq!(count_temps(), 0);
+
+        // 2. Temp-file collision fails closed WITHOUT deleting the pre-existing unowned file.
+        let fixed_nonce = [0xab; 8];
+        let pre_existing_tmp = dir.path().join(".drdebits-receipt-abababababababab.tmp");
+        std::fs::write(&pre_existing_tmp, "unowned sentinel").unwrap();
+        let dest2 = dir.path().join("collision.json");
+        let err = publish_receipt_with(
+            dest2.to_str().unwrap(),
+            b"{}\n",
+            &protected,
+            &mut |buf| {
+                buf.copy_from_slice(&fixed_nonce);
+                Ok(())
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("receipt file"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&pre_existing_tmp).unwrap(),
+            "unowned sentinel",
+            "pre-existing colliding temp file must never be deleted"
+        );
+        std::fs::remove_file(&pre_existing_tmp).unwrap();
+
+        // 3. Destination identity changes between validation and publication (hard link to protected input).
+        let dest3 = dir.path().join("toctou.json");
+        let dest3_clone = dest3.clone();
+        let protected_clone = protected_file.clone();
+        let err = publish_receipt_with(
+            dest3.to_str().unwrap(),
+            b"{}\n",
+            &protected,
+            &mut |buf| {
+                buf.copy_from_slice(&[0xcd; 8]);
+                Ok(())
+            },
+            Some(&mut || {
+                std::fs::hard_link(&protected_clone, &dest3_clone).unwrap();
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("aliases a protected"), "{err}");
+        assert_eq!(std::fs::read_to_string(&protected_file).unwrap(), "keep me");
+        assert_eq!(count_temps(), 0, "owned temp file must be cleaned up");
+
+        // 4. Rename failure (directory created at dest before rename) cleans up owned temp file.
+        let dest4 = dir.path().join("becomes-dir");
+        let dest4_clone = dest4.clone();
+        let err = publish_receipt_with(
+            dest4.to_str().unwrap(),
+            b"{}\n",
+            &protected,
+            &mut |buf| {
+                buf.copy_from_slice(&[0xef; 8]);
+                Ok(())
+            },
+            Some(&mut || {
+                std::fs::create_dir(&dest4_clone).unwrap();
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("receipt file"), "{err}");
+        assert_eq!(
+            count_temps(),
+            0,
+            "owned temp file must be cleaned up on rename failure"
+        );
+
+        // 5. Atomic replacement of an input file (new identity B at same protected path) is still refused.
+        let replacement = dir.path().join("replacement.tmp");
+        std::fs::write(&replacement, "edited by user").unwrap();
+        std::fs::rename(&replacement, &protected_file).unwrap();
+        let err = write_receipt_atomic(protected_file.to_str().unwrap(), b"{}\n", &protected)
+            .unwrap_err();
+        assert!(err.contains("aliases a protected"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&protected_file).unwrap(),
+            "edited by user"
+        );
+
+        // 6. Repository source loaded via load_sources records its FileId during load,
+        //    protecting both the original identity (via hard link) and the path after atomic replacement.
+        let repo_copy = tempfile::tempdir().unwrap();
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        for sub in ["src/data", "src/guide"] {
+            let dst_sub = repo_copy.path().join(sub);
+            std::fs::create_dir_all(&dst_sub).unwrap();
+            for entry in std::fs::read_dir(repo_root.join(sub)).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), dst_sub.join(entry.file_name())).unwrap();
+            }
+        }
+        let loaded_sources =
+            builder::load_sources(&PyPath::new(&repo_copy.path().to_string_lossy())).unwrap();
+        let mut repo_protected = ProtectedInputs::default();
+        for (p, id) in &loaded_sources.loaded_files {
+            repo_protected.protect_path(p, *id);
+        }
+        let bt = repo_copy.path().join("src/data/behaviour-tests.yaml");
+        let bt_old_link = repo_copy.path().join("old-bt-link.yaml");
+        std::fs::hard_link(&bt, &bt_old_link).unwrap();
+        let bt_new = repo_copy.path().join("new-bt.yaml");
+        std::fs::write(&bt_new, "replaced repo file").unwrap();
+        std::fs::rename(&bt_new, &bt).unwrap();
+        // Both the replaced path AND the hard link to the original loaded FileId are refused.
+        assert!(check_receipt_destination(bt.to_str().unwrap(), &repo_protected).is_err());
+        assert!(check_receipt_destination(bt_old_link.to_str().unwrap(), &repo_protected).is_err());
+
+        // 7. Non-regular/invalid destination paths and failing stream reads fail cleanly.
+        assert!(file_id_at_path(std::path::Path::new("bad\0path")).is_err());
+        assert_eq!(
+            canonical_or_parent_path(std::path::Path::new("")),
+            std::path::PathBuf::from("")
+        );
+        assert_eq!(
+            canonical_or_parent_path(std::path::Path::new("nonexistent-dir-xyz/file.json")),
+            std::path::PathBuf::from("nonexistent-dir-xyz/file.json")
+        );
+        struct FailingReader;
+        impl std::io::Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken pipe"))
+            }
+        }
+        assert!(read_stream(FailingReader).is_err());
     }
 }

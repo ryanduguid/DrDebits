@@ -274,18 +274,40 @@ fn release_policy(repository: &std::path::Path) -> &'static std::path::Path {
     static BINARY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     BINARY.get_or_init(|| {
         #[cfg(windows)]
-        let bash = {
+        let mut command = {
             let git = std::process::Command::new("git")
                 .args(["var", "GIT_SHELL_PATH"])
                 .output()
                 .expect("locate Git for Windows");
             assert!(git.status.success(), "git var GIT_SHELL_PATH");
-            std::path::Path::new(std::str::from_utf8(&git.stdout).unwrap().trim())
-                .with_file_name("bash.exe")
+            let bash = std::path::Path::new(std::str::from_utf8(&git.stdout).unwrap().trim())
+                .with_file_name("bash.exe");
+            let mut cmd = std::process::Command::new(&bash);
+            let mut paths = Vec::new();
+            if let Some(dir) = bash.parent() {
+                paths.push(dir.to_path_buf());
+            }
+            // GitHub's windows-2025 runners omit unzip from Git Bash; provide a
+            // bsdtar-backed unzip shim for release-policy's pinned gates.sh when absent.
+            let shim_dir = std::env::temp_dir().join("drdebits-ci-gates-unzip-shim");
+            let _ = std::fs::create_dir_all(&shim_dir);
+            let shim = shim_dir.join("unzip");
+            let _ = std::fs::write(
+                &shim,
+                "#!/usr/bin/env bash\nset -euo pipefail\narchive=''\nmember=''\ndest='.'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -q|-o) shift ;;\n    -d) dest=\"$2\"; shift 2 ;;\n    *) if [ -z \"$archive\" ]; then archive=\"$1\"; else member=\"$1\"; fi; shift ;;\n  esac\ndone\nif [ -n \"$member\" ]; then\n  tar -xf \"$archive\" -C \"$dest\" \"$member\"\nelse\n  tar -xf \"$archive\" -C \"$dest\"\nfi\n",
+            );
+            paths.push(shim_dir);
+            if let Some(existing) = std::env::var_os("PATH") {
+                paths.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+            cmd
         };
         #[cfg(not(windows))]
-        let bash = "bash";
-        let output = std::process::Command::new(bash)
+        let mut command = std::process::Command::new("bash");
+        let output = command
             .arg(".github/ci/release-policy.sh")
             .current_dir(repository)
             .output()

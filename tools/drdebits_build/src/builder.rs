@@ -3,7 +3,8 @@
 
 //! Assemble the runtime files from src/. Deterministic, LF, UTF-8.
 
-use std::path::Path;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
@@ -118,6 +119,8 @@ pub struct Sources {
     pub vendor: Sectioned,
     pub concordance: Sectioned,
     pub changelog: Vec<Row>,
+    /// Repository source files captured from their open handles during `load_sources`.
+    pub(crate) loaded_files: Vec<(PathBuf, crate::gate::FileId)>,
 }
 
 impl Sources {
@@ -155,11 +158,13 @@ fn is_markdown_suffix(tail: &str) -> bool {
 }
 
 /// A text read whose failure is an `OSError` or a `UnicodeDecodeError`.
+/// When called inside `load_sources`, also records the file's path and
+/// underlying `FileId` from the same open handle.
 pub fn read_text(path: &PyPath) -> Result<String, Fail> {
-    py::read_text(&path.fs()).map_err(|e| match e {
-        py::ReadError::Os(e) => Fail::Os(py::oserror_str(&e, &path.display(), OsStyle::Errno)),
-        py::ReadError::Decode(e) => Fail::Decode(e.to_string()),
-    })
+    let bytes = read_bytes_recording(path)
+        .map_err(|e| Fail::Os(py::oserror_str(&e, &path.display(), OsStyle::Errno)))?;
+    let text = py::decode_utf8(&bytes).map_err(|e| Fail::Decode(e.to_string()))?;
+    Ok(py::universal_newlines(&text))
 }
 
 /// A text read for a caller that reports either failure alike: the
@@ -173,7 +178,48 @@ pub fn read_bytes(path: &PyPath) -> Result<Vec<u8>, Fail> {
         .map_err(|e| Fail::Os(py::oserror_str(&e, &path.display(), OsStyle::Errno)))
 }
 
+thread_local! {
+    static LOAD_LOG: RefCell<Option<Vec<(PathBuf, crate::gate::FileId)>>> = const { RefCell::new(None) };
+}
+
+struct LoadScope;
+
+impl LoadScope {
+    fn enter() -> Self {
+        LOAD_LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
+        Self
+    }
+
+    fn take(self) -> Vec<(PathBuf, crate::gate::FileId)> {
+        LOAD_LOG.with(|log| log.borrow_mut().take().unwrap_or_default())
+    }
+}
+
+impl Drop for LoadScope {
+    fn drop(&mut self) {
+        LOAD_LOG.with(|log| {
+            let _ = log.borrow_mut().take();
+        });
+    }
+}
+
+/// Read a file's raw bytes from a single open handle, recording its path and
+/// underlying `FileId` when called inside `load_sources`.
+pub(crate) fn read_bytes_recording(path: &PyPath) -> Result<Vec<u8>, std::io::Error> {
+    let mut file = std::fs::File::open(path.fs())?;
+    let id = crate::gate::file_id_from_file(&file)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    LOAD_LOG.with(|log| {
+        if let Some(entries) = log.borrow_mut().as_mut() {
+            entries.push((path.fs().to_path_buf(), id));
+        }
+    });
+    Ok(bytes)
+}
+
 pub fn load_sources(root: &PyPath) -> Result<Sources, Fail> {
+    let scope = LoadScope::enter();
     let data = root.join("src").join("data");
     let meta = model::load_metadata(&data.join("metadata.yaml"))?;
     model::validate_required_metadata(&meta)?;
@@ -190,16 +236,21 @@ pub fn load_sources(root: &PyPath) -> Result<Sources, Fail> {
     }
     let (behaviour, whole_response) =
         model::load_behaviour_file(&data.join("behaviour-tests.yaml"))?;
+    let apes = model::load_apes_map(&data.join("apes-110-map.yaml"))?;
+    let vendor = model::load_vendor_assurance(&data.join("ai-vendor-assurance.yaml"))?;
+    let concordance = model::load_concordance(&data.join("gs55-concordance.yaml"))?;
+    let changelog = model::load_changelog(&data.join("changelog.yaml"))?;
     Ok(Sources {
         meta,
         fragments,
         catalogue,
         behaviour,
         whole_response,
-        apes: model::load_apes_map(&data.join("apes-110-map.yaml"))?,
-        vendor: model::load_vendor_assurance(&data.join("ai-vendor-assurance.yaml"))?,
-        concordance: model::load_concordance(&data.join("gs55-concordance.yaml"))?,
-        changelog: model::load_changelog(&data.join("changelog.yaml"))?,
+        apes,
+        vendor,
+        concordance,
+        changelog,
+        loaded_files: scope.take(),
     })
 }
 

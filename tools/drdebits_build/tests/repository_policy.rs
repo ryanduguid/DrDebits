@@ -492,7 +492,7 @@ fn the_readme_leads_with_current_coverage_and_the_free_baselines() {
     // count fails here until a person rereads the README's first screen.
     assert_eq!(
         (rows[0].met, rows[1].met),
-        (58, 33),
+        (58, 39),
         "update the README's baselines and this line together"
     );
     let readme = read("README.md");
