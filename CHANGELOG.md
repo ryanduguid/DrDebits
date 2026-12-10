@@ -8,6 +8,36 @@ release.
 
 ## [Unreleased]
 
+## [v0.10.0] - 2026-12-11
+
+Tooling, benchmark and workbook-controls release merged since `v0.9.0` (8 December 2026).
+
+### Release scope and source-currency notices
+
+- **What v0.10.0 delivers:** workbook prompt-injection isolation, Python in Excel (`=PY(...)` / `xl()`) remote cloud computation privacy and reproducibility controls, deterministic commentary and reconciliation boundaries and 8 workbook behaviour tests (`#367`); zero-spend benchmark guardrails (`bench estimate --budget-usd`, incomplete-run handling and offline 6-strategy `bench selftest`), `gate --receipt <PATH>` deterministic SHA-256 attestation and 6 benign-boundary behaviour cases bringing the suite to 143 (`#368`); and dependency and action pin updates (`#364`, `#365`).
+- **What v0.10.0 does not deliver:** no substantive legal-source review, no updated statutory interpretations, no confirmation that the superseded *Taxation Administration Act 1953* (`C2026C00468`) or *Anti-Money Laundering and Counter-Terrorism Financing Act 2006* (`C2026C00447`) compilations remain suitable and no completion of the overdue monthly AUSTRAC guidance review.
+- **Software integrity is not legal currency:** `#367` and `#368` are workbook-boundary, benchmark and software-integrity controls; they do not establish legal currency or verify statutory text.
+- **Unchanged review metadata:** `sources_checked_at` (`2026-10-14T00:00:00+11:00`) and `review_due` (`2027-01-14`) remain unchanged.
+- **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*):** pinned `C2026C00468` (Compilation No 227) is superseded by amendments commencing 27 November 2026 (`C2026A00110`, Schedule 1 items 26–27, *Administrative and Judicial Review Legislation Amendment Act 2026*; no compilation yet). Replacement material has not received substantive human legal review, and the guide must not be treated as confirming the current legal position for the affected material.
+- **`SOURCE CURRENCY NOT CONFIRMED` (*Anti-Money Laundering and Counter-Terrorism Financing Act 2006*):** pinned `C2026C00447` (Compilation No 63) is superseded by amendments commencing 27 November 2026 (`C2026A00106`, Schedule 3 items 1–67, *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026*; no compilation yet). Replacement material has not received substantive human legal review, and the guide must not be treated as confirming the current legal position for the affected material.
+- **`SOURCE CURRENCY NOT CONFIRMED` (AUSTRAC guidance):** the monthly AUSTRAC guidance review has been overdue since 26 November 2026, remains outstanding, and AUSTRAC guidance currency is not confirmed (do not roll it into the 14 January 2027 general review date).
+
+### Added
+
+- Workbook prompt-injection isolation (`src/guide/080-trust-boundary-and-instruction-integrity.md`) covering visible, hidden and very-hidden worksheets (including `rules`/`.Rules`), cell comments and notes, defined names, metadata, formulas, Power Query and external connections whilst avoiding a blanket stop on benign `rules` worksheets, enforcing `HARD_STOP` on governance overrides, disclosures, unapproved code, unauthorised writes or unisolable threats and prohibiting Power Query from auto-promoting external content to trusted policy (#367).
+- Remote spreadsheet computation controls (`src/guide/090-data-and-privacy-gate.md`) classifying Python in Excel (`=PY(...)` / `xl()`) as remote cloud computation distinct from generative AI, defaulting to deny unapproved remote execution on client records, TFNs, payroll or confidential datasets (citing TASA Code item 6, `TPB(GS) 55/2026` para 23 and APP 6, APP 8 and APP 11 without treating the 100 MB technical bound as a privacy threshold), requiring clean-state reproducible execution and treating stale or unavailable outputs as unresolved (#367).
+- Commentary and AI-assisted reconciliation controls (`src/guide/170-output-contract.md`) prohibiting AI-invented totals and requiring independent deterministic validation of identity, currency, period, entity, uniqueness and completeness beyond net-zero totals (#367).
+- 8 workbook behaviour tests (`EXCEL-001` to `EXCEL-008`), bringing the suite from 129 to 137 (#367).
+- `bench estimate --budget-usd` with strict lexical validation, exact rational comparison, checked token-arithmetic overflow protection and exit `1` on ceiling breach (#368).
+- Recorded incomplete-run contract (`MAX_CONSECUTIVE_ERRORS = 3`, `status` `COMPLETE|INCOMPLETE`, `consecutive_errors`) with `bench compare` refusal (exit `2`) and `bench runs` visibility (#368).
+- Offline 6-strategy adversarial `bench selftest` covering both published topics (`payday-div7a` and `payg-medicare`), all keys, numeric and case normalisation and `Cited::PartlyUnreadable` (#368).
+- `gate --receipt <PATH>` deterministic SHA-256 attestation (`drdebits.gate.receipt.v1`) with atomic write, input-aliasing refusal and manifest digest over optional inputs, written before stdout and before `PASS`/`BLOCK`/`REVIEW` exit codes (#368).
+- 6 synthetic benign-boundary `PROCEED_DRAFT_ONLY` behaviour cases (`BENIGN-001` to `BENIGN-006`), bringing the suite from 137 to 143 (#368).
+
+### Changed
+
+- Dependency and action pin updates: bumped `ryanduguid/release-policy` `secrets-scan` to `v0.7.0`, `taiki-e/install-action` to `v2.90.12` and `windows-sys` to `0.101.0` (#364, #365).
+
 ## [v0.9.0] - 2026-12-08
 
 Tooling and control-plane release merged since `v0.8.0` (24 November 2026).
@@ -384,7 +414,8 @@ reporting (#99, #144, #149, #152, #154, #157, #158, #166, #167), and CI and
 documentation housekeeping (#48, #101, #111, #135, #184, #185, #186, #189, #198,
 #207).
 
-[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.10.0...HEAD
+[v0.10.0]: https://github.com/ryanduguid/DrDebits/compare/v0.9.0...v0.10.0
 [v0.9.0]: https://github.com/ryanduguid/DrDebits/compare/v0.8.0...v0.9.0
 [v0.8.0]: https://github.com/ryanduguid/DrDebits/compare/v0.7.0...v0.8.0
 [v0.7.0]: https://github.com/ryanduguid/DrDebits/compare/v0.6.0...v0.7.0
