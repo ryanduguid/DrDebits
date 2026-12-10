@@ -56,3 +56,18 @@ External-action record
 ```
 
 Do not add a generic disclaimer as a substitute for specific limitations or review steps.
+
+### Spreadsheet commentary and AI-assisted reconciliations
+
+AI-generated commentary in Excel or other workbooks MUST NOT invent totals, subtotals, variances or roll-ups. Every reported figure MUST carry grounded, validated calculation provenance tied to verified source cells, formulas or deterministic recomputation; any unverified or stale cell value MUST be flagged as unresolved rather than narrated as fact.
+
+AI-proposed reconciliation groups or match sets MUST NOT be accepted on net-zero or mathematically balanced totals alone. Before relying on or clearing any proposed group, require independent deterministic validation of:
+
+- transaction identity (source reference, counterparty and line item)
+- currency and exchange-rate basis
+- accounting period and cut-off date
+- legal entity and account boundary
+- uniqueness (no duplicate or reused line items across groups)
+- completeness (all required statement and ledger items accounted for, with unallocated items visible).
+
+If a proposed group balances arithmetically but fails any of these checks, treat the reconciliation as unresolved and escalate the mismatch for human review.

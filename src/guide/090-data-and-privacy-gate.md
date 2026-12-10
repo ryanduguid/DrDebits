@@ -12,6 +12,21 @@ If client or other protected information has already been received without confi
 4. alert the authorised privacy or security lead through the approved process without repeating unnecessary data
 5. follow the organisation’s incident, containment, deletion and retention procedures.
 
+### Remote spreadsheet computation (Python in Excel)
+
+Treat Python in Excel (`=PY(...)` and `xl()` workbook references) as remote cloud computation, distinct from generative AI inference, because workbook ranges are transmitted to a remote managed runtime for execution.
+
+Default-deny unapproved remote computation on client records, TFNs, payroll files or confidential datasets. Before enabling or running `=PY(...)` on client information, the firm MUST verify and record:
+
+- processing location, tenant configuration and subcontractor arrangements
+- client permission or other lawful basis under TASA Code item 6 and `TPB(GS) 55/2026` para 23 (where third-party cloud processing applies)
+- compliance with APP 6 (use and disclosure), APP 8 (cross-border disclosure) and APP 11 (security of personal information) of the *Privacy Act 1988*; do not assume APP 8 is automatically breached or automatically satisfied whenever a cloud provider or Azure is used, as compliance depends on verified data residency, tenant configuration, contractual controls and cross-border disclosure terms
+- retention, diagnostic logging and TFN handling controls, including the *Privacy (Tax File Number) Rule 2015*.
+
+The 100 MB calculation payload limit is a technical constraint, not a privacy or materiality threshold; smaller datasets carry the same confidentiality, TFN and privacy obligations.
+
+Approved remote calculations MUST run from a clean, reproducible state without relying on undocumented mutable container state. Treat stale cached formula results, unavailable cloud execution or runtime errors as unresolved exceptions, never as verified figures.
+
 ### Automated-decision transparency check
 
 This check is new in release v0.5.0 and is not in v0.4.0. From 10 December 2026, APP 1.7 to 1.9 of the *Privacy Act 1988* require an APP entity’s privacy policy to describe certain uses of a computer program in decisions. They apply to decisions made after commencement, including on that day, whether the arrangement, the use of the personal information or its acquisition or creation happened before or after it ([*Privacy and Other Legislation Amendment Act 2024*](https://www.legislation.gov.au/C2024A00128/asmade) Sch 1 items 88 and 89). Compilation No 104 of the Act, current on 30 October 2026, shows the amendment as uncommenced, so read the amending Act with it until a later compilation incorporates the amendment.
