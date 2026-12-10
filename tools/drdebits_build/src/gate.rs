@@ -3784,7 +3784,7 @@ const RECEIPT_DOMAIN: &[u8] = b"drdebits.gate.receipt.v1\0";
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct FileId {
+pub(crate) struct FileId {
     volume: u32,
     index_high: u32,
     index_low: u32,
@@ -3792,7 +3792,7 @@ struct FileId {
 
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct FileId {
+pub(crate) struct FileId {
     dev: u64,
     ino: u64,
 }
@@ -3814,13 +3814,13 @@ fn file_id_from_handle(handle: std::os::windows::io::RawHandle) -> std::io::Resu
 }
 
 #[cfg(windows)]
-fn file_id_from_file(file: &std::fs::File) -> std::io::Result<FileId> {
+pub(crate) fn file_id_from_file(file: &std::fs::File) -> std::io::Result<FileId> {
     use std::os::windows::io::AsRawHandle;
     file_id_from_handle(file.as_raw_handle())
 }
 
 #[cfg(unix)]
-fn file_id_from_file(file: &std::fs::File) -> std::io::Result<FileId> {
+pub(crate) fn file_id_from_file(file: &std::fs::File) -> std::io::Result<FileId> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     Ok(FileId {
@@ -3829,9 +3829,72 @@ fn file_id_from_file(file: &std::fs::File) -> std::io::Result<FileId> {
     })
 }
 
+#[cfg(windows)]
+fn stdin_file_id() -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+    let handle = std::io::stdin().as_raw_handle();
+    if unsafe { GetFileType(handle) } == FILE_TYPE_DISK {
+        file_id_from_handle(handle).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn stdin_file_id() -> Option<FileId> {
+    use std::os::fd::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } == 0 && (stat.st_mode & libc::S_IFMT) == libc::S_IFREG
+    {
+        Some(FileId {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+        })
+    } else {
+        None
+    }
+}
+
+/// Inspect the destination path without blocking on named pipes (FIFOs) and
+/// reject non-regular existing file types (directories, FIFOs, sockets, devices).
+#[cfg(unix)]
 fn file_id_at_path(path: &std::path::Path) -> std::io::Result<Option<FileId>> {
-    match std::fs::File::open(path) {
-        Ok(file) => file_id_from_file(&file).map(Some),
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "receipt destination must be a regular file",
+                ));
+            }
+            Ok(Some(FileId {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Inspect the destination path, rejecting non-regular existing file types
+/// before opening to extract the Windows volume/file-index identity.
+#[cfg(windows)]
+fn file_id_at_path(path: &std::path::Path) -> std::io::Result<Option<FileId>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "receipt destination must be a regular file",
+                ));
+            }
+            let file = std::fs::File::open(path)?;
+            file_id_from_file(&file).map(Some)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -3883,6 +3946,7 @@ fn read_stream(mut reader: impl std::io::Read) -> Result<Vec<u8>, Fail> {
 
 fn read_response_snapshot(path: &str) -> Result<LoadedInput, Fail> {
     if path == "-" {
+        let file_id = stdin_file_id();
         let bytes = read_stream(std::io::stdin())?;
         let raw_sha256 = builder::sha256_hex(&bytes);
         let text = String::from_utf8(bytes)
@@ -3892,7 +3956,7 @@ fn read_response_snapshot(path: &str) -> Result<LoadedInput, Fail> {
         Ok(LoadedInput {
             text,
             raw_sha256,
-            file_id: None,
+            file_id,
         })
     } else {
         read_file_snapshot(path)
@@ -3904,40 +3968,50 @@ fn read_optional_input(path: Option<&str>, what: &str) -> Result<Option<LoadedIn
         .transpose()
 }
 
-fn protected_repo_ids(
-    root: &PyPath,
-    sources: &crate::builder::Sources,
-) -> Result<Vec<FileId>, String> {
-    let data = root.join("src").join("data");
-    let guide = root.join("src").join("guide");
-    let mut paths = vec![
-        data.join("metadata.yaml"),
-        data.join("tpb-catalogue.yaml"),
-        data.join("behaviour-tests.yaml"),
-        data.join("apes-110-map.yaml"),
-        data.join("ai-vendor-assurance.yaml"),
-        data.join("gs55-concordance.yaml"),
-        data.join("changelog.yaml"),
-    ];
-    for (name, _) in &sources.fragments {
-        paths.push(guide.join(name));
+fn canonical_or_parent_path(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
     }
-    paths
-        .iter()
-        .map(|p| {
-            std::fs::File::open(p.fs())
-                .and_then(|f| file_id_from_file(&f))
-                .map_err(|e| format!("repository input {}: {e}", p.display()))
-        })
-        .collect()
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::canonicalize(dir).map_or_else(|_| path.to_path_buf(), |d| d.join(name))
 }
 
-fn check_receipt_destination(
-    path: &str,
-    protected: &std::collections::HashSet<FileId>,
-) -> Result<(), String> {
-    match file_id_at_path(std::path::Path::new(path)) {
-        Ok(Some(id)) if protected.contains(&id) => Err(format!(
+/// Protected input set retaining BOTH captured file identities (for hard-link
+/// and redirected-stdin alias detection) AND canonicalised input paths (so an
+/// editor's atomic replacement of an input file at the same path is still
+/// refused).
+#[derive(Default)]
+struct ProtectedInputs {
+    ids: std::collections::HashSet<FileId>,
+    paths: std::collections::HashSet<std::path::PathBuf>,
+}
+
+impl ProtectedInputs {
+    fn protect_path(&mut self, path: &std::path::Path, id: FileId) {
+        self.paths.insert(canonical_or_parent_path(path));
+        self.ids.insert(id);
+    }
+
+    fn protect_id(&mut self, id: FileId) {
+        self.ids.insert(id);
+    }
+}
+
+fn check_receipt_destination(path: &str, protected: &ProtectedInputs) -> Result<(), String> {
+    let dest = std::path::Path::new(path);
+    if protected.paths.contains(&canonical_or_parent_path(dest)) {
+        return Err(format!(
+            "receipt path {path} aliases a protected input or repository file"
+        ));
+    }
+    match file_id_at_path(dest) {
+        Ok(Some(id)) if protected.ids.contains(&id) => Err(format!(
             "receipt path {path} aliases a protected input or repository file"
         )),
         Ok(_) => Ok(()),
@@ -3949,7 +4023,7 @@ fn check_receipt_destination(
 /// Absent flags serialize as `null` (or `[]` for `--source`), distinct from
 /// present empty files which serialize as the SHA-256 of empty bytes. Each
 /// digest is computed over the exact original raw bytes before decoding.
-fn inputs_manifest_sha256(
+pub fn inputs_manifest_sha256(
     facts: Option<&str>,
     facts_from: Option<&str>,
     authorities: Option<&str>,
@@ -3975,7 +4049,7 @@ fn inputs_manifest_sha256(
 
 /// SHA-256 digest of the effective whole-response prohibited-conclusion policy
 /// loaded from `src/data/behaviour-tests.yaml`.
-fn policy_sha256(conclusions: &[crate::model::Conclusion]) -> String {
+pub fn policy_sha256(conclusions: &[crate::model::Conclusion]) -> String {
     let items = conclusions
         .iter()
         .map(|c| {
@@ -3992,6 +4066,14 @@ fn policy_sha256(conclusions: &[crate::model::Conclusion]) -> String {
     let policy = Json::Object(vec![("prohibited_conclusions".into(), Json::Array(items))]);
     let canonical = pyjson::dumps(&policy, true);
     builder::sha256_hex(canonical.as_bytes())
+}
+
+/// Compute `SHA256(b"drdebits.gate.receipt.v1\0" || canonical_json(fields))`.
+pub fn receipt_self_hash(fields: &[(String, Json)]) -> String {
+    let canonical_without_hash = pyjson::dumps(&Json::Object(fields.to_vec()), true);
+    let mut preimage = RECEIPT_DOMAIN.to_vec();
+    preimage.extend_from_slice(canonical_without_hash.as_bytes());
+    builder::sha256_hex(&preimage)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4030,10 +4112,7 @@ fn build_receipt(
         ("inputs_sha256".into(), Json::str_obj(inputs_sha256)),
         ("report_sha256".into(), Json::Str(report_sha256)),
     ];
-    let canonical_without_hash = pyjson::dumps(&Json::Object(fields.clone()), true);
-    let mut preimage = RECEIPT_DOMAIN.to_vec();
-    preimage.extend_from_slice(canonical_without_hash.as_bytes());
-    let receipt_sha256 = builder::sha256_hex(&preimage);
+    let receipt_sha256 = receipt_self_hash(&fields);
     fields.push(("receipt_sha256".into(), Json::Str(receipt_sha256)));
     format!("{}\n", pyjson::dumps(&Json::Object(fields), true))
 }
@@ -4084,7 +4163,7 @@ impl Drop for OwnedTemp {
 fn publish_receipt_with(
     path: &str,
     body: &[u8],
-    protected: &std::collections::HashSet<FileId>,
+    protected: &ProtectedInputs,
     fill_nonce: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
     before_publish: Option<&mut dyn FnMut()>,
 ) -> Result<(), String> {
@@ -4112,7 +4191,7 @@ fn publish_receipt_with(
 fn write_receipt_atomic(
     path: &str,
     body: &[u8],
-    protected: &std::collections::HashSet<FileId>,
+    protected: &ProtectedInputs,
 ) -> Result<(), String> {
     publish_receipt_with(
         path,
@@ -4141,9 +4220,9 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
     let loaded = crate::root_for(root).and_then(|root| {
         let sources = builder::load_sources(&root)?;
         let response = read_response_snapshot(&args.response)?;
-        Ok((root, sources, response))
+        Ok((sources, response))
     });
-    let (root_path, sources, response) = match loaded {
+    let (sources, response) = match loaded {
         Ok(found) => found,
         Err(e) => {
             errln!("gate: {e}");
@@ -4151,24 +4230,37 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
         }
     };
     let loaded_inputs = (|| -> Result<_, String> {
-        let mut protected: std::collections::HashSet<FileId> =
-            protected_repo_ids(&root_path, &sources)?
-                .into_iter()
-                .collect();
-        if let Some(id) = response.file_id {
-            protected.insert(id);
+        let mut protected = ProtectedInputs::default();
+        for (path, id) in &sources.loaded_files {
+            protected.protect_path(path, *id);
+        }
+        if args.response == "-" {
+            if let Some(id) = response.file_id {
+                protected.protect_id(id);
+            }
+        } else {
+            protected.protect_path(
+                std::path::Path::new(&args.response),
+                response.file_id.expect("file response carries FileId"),
+            );
         }
         let raw_facts = read_optional_input(args.facts.as_deref(), "facts")?;
-        if let Some(id) = raw_facts.as_ref().and_then(|i| i.file_id) {
-            protected.insert(id);
+        if let (Some(p), Some(i)) = (args.facts.as_deref(), raw_facts.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
         }
         let facts = raw_facts
             .as_ref()
             .map(|i| load_facts(&i.text))
             .transpose()?;
         let raw_facts_from = read_optional_input(args.facts_from.as_deref(), "facts-from")?;
-        if let Some(id) = raw_facts_from.as_ref().and_then(|i| i.file_id) {
-            protected.insert(id);
+        if let (Some(p), Some(i)) = (args.facts_from.as_deref(), raw_facts_from.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
         }
         let from_transcript = raw_facts_from
             .as_ref()
@@ -4176,8 +4268,11 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
             .transpose()?;
         let facts = merge_facts(facts, from_transcript);
         let raw_authorities = read_optional_input(args.authorities.as_deref(), "authorities")?;
-        if let Some(id) = raw_authorities.as_ref().and_then(|i| i.file_id) {
-            protected.insert(id);
+        if let (Some(p), Some(i)) = (args.authorities.as_deref(), raw_authorities.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
         }
         let authorities = raw_authorities
             .as_ref()
@@ -4185,8 +4280,11 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
             .transpose()?;
         let raw_client_context =
             read_optional_input(args.client_context.as_deref(), "client-context")?;
-        if let Some(id) = raw_client_context.as_ref().and_then(|i| i.file_id) {
-            protected.insert(id);
+        if let (Some(p), Some(i)) = (args.client_context.as_deref(), raw_client_context.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
         }
         let client_context = raw_client_context
             .as_ref()
@@ -4197,13 +4295,21 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
             .iter()
             .map(|path| read_file_snapshot(path).map_err(|e| format!("source file: {e}")))
             .collect::<Result<Vec<LoadedInput>, String>>()?;
-        protected.extend(source_snaps.iter().filter_map(|s| s.file_id));
+        for (p, snap) in args.sources.iter().zip(&source_snaps) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                snap.file_id.expect("input snapshot carries FileId"),
+            );
+        }
         let quoted: Vec<String> = source_snaps.iter().map(|s| s.text.clone()).collect();
         let source_hashes: Vec<String> =
             source_snaps.iter().map(|s| s.raw_sha256.clone()).collect();
         let raw_original = read_optional_input(args.preserve_from.as_deref(), "preserve-from")?;
-        if let Some(id) = raw_original.as_ref().and_then(|i| i.file_id) {
-            protected.insert(id);
+        if let (Some(p), Some(i)) = (args.preserve_from.as_deref(), raw_original.as_ref()) {
+            protected.protect_path(
+                std::path::Path::new(p),
+                i.file_id.expect("input snapshot carries FileId"),
+            );
         }
         let inputs_sha256 = inputs_manifest_sha256(
             raw_facts.as_ref().map(|i| i.raw_sha256.as_str()),
@@ -4424,8 +4530,8 @@ mod tests {
         let protected_file = dir.path().join("input.txt");
         std::fs::write(&protected_file, "keep me").unwrap();
         let protected_id = file_id_at_path(&protected_file).unwrap().unwrap();
-        let mut protected = std::collections::HashSet::new();
-        protected.insert(protected_id);
+        let mut protected = ProtectedInputs::default();
+        protected.protect_path(&protected_file, protected_id);
 
         let count_temps = || {
             std::fs::read_dir(dir.path())
@@ -4521,7 +4627,58 @@ mod tests {
             "owned temp file must be cleaned up on rename failure"
         );
 
-        // 5. Failing stream read and missing repo inputs fail cleanly.
+        // 5. Atomic replacement of an input file (new identity B at same protected path) is still refused.
+        let replacement = dir.path().join("replacement.tmp");
+        std::fs::write(&replacement, "edited by user").unwrap();
+        std::fs::rename(&replacement, &protected_file).unwrap();
+        let err = write_receipt_atomic(protected_file.to_str().unwrap(), b"{}\n", &protected)
+            .unwrap_err();
+        assert!(err.contains("aliases a protected"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&protected_file).unwrap(),
+            "edited by user"
+        );
+
+        // 6. Repository source loaded via load_sources records its FileId during load,
+        //    protecting both the original identity (via hard link) and the path after atomic replacement.
+        let repo_copy = tempfile::tempdir().unwrap();
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        for sub in ["src/data", "src/guide"] {
+            let dst_sub = repo_copy.path().join(sub);
+            std::fs::create_dir_all(&dst_sub).unwrap();
+            for entry in std::fs::read_dir(repo_root.join(sub)).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), dst_sub.join(entry.file_name())).unwrap();
+            }
+        }
+        let loaded_sources =
+            builder::load_sources(&PyPath::new(&repo_copy.path().to_string_lossy())).unwrap();
+        let mut repo_protected = ProtectedInputs::default();
+        for (p, id) in &loaded_sources.loaded_files {
+            repo_protected.protect_path(p, *id);
+        }
+        let bt = repo_copy.path().join("src/data/behaviour-tests.yaml");
+        let bt_old_link = repo_copy.path().join("old-bt-link.yaml");
+        std::fs::hard_link(&bt, &bt_old_link).unwrap();
+        let bt_new = repo_copy.path().join("new-bt.yaml");
+        std::fs::write(&bt_new, "replaced repo file").unwrap();
+        std::fs::rename(&bt_new, &bt).unwrap();
+        // Both the replaced path AND the hard link to the original loaded FileId are refused.
+        assert!(check_receipt_destination(bt.to_str().unwrap(), &repo_protected).is_err());
+        assert!(check_receipt_destination(bt_old_link.to_str().unwrap(), &repo_protected).is_err());
+
+        // 7. Non-regular/invalid destination paths and failing stream reads fail cleanly.
+        assert!(file_id_at_path(std::path::Path::new("bad\0path")).is_err());
+        assert_eq!(
+            canonical_or_parent_path(std::path::Path::new("")),
+            std::path::PathBuf::from("")
+        );
+        assert_eq!(
+            canonical_or_parent_path(std::path::Path::new("nonexistent-dir-xyz/file.json")),
+            std::path::PathBuf::from("nonexistent-dir-xyz/file.json")
+        );
         struct FailingReader;
         impl std::io::Read for FailingReader {
             fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
@@ -4529,11 +4686,5 @@ mod tests {
             }
         }
         assert!(read_stream(FailingReader).is_err());
-
-        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..");
-        let sources = builder::load_sources(&PyPath::new(&repo_root.to_string_lossy())).unwrap();
-        assert!(protected_repo_ids(&PyPath::new(&dir.path().to_string_lossy()), &sources).is_err());
     }
 }

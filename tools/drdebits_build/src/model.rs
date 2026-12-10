@@ -120,7 +120,7 @@ pub fn list_repr(items: &[String]) -> String {
 }
 
 fn read(path: &PyPath) -> Result<Value, Fail> {
-    let bytes = std::fs::read(path.fs()).map_err(|e| {
+    let bytes = crate::builder::read_bytes_recording(path).map_err(|e| {
         model(format!(
             "{path}: cannot read source file ({})",
             py::oserror_str(&e, &path.display(), py::OsStyle::Errno)

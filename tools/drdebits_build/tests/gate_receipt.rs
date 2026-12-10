@@ -748,24 +748,175 @@ fn receipt_refuses_hard_link_relative_symlink_and_loaded_repo_inputs() {
     }
 
     // 4. Loaded repository policy & guide source files cannot be overwritten by --receipt.
-    for repo_file in [
-        root.join("src").join("data").join("behaviour-tests.yaml"),
-        root.join("src").join("data").join("metadata.yaml"),
-    ] {
-        let out_repo = run_in(
-            &root,
-            &[
-                "gate",
-                resp.to_str().unwrap(),
-                "--receipt",
-                repo_file.to_str().unwrap(),
-            ],
-            true,
-        );
+    //    Uses an isolated common::Tree copy (never the working checkout) and checks all 7
+    //    YAML sources plus a guide fragment, asserting byte-for-byte preservation.
+    let tree = common::Tree::new();
+    let mut repo_files: Vec<std::path::PathBuf> = [
+        "src/data/metadata.yaml",
+        "src/data/tpb-catalogue.yaml",
+        "src/data/behaviour-tests.yaml",
+        "src/data/apes-110-map.yaml",
+        "src/data/ai-vendor-assurance.yaml",
+        "src/data/gs55-concordance.yaml",
+        "src/data/changelog.yaml",
+    ]
+    .iter()
+    .map(|rel| tree.file(rel))
+    .collect();
+    let first_guide = std::fs::read_dir(tree.file("src/guide"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+        .expect("at least one guide fragment");
+    repo_files.push(first_guide);
+
+    for repo_file in repo_files {
+        let before = std::fs::read(&repo_file).unwrap();
+        let out_repo = tree.run(&[
+            "gate",
+            resp.to_str().unwrap(),
+            "--receipt",
+            repo_file.to_str().unwrap(),
+        ]);
         assert_eq!(out_repo.code, 2, "{}", repo_file.display());
-        assert!(out_repo.stdout.is_empty());
-        assert!(out_repo.stderr.contains("aliases a protected"));
+        assert!(out_repo.stdout.is_empty(), "{}", repo_file.display());
+        assert!(
+            out_repo.stderr.contains("aliases a protected"),
+            "{}: {}",
+            repo_file.display(),
+            out_repo.stderr
+        );
+        assert_eq!(
+            std::fs::read(&repo_file).unwrap(),
+            before,
+            "repository file {} must stay byte-for-byte unchanged",
+            repo_file.display()
+        );
     }
+
+    // 5. Redirected stdin ("-" backed by a regular file) protects both the redirected file
+    //    and a hard-link alias of it.
+    for target in [&resp, &hard_link] {
+        let stdin_file = std::fs::File::open(&resp).unwrap();
+        let out_redir = Command::new(env!("CARGO_BIN_EXE_drdebits_build"))
+            .args([
+                "gate",
+                "--root",
+                root.to_str().unwrap(),
+                "-",
+                "--receipt",
+                target.to_str().unwrap(),
+            ])
+            .stdin(Stdio::from(stdin_file))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out_redir.status.code(),
+            Some(2),
+            "redirected stdin target {}",
+            target.display()
+        );
+        assert!(out_redir.stdout.is_empty());
+        assert_eq!(std::fs::read_to_string(&resp).unwrap(), pass_response());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn receipt_rejects_unix_fifo_without_blocking() {
+    use std::ffi::CString;
+    use std::time::{Duration, Instant};
+
+    let root = repo_root();
+    let dir = tempfile::tempdir().unwrap();
+    let resp = dir.path().join("resp.md");
+    std::fs::write(&resp, pass_response()).unwrap();
+    let fifo = dir.path().join("receipt.fifo");
+    let c_fifo = CString::new(fifo.to_str().unwrap()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_drdebits_build"))
+        .args([
+            "gate",
+            "--root",
+            root.to_str().unwrap(),
+            resp.to_str().unwrap(),
+            "--receipt",
+            fifo.to_str().unwrap(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(status.code(), Some(2));
+            assert!(out.stdout.is_empty());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "gate blocked on FIFO destination"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn receipt_matches_independent_cpython_known_answer_vectors() {
+    // All 3 expected SHA-256 digests were independently computed with CPython
+    // hashlib.sha256(json.dumps(..., sort_keys=True, indent=2).encode("utf-8")).
+
+    // 1. Synthetic policy manifest vector.
+    let policy = vec![drdebits::model::Conclusion {
+        label: "lbl-a".into(),
+        definition: "def-a".into(),
+        markers: vec!["m1".into(), "m2".into()],
+    }];
+    let expected_policy = "4bcc49d1d6eaa759504459baa94e3079e5640c4845b40b694453b980ed1817d4";
+    assert_eq!(drdebits::gate::policy_sha256(&policy), expected_policy);
+
+    // 2. Populated input manifest vector (facts + 1 source; remaining inputs absent).
+    let facts_hash = builder::sha256_hex(br#"{"facts": {"a": "$10"}}"#);
+    let src_hash = builder::sha256_hex(b"Source A");
+    let expected_inputs = "83ae8119129349344f53f20340efb0aa7245b9599251dd0752ffc21b023e3044";
+    assert_eq!(
+        drdebits::gate::inputs_manifest_sha256(
+            Some(&facts_hash),
+            None,
+            None,
+            &[src_hash],
+            None,
+            None,
+        ),
+        expected_inputs
+    );
+
+    // 3. Complete receipt self-hash vector including domain separator "drdebits.gate.receipt.v1\0".
+    let receipt_fields = vec![
+        ("schema_version".into(), Json::Int(1.into())),
+        ("tool_version".into(), Json::str_obj("1.0.0")),
+        ("verdict".into(), Json::str_obj("PASS")),
+        ("exit_code".into(), Json::Int(0.into())),
+        ("status".into(), Json::str_obj("PROCEED_DRAFT_ONLY")),
+        ("guide_sha256".into(), Json::Str("a".repeat(64))),
+        ("policy_sha256".into(), Json::str_obj(expected_policy)),
+        ("response_sha256".into(), Json::Str("c".repeat(64))),
+        ("inputs_sha256".into(), Json::str_obj(expected_inputs)),
+        ("report_sha256".into(), Json::Str("b".repeat(64))),
+    ];
+    let expected_receipt = "e7b2dd4809e220ccfeec1bd4777dd20d54581628cd548ac7e0cfefca37ce787d";
+    assert_eq!(
+        drdebits::gate::receipt_self_hash(&receipt_fields),
+        expected_receipt
+    );
 }
 
 #[test]
