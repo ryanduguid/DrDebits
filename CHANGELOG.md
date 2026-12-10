@@ -15,7 +15,7 @@ Tooling, benchmark and workbook-controls release merged since `v0.9.0` (8 Decemb
 ### Release scope and source-currency notices
 
 - **What v0.10.0 delivers:** workbook prompt-injection isolation, Python in Excel (`=PY(...)` / `xl()`) remote cloud computation privacy and reproducibility controls, deterministic commentary and reconciliation boundaries and 8 workbook behaviour tests (`#367`); zero-spend benchmark guardrails (`bench estimate --budget-usd`, incomplete-run handling and offline 6-strategy `bench selftest`), `gate --receipt <PATH>` deterministic SHA-256 attestation and 6 benign-boundary behaviour cases bringing the suite to 143 (`#368`); and dependency and action pin updates (`#364`, `#365`).
-- **What v0.10.0 does not deliver:** no substantive legal-source review, no updated statutory interpretations, no confirmation that the superseded *Taxation Administration Act 1953* (`C2026C00468`) or *Anti-Money Laundering and Counter-Terrorism Financing Act 2006* (`C2026C00447`) compilations remain suitable and no completion of the overdue monthly AUSTRAC guidance review.
+- **What v0.10.0 does not deliver:** no comprehensive legal-source currency review or revalidation of existing statutory mappings was undertaken for this release. The targeted workbook controls introduce limited application guidance based on existing professional and privacy obligations, but do not establish currency of the affected statutory compilations (*Taxation Administration Act 1953* `C2026C00468` or *Anti-Money Laundering and Counter-Terrorism Financing Act 2006* `C2026C00447`) or AUSTRAC guidance, and do not complete the overdue monthly AUSTRAC guidance review.
 - **Software integrity is not legal currency:** `#367` and `#368` are workbook-boundary, benchmark and software-integrity controls; they do not establish legal currency or verify statutory text.
 - **Unchanged review metadata:** `sources_checked_at` (`2026-10-14T00:00:00+11:00`) and `review_due` (`2027-01-14`) remain unchanged.
 - **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*):** pinned `C2026C00468` (Compilation No 227) is superseded by amendments commencing 27 November 2026 (`C2026A00110`, Schedule 1 items 26–27, *Administrative and Judicial Review Legislation Amendment Act 2026*; no compilation yet). Replacement material has not received substantive human legal review, and the guide must not be treated as confirming the current legal position for the affected material.
@@ -36,7 +36,7 @@ Tooling, benchmark and workbook-controls release merged since `v0.9.0` (8 Decemb
 
 ### Changed
 
-- Dependency and action pin updates: bumped `ryanduguid/release-policy` `secrets-scan` to `v0.7.0`, `taiki-e/install-action` to `v2.90.12` and `windows-sys` to `0.101.0` (#364, #365).
+- Dependency and action pin updates: bumped `ryanduguid/release-policy` `secrets-scan` to `v0.7.0`, `taiki-e/install-action` to `v2.90.12`, `clap` to `4.6.10`, `sha2` to `0.11.3` and `windows-sys` to `0.101.0` (#364, #365).
 
 ## [v0.9.0] - 2026-12-08
 
