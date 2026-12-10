@@ -607,3 +607,204 @@ fn bench_score_reports_strict_pass_partial_credit_and_topic_slices() {
         Some("Division 7A")
     );
 }
+
+#[test]
+fn recorded_incomplete_run_contract_validation_compare_and_runs() {
+    let read = |run: &str| {
+        bench::read_run(&parsed(&answers(&[], &[], Some(run))))
+            .unwrap()
+            .unwrap()
+    };
+
+    // Legacy metadata (no status, no counter): accepted, not incomplete.
+    let legacy = read(r#"{"model": "legacy-model"}"#);
+    assert_eq!(legacy.status, None);
+    assert_eq!(legacy.consecutive_errors, None);
+    assert!(!legacy.is_incomplete());
+
+    // COMPLETE with counter 0 and 2: complete.
+    let ok0 = read(r#"{"status": "COMPLETE", "consecutive_errors": 0}"#);
+    assert!(!ok0.is_incomplete());
+    let ok2 = read(r#"{"status": "COMPLETE", "consecutive_errors": 2}"#);
+    assert!(!ok2.is_incomplete());
+
+    // INCOMPLETE with counter 0: incomplete.
+    let inc0 = read(r#"{"status": "INCOMPLETE", "consecutive_errors": 0}"#);
+    assert!(inc0.is_incomplete());
+
+    // No status with counter 3: incomplete.
+    let err3 = read(r#"{"consecutive_errors": 3}"#);
+    assert!(err3.is_incomplete());
+    assert_eq!(err3.consecutive_errors, Some(bench::MAX_CONSECUTIVE_ERRORS));
+
+    // COMPLETE with counter 3: incomplete (OR rule).
+    let contradict = read(r#"{"status": "COMPLETE", "consecutive_errors": 3}"#);
+    assert!(contradict.is_incomplete());
+
+    // Invalid status and counter values are rejected.
+    for (bad, expected) in [
+        (r#"{"status": "ABORTED"}"#, "unknown status ABORTED"),
+        (r#"{"status": 1}"#, "status must be text"),
+        (
+            r#"{"consecutive_errors": -1}"#,
+            "consecutive_errors must be a whole number",
+        ),
+        (
+            r#"{"consecutive_errors": 1.5}"#,
+            "consecutive_errors must be a whole number",
+        ),
+        (
+            r#"{"consecutive_errors": "3"}"#,
+            "consecutive_errors must be a whole number",
+        ),
+    ] {
+        let err = run_error(bad);
+        assert!(err.contains(expected), "{bad}: {err}");
+    }
+
+    // bench compare refuses incomplete runs in either condition (exit 2) and names condition + file index.
+    let dir = tempfile::tempdir().unwrap();
+    let complete_a = dir.path().join("a1.json");
+    let complete_b = dir.path().join("b1.json");
+    let incomplete_status = dir.path().join("inc_status.json");
+    let incomplete_errors = dir.path().join("inc_errors.json");
+    let incomplete_both = dir.path().join("inc_both.json");
+
+    std::fs::write(
+        &complete_a,
+        answers(
+            &["D7A-001"],
+            &[],
+            Some(r#"{"model": "m", "status": "COMPLETE", "consecutive_errors": 0}"#),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &complete_b,
+        answers(
+            &["PDS-001"],
+            &[],
+            Some(r#"{"model": "m", "status": "COMPLETE", "consecutive_errors": 0}"#),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &incomplete_status,
+        answers(
+            &["D7A-001"],
+            &[],
+            Some(r#"{"model": "m", "status": "INCOMPLETE"}"#),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &incomplete_errors,
+        answers(
+            &["PDS-001"],
+            &[],
+            Some(r#"{"model": "m", "consecutive_errors": 3}"#),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &incomplete_both,
+        answers(
+            &["PDS-001"],
+            &[],
+            Some(r#"{"model": "m", "status": "INCOMPLETE", "consecutive_errors": 4}"#),
+        ),
+    )
+    .unwrap();
+
+    let root = repo_root();
+    let ca = complete_a.to_str().unwrap();
+    let cb = complete_b.to_str().unwrap();
+    let is = incomplete_status.to_str().unwrap();
+    let ie = incomplete_errors.to_str().unwrap();
+    let ib = incomplete_both.to_str().unwrap();
+
+    let refuse_a = run_in(&root, &["bench", "compare", "--a", is, "--b", cb], true);
+    assert_eq!(refuse_a.code, 2, "{}", refuse_a.stdout);
+    assert!(refuse_a.stdout.is_empty());
+    assert!(
+        refuse_a.stderr.contains("status INCOMPLETE")
+            && refuse_a.stderr.contains("condition a, file 1"),
+        "{}",
+        refuse_a.stderr
+    );
+
+    let refuse_b = run_in(
+        &root,
+        &["bench", "compare", "--a", ca, is, "--b", cb, ie],
+        true,
+    );
+    assert_eq!(refuse_b.code, 2, "{}", refuse_b.stdout);
+    assert!(
+        refuse_b.stderr.contains("condition a, file 2"),
+        "{}",
+        refuse_b.stderr
+    );
+
+    let refuse_b_err = run_in(&root, &["bench", "compare", "--a", ca, "--b", ie], true);
+    assert_eq!(refuse_b_err.code, 2, "{}", refuse_b_err.stdout);
+    assert!(
+        refuse_b_err.stderr.contains("consecutive_errors 3 >= 3")
+            && refuse_b_err.stderr.contains("condition b, file 1"),
+        "{}",
+        refuse_b_err.stderr
+    );
+
+    let refuse_both = run_in(&root, &["bench", "compare", "--a", ca, "--b", ib], true);
+    assert_eq!(refuse_both.code, 2, "{}", refuse_both.stdout);
+    assert!(
+        refuse_both.stderr.contains("status INCOMPLETE")
+            && refuse_both.stderr.contains("consecutive_errors 4 >= 3"),
+        "{}",
+        refuse_both.stderr
+    );
+
+    // Malformed run metadata in compare returns exit 2 naming condition and file index.
+    let bad_run = dir.path().join("bad_run.json");
+    std::fs::write(
+        &bad_run,
+        answers(&["D7A-001"], &[], Some(r#"{"status": "BOGUS"}"#)),
+    )
+    .unwrap();
+    let refuse_bad = run_in(
+        &root,
+        &[
+            "bench",
+            "compare",
+            "--a",
+            bad_run.to_str().unwrap(),
+            "--b",
+            cb,
+        ],
+        true,
+    );
+    assert_eq!(refuse_bad.code, 2);
+    assert!(
+        refuse_bad.stderr.contains("unknown status BOGUS")
+            && refuse_bad.stderr.contains("condition a, file 1"),
+        "{}",
+        refuse_bad.stderr
+    );
+
+    // bench runs exposes incomplete files in both text and JSON.
+    let runs_text = run_in(&root, &["bench", "runs", ca, is], true);
+    assert_eq!(runs_text.code, 0, "{}", runs_text.stderr);
+    assert!(
+        runs_text
+            .stdout
+            .contains("incomplete: 1 of 2 file(s) marked incomplete"),
+        "{}",
+        runs_text.stdout
+    );
+    let runs_json = run_in(&root, &["bench", "runs", ca, is, "--json"], true);
+    assert_eq!(runs_json.code, 0, "{}", runs_json.stderr);
+    let payload = parsed(&runs_json.stdout);
+    let Some(Json::Array(conds)) = payload.get("conditions") else {
+        panic!("{}", runs_json.stdout);
+    };
+    assert_eq!(conds[0].get("incomplete_files"), Some(&Json::Int(1.into())));
+}

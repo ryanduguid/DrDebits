@@ -26,7 +26,11 @@ use crate::gate::{self, Q};
 use crate::py::PyPath;
 use crate::pyjson::{self, Json};
 
-const RUN_FIELDS: [&str; 7] = [
+/// Maximum consecutive runner errors before a recorded run is classified as
+/// incomplete and refused for paired comparison.
+pub const MAX_CONSECUTIVE_ERRORS: u64 = 3;
+
+const RUN_FIELDS: [&str; 9] = [
     "model",
     "topic",
     "input_tokens",
@@ -34,24 +38,41 @@ const RUN_FIELDS: [&str; 7] = [
     "input_per_million",
     "output_per_million",
     "cost_usd",
+    "status",
+    "consecutive_errors",
 ];
 
 /// The slice name for a question whose `questions.json` entry has no `topic`.
 pub const NO_FAMILY: &str = "(no topic)";
 
 /// What one answers file's `run` object records.
+///
+/// Legacy records without `status` or `consecutive_errors` have unknown
+/// completion provenance; they remain accepted for backwards compatibility and
+/// are not classified as incomplete.
 #[derive(Debug, Default)]
 pub struct RunRecord {
     pub model: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     cost: Option<Q>,
+    pub status: Option<String>,
+    pub consecutive_errors: Option<u64>,
 }
 
 impl RunRecord {
     /// The run's cost in USD to 4 places, when the record prices it.
     pub fn cost_usd(&self) -> Option<String> {
         self.cost.as_ref().map(|c| gate::decimal(c, 4))
+    }
+
+    /// Whether the recorded metadata marks this run as incomplete: an explicit
+    /// `INCOMPLETE` status or `consecutive_errors >= MAX_CONSECUTIVE_ERRORS`.
+    pub fn is_incomplete(&self) -> bool {
+        self.status.as_deref() == Some("INCOMPLETE")
+            || self
+                .consecutive_errors
+                .is_some_and(|n| n >= MAX_CONSECUTIVE_ERRORS)
     }
 }
 
@@ -116,11 +137,26 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
             ));
         }
     };
+    let status = match run.get("status") {
+        None => None,
+        Some(_) => match text(run, "status", at)? {
+            "COMPLETE" => Some("COMPLETE".to_string()),
+            "INCOMPLETE" => Some("INCOMPLETE".to_string()),
+            other => {
+                return Err(format!(
+                    "{at}: unknown status {other}; expected COMPLETE or INCOMPLETE"
+                ));
+            }
+        },
+    };
+    let consecutive_errors = tokens("consecutive_errors")?;
     Ok(Some(RunRecord {
         model,
         input_tokens,
         output_tokens,
         cost,
+        status,
+        consecutive_errors,
     }))
 }
 
@@ -213,6 +249,8 @@ pub struct Condition {
     pub cost_per_passed_task_usd: Option<String>,
     /// `None` when unpriced.
     pub on_frontier: Option<bool>,
+    /// Files in this condition whose recorded metadata marks them incomplete.
+    pub incomplete_files: usize,
 }
 
 /// Questions that no longer tell the conditions apart.
@@ -276,6 +314,7 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
     let usd = |q: &Q| gate::decimal(q, 4);
     let per_passed = total.as_ref().and_then(|t| t.div(&frac(strict_passed, 1)));
     let point = mean.clone().map(|m| (frac(strict_passed, answers), m));
+    let incomplete_files = records.iter().filter(|r| r.is_incomplete()).count();
     (
         Condition {
             label: g.label.clone(),
@@ -297,6 +336,7 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
             mean_cost_per_run_usd: mean.as_ref().map(usd),
             cost_per_passed_task_usd: per_passed.as_ref().map(usd),
             on_frontier: None,
+            incomplete_files,
         },
         point,
     )
@@ -424,6 +464,7 @@ fn runs_json(report: &RunsReport) -> Json {
                 "on_frontier".into(),
                 c.on_frontier.map_or(Json::Null, Json::Bool),
             ),
+            ("incomplete_files".into(), int(c.incomplete_files)),
         ]);
         Json::Object(fields)
     });
@@ -496,6 +537,12 @@ fn condition_lines(c: &Condition) {
             "cost: not priced ({} of {repeats} file(s) record a cost)",
             c.priced_files
         ),
+    }
+    if c.incomplete_files > 0 {
+        outln!(
+            "incomplete: {} of {repeats} file(s) marked incomplete",
+            c.incomplete_files
+        );
     }
 }
 
