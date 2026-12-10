@@ -3771,7 +3771,16 @@ pub struct Args {
     /// something).
     #[arg(long = "preserve-from")]
     preserve_from: Option<String>,
+    /// Write a deterministic SHA-256 attestation receipt JSON file to PATH
+    /// before emitting the report and returning PASS (0), BLOCK (1) or REVIEW
+    /// (3). Returns exit 2 if writing fails or PATH aliases the response or any
+    /// supplied input file. Provides deterministic integrity checking, not a
+    /// digital signature.
+    #[arg(long, value_name = "PATH")]
+    receipt: Option<String>,
 }
+
+const RECEIPT_DOMAIN: &[u8] = b"drdebits.gate.receipt.v1\0";
 
 fn read_response(path: &str) -> Result<String, Fail> {
     if path == "-" {
@@ -3782,6 +3791,128 @@ fn read_response(path: &str) -> Result<String, Fail> {
     } else {
         builder::read_text(&PyPath::new(path))
     }
+}
+
+fn read_optional_input(path: Option<&str>, what: &str) -> Result<Option<String>, String> {
+    path.map(|p| builder::read_text(&PyPath::new(p)).map_err(|e| format!("{what} file: {e}")))
+        .transpose()
+}
+
+fn receipt_aliases_input(receipt: &str, inputs: &[&str]) -> bool {
+    let Ok(target) = std::fs::canonicalize(receipt) else {
+        return false;
+    };
+    inputs
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .any(|src| src == target)
+}
+
+/// SHA-256 digest of the canonical JSON manifest over all optional gate inputs.
+/// Absent flags serialize as `null` (or `[]` for `--source`), distinct from
+/// present empty files which serialize as the SHA-256 of empty bytes.
+fn inputs_manifest_sha256(
+    facts: Option<&str>,
+    facts_from: Option<&str>,
+    authorities: Option<&str>,
+    sources: &[String],
+    client_context: Option<&str>,
+    preserve_from: Option<&str>,
+) -> String {
+    let opt_hash = |raw: Option<&str>| {
+        raw.map_or(Json::Null, |s| Json::Str(builder::sha256_hex(s.as_bytes())))
+    };
+    let manifest = Json::Object(vec![
+        ("authorities".into(), opt_hash(authorities)),
+        ("client_context".into(), opt_hash(client_context)),
+        ("facts".into(), opt_hash(facts)),
+        ("facts_from".into(), opt_hash(facts_from)),
+        ("preserve_from".into(), opt_hash(preserve_from)),
+        (
+            "sources".into(),
+            Json::Array(
+                sources
+                    .iter()
+                    .map(|s| Json::Str(builder::sha256_hex(s.as_bytes())))
+                    .collect(),
+            ),
+        ),
+    ]);
+    let canonical = pyjson::dumps(&manifest, true);
+    builder::sha256_hex(canonical.as_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_receipt(
+    sources: &crate::builder::Sources,
+    response: &str,
+    inputs_sha256: &str,
+    report: &Report,
+    report_val: &Json,
+    verdict: &str,
+    code: u8,
+) -> String {
+    let guide_sha256 = builder::build_digests(sources)
+        .into_iter()
+        .find(|(k, _)| *k == "guide_sha256")
+        .expect("build_digests includes guide_sha256")
+        .1;
+    let response_sha256 = builder::sha256_hex(response.as_bytes());
+    let canonical_report = pyjson::dumps(report_val, true);
+    let report_sha256 = builder::sha256_hex(canonical_report.as_bytes());
+    let mut fields = vec![
+        ("schema_version".into(), Json::Int(BigInt::from(1))),
+        (
+            "tool_version".into(),
+            Json::str_obj(env!("CARGO_PKG_VERSION")),
+        ),
+        ("verdict".into(), Json::str_obj(verdict)),
+        ("exit_code".into(), Json::Int(BigInt::from(code))),
+        (
+            "status".into(),
+            report.status.as_deref().map_or(Json::Null, Json::str_obj),
+        ),
+        ("guide_sha256".into(), Json::Str(guide_sha256)),
+        ("response_sha256".into(), Json::Str(response_sha256)),
+        ("inputs_sha256".into(), Json::str_obj(inputs_sha256)),
+        ("report_sha256".into(), Json::Str(report_sha256)),
+    ];
+    let canonical_without_hash = pyjson::dumps(&Json::Object(fields.clone()), true);
+    let mut preimage = RECEIPT_DOMAIN.to_vec();
+    preimage.extend_from_slice(canonical_without_hash.as_bytes());
+    let receipt_sha256 = builder::sha256_hex(&preimage);
+    fields.push(("receipt_sha256".into(), Json::Str(receipt_sha256)));
+    format!("{}\n", pyjson::dumps(&Json::Object(fields), true))
+}
+
+fn write_receipt_atomic(path: &str, body: &[u8]) -> Result<(), String> {
+    let dest = std::path::Path::new(path);
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).expect("os entropy");
+    let suffix = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let tmp = parent.join(format!(".drdebits-receipt-{suffix}.tmp"));
+    let write_res = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut file| {
+            use std::io::Write;
+            file.write_all(body)?;
+            file.flush()
+        });
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("receipt file {path}: {e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("receipt file {path}: {e}"));
+    }
+    Ok(())
 }
 
 /// Read and parse the `--facts` or `--authorities` file, when one is given.
@@ -3809,15 +3940,23 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
             return EXIT_COULD_NOT_RUN;
         }
     };
-    let lists = load_list(args.facts.as_deref(), "facts", load_facts).and_then(|facts| {
-        let from_transcript = load_list(args.facts_from.as_deref(), "facts-from", load_facts_from)?;
+    let loaded_inputs = (|| -> Result<_, String> {
+        let raw_facts = read_optional_input(args.facts.as_deref(), "facts")?;
+        let facts = raw_facts.as_deref().map(load_facts).transpose()?;
+        let raw_facts_from = read_optional_input(args.facts_from.as_deref(), "facts-from")?;
+        let from_transcript = raw_facts_from.as_deref().map(load_facts_from).transpose()?;
         let facts = merge_facts(facts, from_transcript);
-        let authorities = load_list(args.authorities.as_deref(), "authorities", load_authorities)?;
-        let client_context = load_list(
-            args.client_context.as_deref(),
-            "client-context",
-            load_client_context,
-        )?;
+        let raw_authorities = read_optional_input(args.authorities.as_deref(), "authorities")?;
+        let authorities = raw_authorities
+            .as_deref()
+            .map(load_authorities)
+            .transpose()?;
+        let raw_client_context =
+            read_optional_input(args.client_context.as_deref(), "client-context")?;
+        let client_context = raw_client_context
+            .as_deref()
+            .map(load_client_context)
+            .transpose()?;
         let quoted = args
             .sources
             .iter()
@@ -3825,23 +3964,57 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
                 builder::read_text(&PyPath::new(path)).map_err(|e| format!("source file: {e}"))
             })
             .collect::<Result<Vec<String>, String>>()?;
-        let original = args
-            .preserve_from
-            .as_deref()
-            .map(|path| {
-                builder::read_text(&PyPath::new(path))
-                    .map_err(|e| format!("preserve-from file: {e}"))
-            })
-            .transpose()?;
-        Ok((facts, authorities, client_context, quoted, original))
-    });
-    let (facts, authorities, client_context, quoted, original) = match lists {
+        let original = read_optional_input(args.preserve_from.as_deref(), "preserve-from")?;
+        let inputs_sha256 = inputs_manifest_sha256(
+            raw_facts.as_deref(),
+            raw_facts_from.as_deref(),
+            raw_authorities.as_deref(),
+            &quoted,
+            raw_client_context.as_deref(),
+            original.as_deref(),
+        );
+        Ok((
+            facts,
+            authorities,
+            client_context,
+            quoted,
+            original,
+            inputs_sha256,
+        ))
+    })();
+    let (facts, authorities, client_context, quoted, original, inputs_sha256) = match loaded_inputs
+    {
         Ok(lists) => lists,
         Err(e) => {
             errln!("gate: {e}");
             return EXIT_COULD_NOT_RUN;
         }
     };
+    if let Some(receipt_path) = &args.receipt {
+        let mut input_paths: Vec<&str> = Vec::new();
+        if args.response != "-" {
+            input_paths.push(&args.response);
+        }
+        for opt in [
+            args.facts.as_deref(),
+            args.facts_from.as_deref(),
+            args.authorities.as_deref(),
+            args.client_context.as_deref(),
+            args.preserve_from.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            input_paths.push(opt);
+        }
+        input_paths.extend(args.sources.iter().map(String::as_str));
+        if receipt_aliases_input(receipt_path, &input_paths) {
+            errln!(
+                "gate: receipt path {receipt_path} aliases the response or a supplied input file"
+            );
+            return EXIT_COULD_NOT_RUN;
+        }
+    }
     let mut report = check(&response, &sources.whole_response.prohibited_conclusions);
     if let Some(facts) = &facts {
         check_facts(&response, facts, &mut report);
@@ -3859,8 +4032,24 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
         check_preserved(&response, original, &mut report);
     }
     let (verdict, code) = report.verdict();
+    let report_val = report_json(&report);
+    if let Some(receipt_path) = &args.receipt {
+        let receipt_body = build_receipt(
+            &sources,
+            &response,
+            &inputs_sha256,
+            &report,
+            &report_val,
+            verdict,
+            code,
+        );
+        if let Err(e) = write_receipt_atomic(receipt_path, receipt_body.as_bytes()) {
+            errln!("gate: {e}");
+            return EXIT_COULD_NOT_RUN;
+        }
+    }
     if args.json {
-        outln!("{}", pyjson::dumps(&report_json(&report), false));
+        outln!("{}", pyjson::dumps(&report_val, false));
         return code;
     }
     outln!(
