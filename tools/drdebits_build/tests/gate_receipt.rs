@@ -1031,3 +1031,24 @@ fn receipt_policy_sha256_changes_on_non_triggered_policy_mutation_and_matches_kn
         "non-triggered policy marker change must change receipt_sha256"
     );
 }
+
+#[test]
+fn py_read_text_covers_ok_os_and_decode_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok_path = dir.path().join("ok.txt");
+    std::fs::write(&ok_path, b"a\r\nb\rc\n").unwrap();
+    assert_eq!(drdebits::py::read_text(&ok_path).unwrap(), "a\nb\nc\n");
+
+    let missing = dir.path().join("missing.txt");
+    assert!(matches!(
+        drdebits::py::read_text(&missing),
+        Err(drdebits::py::ReadError::Os(_))
+    ));
+
+    let bad_utf8 = dir.path().join("bad.bin");
+    std::fs::write(&bad_utf8, [0xff, 0xfe]).unwrap();
+    assert!(matches!(
+        drdebits::py::read_text(&bad_utf8),
+        Err(drdebits::py::ReadError::Decode(_))
+    ));
+}
