@@ -274,18 +274,29 @@ fn release_policy(repository: &std::path::Path) -> &'static std::path::Path {
     static BINARY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     BINARY.get_or_init(|| {
         #[cfg(windows)]
-        let bash = {
+        let mut command = {
             let git = std::process::Command::new("git")
                 .args(["var", "GIT_SHELL_PATH"])
                 .output()
                 .expect("locate Git for Windows");
             assert!(git.status.success(), "git var GIT_SHELL_PATH");
-            std::path::Path::new(std::str::from_utf8(&git.stdout).unwrap().trim())
-                .with_file_name("bash.exe")
+            let bash = std::path::Path::new(std::str::from_utf8(&git.stdout).unwrap().trim())
+                .with_file_name("bash.exe");
+            let mut cmd = std::process::Command::new(&bash);
+            if let Some(dir) = bash.parent() {
+                let mut paths = vec![dir.to_path_buf()];
+                if let Some(existing) = std::env::var_os("PATH") {
+                    paths.extend(std::env::split_paths(&existing));
+                }
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    cmd.env("PATH", joined);
+                }
+            }
+            cmd
         };
         #[cfg(not(windows))]
-        let bash = "bash";
-        let output = std::process::Command::new(bash)
+        let mut command = std::process::Command::new("bash");
+        let output = command
             .arg(".github/ci/release-policy.sh")
             .current_dir(repository)
             .output()
