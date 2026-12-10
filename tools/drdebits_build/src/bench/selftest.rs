@@ -535,18 +535,18 @@ mod tests {
 
     #[test]
     fn selftest_fails_controlled_without_panicking_on_degenerate_keys_or_scorer_error() {
-        let auth = "s 8-1 of the Income Tax Assessment Act 1997";
-        let single_auth_keys = vec![sample_key("K-1", Kind::Number, "10.00", auth)];
-        let err = run_topic_keys("synthetic", &single_auth_keys).unwrap_err();
+        let citation = "s 8-1 of the Income Tax Assessment Act 1997";
+        let single_citation_cases = vec![sample_key("K-1", Kind::Number, "10.00", citation)];
+        let err = run_topic_keys("synthetic", &single_citation_cases).unwrap_err();
         assert!(err.contains("no disjoint authority section"), "{err}");
 
-        let bad_num_key = sample_key("K-BAD", Kind::Number, "not-a-number", auth);
-        let num_err = wrong_value(&bad_num_key).unwrap_err();
+        let bad_num_item = sample_key("K-BAD", Kind::Number, "not-a-number", citation);
+        let num_err = wrong_value(&bad_num_item).unwrap_err();
         assert!(num_err.contains("cannot be parsed"), "{num_err}");
 
         let score_err = score_strategy(
-            &single_auth_keys,
-            vec![("UNKNOWN-ID".into(), "10.00".into(), vec![auth.into()])],
+            &single_citation_cases,
+            vec![("UNKNOWN-ID".into(), "10.00".into(), vec![citation.into()])],
         )
         .unwrap_err();
         assert!(
