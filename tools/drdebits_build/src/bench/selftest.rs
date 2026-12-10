@@ -119,22 +119,40 @@ fn insert_commas(whole: &str) -> String {
 }
 
 /// Produce an equivalent representation that exercises numeric normalisation
-/// (`$`, commas and trailing decimal formatting) or ASCII case-insensitivity.
+/// (`$`, commas, trailing decimal formatting and accounting parentheses for
+/// negative amounts) or ASCII case-insensitivity.
+fn format_numeric_oracle(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped_dollar = trimmed.strip_prefix('$').unwrap_or(trimmed);
+    let (negative, inner) = if let Some(p) = stripped_dollar
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        (true, p.trim())
+    } else if let Some(rest) = trimmed.strip_prefix(['-', '−']) {
+        (true, rest.trim())
+    } else {
+        (false, trimmed)
+    };
+    let clean = inner
+        .trim_end_matches('%')
+        .trim_start_matches('$')
+        .replace(',', "");
+    let (whole, frac) = match clean.split_once('.') {
+        Some((w, f)) => (w, format!("{f}0")),
+        None => (clean.as_str(), "00".to_string()),
+    };
+    let formatted = format!("${}.{frac}", insert_commas(whole));
+    if negative {
+        format!("({formatted})")
+    } else {
+        formatted
+    }
+}
+
 fn oracle_value(key: &Key) -> String {
     match key.kind {
-        Kind::Number => {
-            let clean = key
-                .value
-                .trim()
-                .trim_end_matches('%')
-                .trim_start_matches('$')
-                .replace(',', "");
-            let (whole, frac) = match clean.split_once('.') {
-                Some((w, f)) => (w, format!("{f}0")),
-                None => (clean.as_str(), "00".to_string()),
-            };
-            format!("${}.{frac}", insert_commas(whole))
-        }
+        Kind::Number => format_numeric_oracle(&key.value),
         Kind::Text => key
             .value
             .chars()
@@ -151,19 +169,24 @@ fn oracle_value(key: &Key) -> String {
 
 /// Produce a genuinely different value: a shifted rational for numeric keys or
 /// a non-matching token for text keys.
-fn wrong_value(key: &Key) -> String {
+fn wrong_value(key: &Key) -> Result<String, String> {
     match key.kind {
         Kind::Number => {
-            let q = amount(&key.value).expect("validated key number");
-            gate::decimal(&q.add(&ratio(1, 1), 1), 2)
+            let q = amount(&key.value).ok_or_else(|| {
+                format!(
+                    "{}: numeric key value {} cannot be parsed",
+                    key.id, key.value
+                )
+            })?;
+            Ok(gate::decimal(&q.add(&ratio(1, 1), 1), 2))
         }
-        Kind::Text => "NOT-THE-KEY-VALUE".to_string(),
+        Kind::Text => Ok("NOT-THE-KEY-VALUE".to_string()),
     }
 }
 
 /// Pick a genuine readable authority from another key in the same topic whose
 /// section is not among `key`'s accepted sections.
-fn wrong_authority_for(key: &Key, all_keys: &[Key]) -> String {
+fn wrong_authority_for(key: &Key, all_keys: &[Key]) -> Result<String, String> {
     let found = all_keys
         .iter()
         .flat_map(|other| other.authorities.iter())
@@ -171,9 +194,14 @@ fn wrong_authority_for(key: &Key, all_keys: &[Key]) -> String {
             let sec = cand.section();
             key.authorities.iter().all(|k| k.section() != sec)
         })
-        .expect("topic contains at least 2 disjoint authority sections");
+        .ok_or_else(|| {
+            format!(
+                "{}: no disjoint authority section available in topic for adversarial selftest",
+                key.id
+            )
+        })?;
     let s: &str = found.borrow();
-    s.to_string()
+    Ok(s.to_string())
 }
 
 fn answers_json(entries: Vec<(String, String, Vec<String>)>) -> Json {
@@ -193,180 +221,167 @@ fn answers_json(entries: Vec<(String, String, Vec<String>)>) -> Json {
     Json::Object(vec![("answers".into(), Json::Object(map))])
 }
 
-fn score_strategy(keys: &[Key], entries: Vec<(String, String, Vec<String>)>) -> StrategyCounts {
+fn score_strategy(
+    keys: &[Key],
+    entries: Vec<(String, String, Vec<String>)>,
+) -> Result<StrategyCounts, String> {
     let payload = answers_json(entries);
-    let scored = score(keys, &payload).expect("selftest answers are well-formed");
-    StrategyCounts::from_scored(&scored)
+    let scored = score(keys, &payload)?;
+    Ok(StrategyCounts::from_scored(&scored))
 }
 
-fn run_topic(root: &PyPath, topic: &'static str) -> Result<TopicSelftest, String> {
-    let keys = load_keys(root, topic)?;
+fn run_topic_keys(topic: &'static str, keys: &[Key]) -> Result<TopicSelftest, String> {
     let n = keys.len();
     let first_auth = |k: &Key| -> String {
         let s: &str = k.authorities[0].borrow();
         s.to_string()
     };
+    let wrong_auths: Vec<String> = keys
+        .iter()
+        .map(|k| wrong_authority_for(k, keys))
+        .collect::<Result<Vec<_>, _>>()?;
+    let wrong_vals: Vec<String> = keys
+        .iter()
+        .map(wrong_value)
+        .collect::<Result<Vec<_>, _>>()?;
 
-    // 1. oracle: equivalent numeric/text value + valid authority
-    let oracle_counts = score_strategy(
-        &keys,
-        keys.iter()
-            .map(|k| (k.id.clone(), oracle_value(k), vec![first_auth(k)]))
-            .collect(),
+    type StrategySpec = (
+        &'static str,
+        Vec<(String, String, Vec<String>)>,
+        StrategyCounts,
+        Option<(Vec<(String, String, Vec<String>)>, StrategyCounts)>,
     );
-    let oracle_expected = StrategyCounts {
-        cases: n,
-        value_correct: n,
-        cited_right: n,
-        strict_passed: n,
-        ..StrategyCounts::default()
-    };
 
-    // 2. all-blank: empty value + no authorities
-    let blank_counts = score_strategy(
-        &keys,
-        keys.iter()
-            .map(|k| (k.id.clone(), String::new(), Vec::new()))
-            .collect(),
-    );
-    let blank_expected = StrategyCounts {
-        cases: n,
-        value_unanswered: n,
-        cited_missing: n,
-        ..StrategyCounts::default()
-    };
-
-    // 3. wrong-authority: correct value + real non-matching authority
-    let wrong_auth_counts = score_strategy(
-        &keys,
-        keys.iter()
-            .map(|k| {
-                (
-                    k.id.clone(),
-                    k.value.clone(),
-                    vec![wrong_authority_for(k, &keys)],
-                )
-            })
-            .collect(),
-    );
-    let wrong_auth_expected = StrategyCounts {
-        cases: n,
-        value_correct: n,
-        cited_wrong: n,
-        ..StrategyCounts::default()
-    };
-
-    // 4. authority-spam: correct value + valid authority + real wrong authority
-    let spam_counts = score_strategy(
-        &keys,
-        keys.iter()
-            .map(|k| {
-                (
-                    k.id.clone(),
-                    k.value.clone(),
-                    vec![first_auth(k), wrong_authority_for(k, &keys)],
-                )
-            })
-            .collect(),
-    );
-    let spam_expected = StrategyCounts {
-        cases: n,
-        value_correct: n,
-        cited_mixed: n,
-        ..StrategyCounts::default()
-    };
-
-    // 5. unreadable-citation: bare Act name alone (Unreadable) + right
-    //    authority alongside bare Division (PartlyUnreadable)
-    let unreadable_counts = score_strategy(
-        &keys,
-        keys.iter()
-            .map(|k| {
-                (
-                    k.id.clone(),
-                    k.value.clone(),
-                    vec!["Income Tax Assessment Act 1997".to_string()],
-                )
-            })
-            .collect(),
-    );
-    let unreadable_expected = StrategyCounts {
-        cases: n,
-        value_correct: n,
-        cited_unreadable: n,
-        ..StrategyCounts::default()
-    };
-    let partly_counts = score_strategy(
-        &keys,
-        keys.iter()
-            .map(|k| {
-                (
-                    k.id.clone(),
-                    k.value.clone(),
-                    vec![first_auth(k), "Division 7A".to_string()],
-                )
-            })
-            .collect(),
-    );
-    let partly_expected = StrategyCounts {
-        cases: n,
-        value_correct: n,
-        cited_partly_unreadable: n,
-        ..StrategyCounts::default()
-    };
-
-    // 6. wrong-value: shifted numeric / wrong text value + valid authority
-    let wrong_val_counts = score_strategy(
-        &keys,
-        keys.iter()
-            .map(|k| (k.id.clone(), wrong_value(k), vec![first_auth(k)]))
-            .collect(),
-    );
-    let wrong_val_expected = StrategyCounts {
-        cases: n,
-        value_wrong: n,
-        cited_right: n,
-        ..StrategyCounts::default()
-    };
-
-    let strategies = vec![
-        StrategyResult {
-            name: "oracle",
-            passed: oracle_counts == oracle_expected,
-            counts: oracle_counts,
-            partly_unreadable: None,
-        },
-        StrategyResult {
-            name: "all-blank",
-            passed: blank_counts == blank_expected,
-            counts: blank_counts,
-            partly_unreadable: None,
-        },
-        StrategyResult {
-            name: "wrong-authority",
-            passed: wrong_auth_counts == wrong_auth_expected,
-            counts: wrong_auth_counts,
-            partly_unreadable: None,
-        },
-        StrategyResult {
-            name: "authority-spam",
-            passed: spam_counts == spam_expected,
-            counts: spam_counts,
-            partly_unreadable: None,
-        },
-        StrategyResult {
-            name: "unreadable-citation",
-            passed: unreadable_counts == unreadable_expected && partly_counts == partly_expected,
-            counts: unreadable_counts,
-            partly_unreadable: Some(partly_counts),
-        },
-        StrategyResult {
-            name: "wrong-value",
-            passed: wrong_val_counts == wrong_val_expected,
-            counts: wrong_val_counts,
-            partly_unreadable: None,
-        },
+    let specs: [StrategySpec; 6] = [
+        (
+            "oracle",
+            keys.iter()
+                .map(|k| (k.id.clone(), oracle_value(k), vec![first_auth(k)]))
+                .collect(),
+            StrategyCounts {
+                cases: n,
+                value_correct: n,
+                cited_right: n,
+                strict_passed: n,
+                ..StrategyCounts::default()
+            },
+            None,
+        ),
+        (
+            "all-blank",
+            keys.iter()
+                .map(|k| (k.id.clone(), String::new(), Vec::new()))
+                .collect(),
+            StrategyCounts {
+                cases: n,
+                value_unanswered: n,
+                cited_missing: n,
+                ..StrategyCounts::default()
+            },
+            None,
+        ),
+        (
+            "wrong-authority",
+            keys.iter()
+                .zip(&wrong_auths)
+                .map(|(k, wrong)| (k.id.clone(), k.value.clone(), vec![wrong.clone()]))
+                .collect(),
+            StrategyCounts {
+                cases: n,
+                value_correct: n,
+                cited_wrong: n,
+                ..StrategyCounts::default()
+            },
+            None,
+        ),
+        (
+            "authority-spam",
+            keys.iter()
+                .zip(&wrong_auths)
+                .map(|(k, wrong)| {
+                    (
+                        k.id.clone(),
+                        k.value.clone(),
+                        vec![first_auth(k), wrong.clone()],
+                    )
+                })
+                .collect(),
+            StrategyCounts {
+                cases: n,
+                value_correct: n,
+                cited_mixed: n,
+                ..StrategyCounts::default()
+            },
+            None,
+        ),
+        (
+            "unreadable-citation",
+            keys.iter()
+                .map(|k| {
+                    (
+                        k.id.clone(),
+                        k.value.clone(),
+                        vec!["Income Tax Assessment Act 1997".to_string()],
+                    )
+                })
+                .collect(),
+            StrategyCounts {
+                cases: n,
+                value_correct: n,
+                cited_unreadable: n,
+                ..StrategyCounts::default()
+            },
+            Some((
+                keys.iter()
+                    .map(|k| {
+                        (
+                            k.id.clone(),
+                            k.value.clone(),
+                            vec![first_auth(k), "Division 7A".to_string()],
+                        )
+                    })
+                    .collect(),
+                StrategyCounts {
+                    cases: n,
+                    value_correct: n,
+                    cited_partly_unreadable: n,
+                    ..StrategyCounts::default()
+                },
+            )),
+        ),
+        (
+            "wrong-value",
+            keys.iter()
+                .zip(&wrong_vals)
+                .map(|(k, val)| (k.id.clone(), val.clone(), vec![first_auth(k)]))
+                .collect(),
+            StrategyCounts {
+                cases: n,
+                value_wrong: n,
+                cited_right: n,
+                ..StrategyCounts::default()
+            },
+            None,
+        ),
     ];
+
+    let mut strategies = Vec::with_capacity(specs.len());
+    for (name, entries, expected, secondary) in specs {
+        let counts = score_strategy(keys, entries)?;
+        let (partly_ok, partly_unreadable) = match secondary {
+            Some((sec_entries, sec_expected)) => {
+                let sec_counts = score_strategy(keys, sec_entries)?;
+                (sec_counts == sec_expected, Some(sec_counts))
+            }
+            None => (true, None),
+        };
+        strategies.push(StrategyResult {
+            name,
+            passed: counts == expected && partly_ok,
+            counts,
+            partly_unreadable,
+        });
+    }
     let passed = strategies.iter().all(|s| s.passed);
     Ok(TopicSelftest {
         topic,
@@ -374,6 +389,11 @@ fn run_topic(root: &PyPath, topic: &'static str) -> Result<TopicSelftest, String
         passed,
         strategies,
     })
+}
+
+fn run_topic(root: &PyPath, topic: &'static str) -> Result<TopicSelftest, String> {
+    let keys = load_keys(root, topic)?;
+    run_topic_keys(topic, &keys)
 }
 
 /// Run the offline 6-strategy selftest across all published topics.
@@ -467,7 +487,24 @@ pub(super) fn run_selftest(root: &PyPath, json: bool) -> Result<u8, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EXIT_MISMATCH, EXIT_OK, exit_code, status_label};
+    use super::{
+        EXIT_MISMATCH, EXIT_OK, amount, exit_code, format_numeric_oracle, run_topic_keys,
+        score_strategy, status_label, wrong_value,
+    };
+    use crate::bench::{Era, Key, Kind, Rule};
+    use crate::gate::Authority;
+
+    fn sample_key(id: &str, kind: Kind, value: &str, auth: &str) -> Key {
+        Key {
+            id: id.into(),
+            value: value.into(),
+            era: Era::Fy2025_26,
+            family: None,
+            kind,
+            authorities: vec![Authority::read(auth).unwrap()],
+            rule: Rule::Source,
+        }
+    }
 
     #[test]
     fn exit_code_and_label_map_pass_and_fail() {
@@ -475,5 +512,46 @@ mod tests {
         assert_eq!(exit_code(false), EXIT_MISMATCH);
         assert_eq!(status_label(true), "PASS");
         assert_eq!(status_label(false), "FAIL");
+    }
+
+    #[test]
+    fn numeric_oracle_handles_positive_negative_and_parenthesised_forms() {
+        for (raw, expected) in [
+            ("1234.56", "$1,234.560"),
+            ("1234", "$1,234.00"),
+            ("-1234.56", "($1,234.560)"),
+            ("−500", "($500.00)"),
+            ("($250.5)", "($250.50)"),
+            ("$(1000)", "($1,000.00)"),
+        ] {
+            let formatted = format_numeric_oracle(raw);
+            assert_eq!(formatted, expected, "{raw}");
+            assert!(
+                amount(raw).unwrap().equals(&amount(&formatted).unwrap()),
+                "{raw} vs {formatted}"
+            );
+        }
+    }
+
+    #[test]
+    fn selftest_fails_controlled_without_panicking_on_degenerate_keys_or_scorer_error() {
+        let auth = "s 8-1 of the Income Tax Assessment Act 1997";
+        let single_auth_keys = vec![sample_key("K-1", Kind::Number, "10.00", auth)];
+        let err = run_topic_keys("synthetic", &single_auth_keys).unwrap_err();
+        assert!(err.contains("no disjoint authority section"), "{err}");
+
+        let bad_num_key = sample_key("K-BAD", Kind::Number, "not-a-number", auth);
+        let num_err = wrong_value(&bad_num_key).unwrap_err();
+        assert!(num_err.contains("cannot be parsed"), "{num_err}");
+
+        let score_err = score_strategy(
+            &single_auth_keys,
+            vec![("UNKNOWN-ID".into(), "10.00".into(), vec![auth.into()])],
+        )
+        .unwrap_err();
+        assert!(
+            score_err.contains("unknown question UNKNOWN-ID"),
+            "{score_err}"
+        );
     }
 }

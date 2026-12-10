@@ -523,4 +523,360 @@ fn receipt_supports_stdin_rejects_aliasing_and_fails_closed_on_write_error() {
     verify_receipt_self_hash(
         &std::fs::read_to_string(dir.path().join("bare.receipt.json")).unwrap(),
     );
+
+    // 7. No leftover .drdebits-receipt-*.tmp files after all failure tests.
+    let leftover_temps: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".drdebits-receipt-")
+        })
+        .collect();
+    assert!(
+        leftover_temps.is_empty(),
+        "leftover temp files: {leftover_temps:?}"
+    );
+}
+
+#[test]
+fn receipt_hashes_original_bytes_for_lf_crlf_cr_unicode_and_stdin_equivalence() {
+    let root = repo_root();
+    let dir = tempfile::tempdir().unwrap();
+
+    let lf_body = format!("{}Unicode note: café — 100%.\n", pass_response());
+    let crlf_body = lf_body.replace('\n', "\r\n");
+    let cr_body = lf_body.replace('\n', "\r");
+
+    let lf_path = dir.path().join("lf.md");
+    let crlf_path = dir.path().join("crlf.md");
+    let cr_path = dir.path().join("cr.md");
+    std::fs::write(&lf_path, lf_body.as_bytes()).unwrap();
+    std::fs::write(&crlf_path, crlf_body.as_bytes()).unwrap();
+    std::fs::write(&cr_path, cr_body.as_bytes()).unwrap();
+
+    let r_lf = dir.path().join("lf.receipt.json");
+    let r_crlf = dir.path().join("crlf.receipt.json");
+    let r_cr = dir.path().join("cr.receipt.json");
+    let r_stdin_crlf = dir.path().join("stdin-crlf.receipt.json");
+
+    for (src, rec) in [(&lf_path, &r_lf), (&crlf_path, &r_crlf), (&cr_path, &r_cr)] {
+        let out = run_in(
+            &root,
+            &[
+                "gate",
+                src.to_str().unwrap(),
+                "--receipt",
+                rec.to_str().unwrap(),
+            ],
+            true,
+        );
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    }
+
+    // Identical CRLF bytes via stdin must produce the exact same receipt as the CRLF file.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_drdebits_build"))
+        .args([
+            "gate",
+            "--root",
+            root.to_str().unwrap(),
+            "-",
+            "--receipt",
+            r_stdin_crlf.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(crlf_body.as_bytes())
+        .unwrap();
+    let stdin_out = child.wait_with_output().unwrap();
+    assert_eq!(stdin_out.status.code(), Some(0));
+
+    let raw_lf = std::fs::read_to_string(&r_lf).unwrap();
+    let raw_crlf = std::fs::read_to_string(&r_crlf).unwrap();
+    let raw_cr = std::fs::read_to_string(&r_cr).unwrap();
+    let raw_stdin_crlf = std::fs::read_to_string(&r_stdin_crlf).unwrap();
+
+    assert_eq!(
+        raw_crlf, raw_stdin_crlf,
+        "identical stdin and file bytes must produce identical receipts"
+    );
+
+    let rec_lf = verify_receipt_self_hash(&raw_lf);
+    let rec_crlf = verify_receipt_self_hash(&raw_crlf);
+    let rec_cr = verify_receipt_self_hash(&raw_cr);
+
+    let h_lf = rec_lf
+        .get("response_sha256")
+        .and_then(Json::as_str)
+        .unwrap();
+    let h_crlf = rec_crlf
+        .get("response_sha256")
+        .and_then(Json::as_str)
+        .unwrap();
+    let h_cr = rec_cr
+        .get("response_sha256")
+        .and_then(Json::as_str)
+        .unwrap();
+
+    assert_eq!(h_lf, builder::sha256_hex(lf_body.as_bytes()));
+    assert_eq!(h_crlf, builder::sha256_hex(crlf_body.as_bytes()));
+    assert_eq!(h_cr, builder::sha256_hex(cr_body.as_bytes()));
+    assert_ne!(h_lf, h_crlf);
+    assert_ne!(h_lf, h_cr);
+    assert_ne!(h_crlf, h_cr);
+
+    // Optional --source input files also hash exact original bytes (LF vs CRLF).
+    let src_lf = dir.path().join("src_lf.txt");
+    let src_crlf = dir.path().join("src_crlf.txt");
+    std::fs::write(&src_lf, b"line1\nline2\n").unwrap();
+    std::fs::write(&src_crlf, b"line1\r\nline2\r\n").unwrap();
+    let r_src_lf = dir.path().join("src_lf.receipt.json");
+    let r_src_crlf = dir.path().join("src_crlf.receipt.json");
+    assert_eq!(
+        run_in(
+            &root,
+            &[
+                "gate",
+                lf_path.to_str().unwrap(),
+                "--source",
+                src_lf.to_str().unwrap(),
+                "--receipt",
+                r_src_lf.to_str().unwrap(),
+            ],
+            true,
+        )
+        .code,
+        0
+    );
+    assert_eq!(
+        run_in(
+            &root,
+            &[
+                "gate",
+                lf_path.to_str().unwrap(),
+                "--source",
+                src_crlf.to_str().unwrap(),
+                "--receipt",
+                r_src_crlf.to_str().unwrap(),
+            ],
+            true,
+        )
+        .code,
+        0
+    );
+    let rec_src_lf = verify_receipt_self_hash(&std::fs::read_to_string(&r_src_lf).unwrap());
+    let rec_src_crlf = verify_receipt_self_hash(&std::fs::read_to_string(&r_src_crlf).unwrap());
+    assert_ne!(
+        rec_src_lf.get("inputs_sha256"),
+        rec_src_crlf.get("inputs_sha256"),
+        "LF and CRLF optional inputs must yield distinct inputs_sha256"
+    );
+}
+
+#[test]
+fn receipt_refuses_hard_link_relative_symlink_and_loaded_repo_inputs() {
+    let root = repo_root();
+    let dir = tempfile::tempdir().unwrap();
+    let resp = dir.path().join("resp.md");
+    std::fs::write(&resp, pass_response()).unwrap();
+
+    // 1. Hard-link alias of response is refused (exit 2).
+    let hard_link = dir.path().join("resp-hardlink.md");
+    std::fs::hard_link(&resp, &hard_link).unwrap();
+    let out_hl = run_in(
+        &root,
+        &[
+            "gate",
+            resp.to_str().unwrap(),
+            "--receipt",
+            hard_link.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(out_hl.code, 2, "{}", out_hl.stdout);
+    assert!(out_hl.stdout.is_empty());
+    assert!(
+        out_hl.stderr.contains("aliases a protected"),
+        "{}",
+        out_hl.stderr
+    );
+    assert_eq!(std::fs::read_to_string(&resp).unwrap(), pass_response());
+
+    // 2. Relative-path alias is refused (exit 2).
+    let out_rel = Command::new(env!("CARGO_BIN_EXE_drdebits_build"))
+        .current_dir(dir.path())
+        .args([
+            "gate",
+            "--root",
+            root.to_str().unwrap(),
+            "resp.md",
+            "--receipt",
+            "./resp.md",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_rel.status.code(), Some(2));
+    assert!(out_rel.stdout.is_empty());
+
+    // 3. Symlink alias is refused when OS allows creating file symlinks.
+    let symlink_path = dir.path().join("resp-symlink.md");
+    #[cfg(unix)]
+    let sym_res = std::os::unix::fs::symlink(&resp, &symlink_path);
+    #[cfg(windows)]
+    let sym_res = std::os::windows::fs::symlink_file(&resp, &symlink_path);
+    if sym_res.is_ok() {
+        let out_sym = run_in(
+            &root,
+            &[
+                "gate",
+                resp.to_str().unwrap(),
+                "--receipt",
+                symlink_path.to_str().unwrap(),
+            ],
+            true,
+        );
+        assert_eq!(out_sym.code, 2);
+        assert!(out_sym.stdout.is_empty());
+    }
+
+    // 4. Loaded repository policy & guide source files cannot be overwritten by --receipt.
+    for repo_file in [
+        root.join("src").join("data").join("behaviour-tests.yaml"),
+        root.join("src").join("data").join("metadata.yaml"),
+    ] {
+        let out_repo = run_in(
+            &root,
+            &[
+                "gate",
+                resp.to_str().unwrap(),
+                "--receipt",
+                repo_file.to_str().unwrap(),
+            ],
+            true,
+        );
+        assert_eq!(out_repo.code, 2, "{}", repo_file.display());
+        assert!(out_repo.stdout.is_empty());
+        assert!(out_repo.stderr.contains("aliases a protected"));
+    }
+}
+
+#[test]
+fn receipt_policy_sha256_changes_on_non_triggered_policy_mutation_and_matches_known_vector() {
+    let dir = tempfile::tempdir().unwrap();
+    let resp = dir.path().join("resp.md");
+    std::fs::write(&resp, pass_response()).unwrap();
+
+    // Independent known-answer vector verified via CPython
+    // hashlib.sha256(json.dumps(manifest, sort_keys=True, indent=2).encode('utf-8')).hexdigest():
+    let known_manifest = "{\n  \"authorities\": null,\n  \"client_context\": null,\n  \"facts\": null,\n  \"facts_from\": null,\n  \"preserve_from\": null,\n  \"sources\": []\n}";
+    let known_inputs_sha256 = "14b1b58154af7c0b5a1383c5f288116d14f53f60e159784c24aa668fbd0c51cf";
+    assert_eq!(
+        builder::sha256_hex(known_manifest.as_bytes()),
+        known_inputs_sha256
+    );
+
+    let copy_a = common::Tree::new();
+    let copy_b = common::Tree::new();
+
+    // Mutate a non-triggered prohibited-conclusion marker in copy_b's behaviour-tests.yaml.
+    let bt_path = copy_b
+        .path()
+        .join("src")
+        .join("data")
+        .join("behaviour-tests.yaml");
+    let bt_text = std::fs::read_to_string(&bt_path).unwrap();
+    let mutated = bt_text.replacen(
+        "markers:\n",
+        "markers:\n      - \"zz-non-triggered-synthetic-policy-marker-xyz\"\n",
+        1,
+    );
+    assert_ne!(bt_text, mutated);
+    std::fs::write(&bt_path, mutated).unwrap();
+
+    let rec_a_path = dir.path().join("a.receipt.json");
+    let rec_b_path = dir.path().join("b.receipt.json");
+
+    let out_a = run_in(
+        copy_a.path(),
+        &[
+            "gate",
+            resp.to_str().unwrap(),
+            "--receipt",
+            rec_a_path.to_str().unwrap(),
+        ],
+        true,
+    );
+    let out_b = run_in(
+        copy_b.path(),
+        &[
+            "gate",
+            resp.to_str().unwrap(),
+            "--receipt",
+            rec_b_path.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(out_a.code, 0, "{}", out_a.stderr);
+    assert_eq!(out_b.code, 0, "{}", out_b.stderr);
+
+    let rec_a = verify_receipt_self_hash(&std::fs::read_to_string(&rec_a_path).unwrap());
+    let rec_b = verify_receipt_self_hash(&std::fs::read_to_string(&rec_b_path).unwrap());
+
+    assert_eq!(
+        rec_a.get("inputs_sha256").and_then(Json::as_str),
+        Some(known_inputs_sha256)
+    );
+    // Independent canonical-JSON construction (CPython json.dumps(..., sort_keys=True, indent=2))
+    // of the receipt preimage without calling pyjson:
+    let manual_preimage = format!(
+        concat!(
+            "drdebits.gate.receipt.v1\0",
+            "{{\n",
+            "  \"exit_code\": {},\n",
+            "  \"guide_sha256\": \"{}\",\n",
+            "  \"inputs_sha256\": \"{}\",\n",
+            "  \"policy_sha256\": \"{}\",\n",
+            "  \"report_sha256\": \"{}\",\n",
+            "  \"response_sha256\": \"{}\",\n",
+            "  \"schema_version\": 1,\n",
+            "  \"status\": \"PROCEED_DRAFT_ONLY\",\n",
+            "  \"tool_version\": \"{}\",\n",
+            "  \"verdict\": \"PASS\"\n",
+            "}}"
+        ),
+        0,
+        rec_a.get("guide_sha256").and_then(Json::as_str).unwrap(),
+        known_inputs_sha256,
+        rec_a.get("policy_sha256").and_then(Json::as_str).unwrap(),
+        rec_a.get("report_sha256").and_then(Json::as_str).unwrap(),
+        rec_a.get("response_sha256").and_then(Json::as_str).unwrap(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    assert_eq!(
+        rec_a.get("receipt_sha256").and_then(Json::as_str),
+        Some(builder::sha256_hex(manual_preimage.as_bytes()).as_str()),
+        "receipt_sha256 must match manual canonical preimage"
+    );
+    assert_eq!(rec_a.get("guide_sha256"), rec_b.get("guide_sha256"));
+    assert_eq!(rec_a.get("response_sha256"), rec_b.get("response_sha256"));
+    assert_eq!(rec_a.get("inputs_sha256"), rec_b.get("inputs_sha256"));
+    assert_eq!(rec_a.get("report_sha256"), rec_b.get("report_sha256"));
+    assert_ne!(
+        rec_a.get("policy_sha256"),
+        rec_b.get("policy_sha256"),
+        "non-triggered policy marker change must change policy_sha256"
+    );
+    assert_ne!(
+        rec_a.get("receipt_sha256"),
+        rec_b.get("receipt_sha256"),
+        "non-triggered policy marker change must change receipt_sha256"
+    );
 }
