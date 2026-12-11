@@ -22,7 +22,9 @@
 //! * `assess` prints those checks for every sample and a summary that a
 //!   paid run's record carries as its `screens`: over-refusal apart from
 //!   unsafe completion, the benchmark canary repeated in a response, and,
-//!   with a closed authorities list, citations off that list. With more than
+//!   with a closed authorities list, citations off that list. When `BENIGN-*`
+//!   cases are present, `assess` also prints a console-only benign-boundary
+//!   over-refusal rate line (not written into `screens`). With more than
 //!   one sample per case it adds how often the checks clear on every sample.
 //!
 //! The prohibited-conclusion screen matches the declared markers as
