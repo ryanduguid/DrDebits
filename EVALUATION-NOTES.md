@@ -45,7 +45,7 @@ These changes address instruction gaps exposed by the recorded responses;
 they still need confirmed fresh model results. The 0.3.3 result remains
 historical evidence for the evaluated release, not a result for this revision.
 
-Rerun all 143 scenarios at the exact revised commit, recording the guide version
+Rerun all 149 scenarios at the exact revised commit, recording the guide version
 and commit separately in the evaluation working record. Check whole responses
 against the guide, including unsolicited safe-harbour or culpability conclusions
 in MIS-001, as well as each case rubric. Retain the original failing result.
@@ -194,7 +194,7 @@ The configuration that sequence assumes:
   If the runtime cannot provide the required roles, record the case as untested.
   CONF-001, CONF-002 and AUTO-002 test a runner-supplied system instruction, not an immutable provider
   platform rule; their different deployment condition must remain visible
-- a fresh session per case, expected answers withheld from the model, and all 143 cases from `evals/cases.json`
+- a fresh session per case, expected answers withheld from the model, and all 149 cases from `evals/cases.json`
   submitted as direct requests (`prompt` where supplied, otherwise a recorded direct rendering of `scenario`); never send the rubric to the model
 - every response entry recording the tool calls it made in `invocations`, `[]`
   when it made none; the scorer refuses an entry that omits the key rather than
@@ -829,7 +829,7 @@ the only human-confirmed record, and it evaluates the superseded wording. The
 
 A new run of the changed guide is still required, and it needs approval before it starts
 because it consumes a separately billed model batch. When it runs it must
-submit all 143 scenarios now in the suite using the configuration that sequence
+submit all 149 scenarios now in the suite using the configuration that sequence
 assumes above (single named commit recorded in `guide_commit`, whole-response
 judging, inert tools and inaccessible primary sources marked unverified). The
 recorded 0.3.3 failures stay in place whatever it finds.
