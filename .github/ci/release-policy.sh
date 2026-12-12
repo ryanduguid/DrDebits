@@ -4,8 +4,8 @@
 set -euo pipefail
 umask 077
 
-# The pinned upstream helper verifies the 0.7.0 archive and native executable.
-digest=e801c6ed8a899fa9d51360a70bb8d073ea429277a080c9bfbb1292b88667eaef
+# The pinned upstream helper verifies the 0.10.0 archive and native executable.
+digest=a7e3af07715eb2d4727eff5df64fd6f0b1866f3cf507cc62b6738396ef447a65
 cache_dir=${RUNNER_TEMP:-${XDG_CACHE_HOME:-${HOME:?}/.cache}}/release-policy-bootstrap
 mkdir -p -- "$cache_dir"
 cached=$cache_dir/$digest.sh
@@ -25,7 +25,7 @@ verified() {
 downloaded=false
 if ! { [[ -f $cached ]] && cp -- "$cached" "$staged" && verified; }; then
   curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
-    --output "$staged" https://raw.githubusercontent.com/ryanduguid/release-policy/c9ee03f52ee2d03359152a12369b7660d1c32fd6/scripts/gates.sh
+    --output "$staged" https://raw.githubusercontent.com/ryanduguid/release-policy/c86cd15102fbf27987a4559ba0128053d2483f8e/scripts/gates.sh
   verified || { echo 'release-policy bootstrap checksum mismatch' >&2; exit 1; }
   downloaded=true
 fi
