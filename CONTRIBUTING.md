@@ -48,7 +48,7 @@ and `verify` before each commit, through the same pinned toolchain, and
 betterleaks through its own pre-commit hook at the version
 `.pre-commit-config.yaml` pins.
 
-The Verify and CodeQL gates use the `check-gates` command from release-policy 0.7.0. The Rust regression runs it against both workflows. Bash, Git and curl are required. The first run downloads the checksum-verified release. Later runs use the verified cache.
+The Verify and CodeQL gates use the `check-gates` command from release-policy 0.10.0. The Rust regression runs it against both workflows. Bash, Git and curl are required. On Windows, put `unzip` or `7z` on PATH. The first run downloads the checksum-verified release. Later runs use the verified cache.
 
 ## Tests for the build tooling
 

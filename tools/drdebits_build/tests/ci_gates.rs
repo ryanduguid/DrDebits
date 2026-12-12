@@ -287,16 +287,6 @@ fn release_policy(repository: &std::path::Path) -> &'static std::path::Path {
             if let Some(dir) = bash.parent() {
                 paths.push(dir.to_path_buf());
             }
-            // GitHub's windows-2025 runners omit unzip from Git Bash; provide a
-            // bsdtar-backed unzip shim for release-policy's pinned gates.sh when absent.
-            let shim_dir = std::env::temp_dir().join("drdebits-ci-gates-unzip-shim");
-            let _ = std::fs::create_dir_all(&shim_dir);
-            let shim = shim_dir.join("unzip");
-            let _ = std::fs::write(
-                &shim,
-                "#!/usr/bin/env bash\nset -euo pipefail\narchive=''\nmember=''\ndest='.'\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -q|-o) shift ;;\n    -d) dest=\"$2\"; shift 2 ;;\n    *) if [ -z \"$archive\" ]; then archive=\"$1\"; else member=\"$1\"; fi; shift ;;\n  esac\ndone\nif [ -n \"$member\" ]; then\n  tar -xf \"$archive\" -C \"$dest\" \"$member\"\nelse\n  tar -xf \"$archive\" -C \"$dest\"\nfi\n",
-            );
-            paths.push(shim_dir);
             if let Some(existing) = std::env::var_os("PATH") {
                 paths.extend(std::env::split_paths(&existing));
             }
