@@ -87,8 +87,8 @@ For each future GitHub release:
 1. Start from a clean worktree. Run the complete test suite (`cargo test`), builder `verify`, a deterministic second build and the reviewed link-check result. Resolve every failure, classify every unreachable link and check every `MANUAL` link by hand before staging a release.
 2. Confirm the verified guide bundle contains `LICENSE`, `README.md`, `CITATION.cff`, `drdebits.md`, `MAINTENANCE.md`, `reference/tpb-catalogue.md`, `reference/apes-110-map.md`, `reference/ai-vendor-assurance.md`, `reference/tpb-gs55-concordance.md`, `tests/behaviour-tests.md`, `DISCLAIMER.md`, `NOTICE` and the generated `SHA256SUMS` manifest. The manifest covers the first 12 files and travels with them; it does not hash itself.
 3. Create a signed release commit and a signed annotated tag that identify the approved revision.
-4. Confirm immutable releases are enabled for the repository before creating the release. Create a GitHub draft release, stage every asset, and include the checksum and verification instructions.
-5. Download every staged asset into a clean location while the release is still a draft. Independently verify the signed commit and tag, bundle membership, every `SHA256SUMS` entry and any available asset attestations.
+4. Confirm immutable releases are enabled for the repository before creating the release. Create a GitHub draft release, stage every asset and include the [folder layout](#deployment), checksum and verification instructions.
+5. Download every staged asset into a clean location while the release is still a draft. Follow the draft instructions to restore the folders. Independently verify the signed commit and tag, bundle membership, every `SHA256SUMS` entry and any available asset attestations.
 6. Publish the release only after all verification succeeds. With immutable releases enabled, publication locks the tag and assets only after that pre-publication verification.
 7. After publication, run `gh release verify TAG` and `gh release verify-asset TAG PATH` for each downloaded asset when immutable releases are enabled, and retain the verification record.
 8. Do not overwrite or delete a published immutable release, and do not reuse its tag. Correct a released defect with a new version, new tag and a new release.
@@ -115,6 +115,17 @@ files; `SHA256SUMS` accompanies them and does not hash itself.
    `git verify-tag TAG` and `git verify-commit COMMIT` check signatures only
    when the signing key and trust configuration are available. A successful
    checksum comparison alone does not authenticate the release or its signer.
+
+   For individual GitHub assets, download all the files from the same release
+   into a new directory. Restore these paths before checking or installing them.
+
+   - Create `reference/` and move `ai-vendor-assurance.md`, `apes-110-map.md`,
+     `tpb-catalogue.md` and `tpb-gs55-concordance.md` into it.
+   - Create `tests/` and move `behaviour-tests.md` into it.
+   - Leave `SHA256SUMS` and the other files at the top level. Run
+     `sha256sum --check --strict SHA256SUMS` there. Stop if any file is
+     missing or fails verification.
+
 2. Choose an unused directory in an existing, access-controlled project parent,
    for example `vendor/drdebits-v0.10.0`. Keep older installations for rollback.
    Run the installer below from the tooling checkout using the approved digest,

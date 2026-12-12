@@ -47,6 +47,9 @@ Supply `drdebits.md` as persistent project context at the highest configurable i
 
 ### Install and load in Claude Code
 
+If you download individual GitHub release assets, [restore the two folders](MAINTENANCE.md#deployment)
+before checking `SHA256SUMS`. A checkout of the signed tag already has this layout.
+
 Install the complete approved bundle in a versioned project directory. The
 [deployment procedure](MAINTENANCE.md#deployment) verifies the signed release identity,
 the approved manifest and the installed bytes, then describes the Claude Code
