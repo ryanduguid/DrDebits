@@ -1,0 +1,92 @@
+name: Mutation score (guide builder)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-score
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.repository == 'ryanduguid/DrDebits' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: Check the score adapter
+        run: cargo test --locked --manifest-path .github/mutation-score/Cargo.toml
+      - name: Measure guide builder
+        working-directory: tools/drdebits_build
+        run: |
+          set -euo pipefail
+          export CARGO_PROFILE_TEST_DEBUG=0 CARGO_TERM_COLOR=never RUST_TEST_THREADS=1
+          export PACKAGE='drdebits-build' SOURCE='src/builder.rs'
+          export SCOPE='guide builder'
+          export WITNESS='stamp_version_touches_only_the_two_stamp_contexts'
+          tool="$GITHUB_WORKSPACE/.github/mutation-score"
+          out="$RUNNER_TEMP/measurement"
+          [[ $out == /* && ! -e $out ]]
+          [[ $GITHUB_SHA == "$(git rev-parse HEAD)" && $GITHUB_REPOSITORY == 'ryanduguid/DrDebits' ]]
+          git diff --quiet HEAD -- :/
+          revision="[$GITHUB_SHA](https://github.com/ryanduguid/DrDebits/commit/$GITHUB_SHA)"
+          mkdir -m 700 "$out"
+          [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]]
+          [[ $(rustc --version) == "rustc 1.100.1 "* ]]
+          start=$SECONDS
+          export MEASURED
+          MEASURED=$(date -u +%F)
+          test_args=(--locked -p "$PACKAGE" --test=build stamp_version)
+          scope=(--no-config --no-shuffle --package "$PACKAGE" --file "$SOURCE")
+          args=("--cargo-arg=--locked" "--cargo-arg=--test=build" "--cargo-test-arg=stamp_version")
+          cargo test "${test_args[@]}" 2>&1 | tee "$out/clean.log"
+          cargo mutants "${scope[@]}" --list --json > "$out/plan.json"
+          code=0
+          timeout -k 30s 85m cargo mutants "${scope[@]}" "${args[@]}" --jobs 2 \
+            --timeout 90 --output "$out" || code=$?
+          case $code in 0|2|3) ;; *) echo "No score, cargo-mutants exited $code" >&2; exit "$code" ;; esac
+          elapsed=$((SECONDS - start))
+          cd "$out"
+          MUTANT_EXIT=$code cargo run --quiet --locked --manifest-path "$tool/Cargo.toml" > counts.md
+          {
+            echo "# Mutation score ($SCOPE)"
+            echo
+            echo "$revision · $MEASURED UTC · $elapsed seconds"
+            echo
+            cat counts.md
+            echo
+            echo "Source · tools/drdebits_build/$SOURCE"
+            echo
+            echo "Linux $(uname -m) · $(rustc --version) · cargo-mutants 27.1.0 · default features"
+            echo
+            echo '~~~sh'
+            echo "cd tools/drdebits_build"
+            echo "cargo test ${test_args[*]}"
+            echo "cargo mutants ${scope[*]} ${args[*]} --jobs 2 --timeout 90"
+            echo '~~~'
+            echo
+            echo "[Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)"
+          } > report.md
+          mkdir public-summary
+          mv badge.json report.md public-summary/
+          cat public-summary/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the review copy
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-score-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/measurement/public-summary/
+          if-no-files-found: error
+          retention-days: 14
