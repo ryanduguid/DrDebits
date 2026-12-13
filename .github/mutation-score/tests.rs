@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn reads_only_the_expected_evidence_shape() {
+    assert_eq!(parse_evidence(&b" []\n"[..], '[').unwrap(), json!([]));
+    assert_eq!(parse_evidence(&b"{}"[..], '{').unwrap(), json!({}));
+    for invalid in [&b"{}"[..], b"[", b"[] extra", b"null", b"[\xff]"] {
+        assert!(parse_evidence(invalid, '[').is_err());
+    }
+    assert!(read("../outcomes.json").is_err());
+}
+
 const OK: &str = "test probe ... ok\ntest result: ok. 1 passed; 0 failed;";
 const CAUGHT: &str =
     "test probe ... FAILED\nthread 'probe' panicked at src/lib.rs:1:1:\ntest result: FAILED.";

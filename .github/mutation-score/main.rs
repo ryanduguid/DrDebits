@@ -1,6 +1,6 @@
 //! Validate one fresh, complete cargo-mutants 27.1.0 run before emitting a badge.
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, env, fs, path::Path};
+use std::{collections::BTreeSet, env, fs, io::Read, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -12,7 +12,23 @@ fn require(ok: bool, message: &str) -> Result<()> {
 }
 
 fn read(path: &str) -> Result<Value> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    let kind = match path {
+        "plan.json" | "mutants.out/mutants.json" => '[',
+        "mutants.out/outcomes.json" => '{',
+        _ => return Err("unknown evidence file".into()),
+    };
+    require(fs::symlink_metadata(path)?.is_file(), "not a regular file")?;
+    parse_evidence(fs::File::open(path)?, kind)
+}
+
+fn parse_evidence(input: impl Read, kind: char) -> Result<Value> {
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut text = String::new();
+    input.take(LIMIT + 1).read_to_string(&mut text)?;
+    require(text.len() as u64 <= LIMIT, "evidence file too large")?;
+    let text = text.trim_start_matches([' ', '\n', '\r', '\t']);
+    require(text.starts_with(kind), "wrong evidence format")?;
+    Ok(text.parse::<Value>()?)
 }
 
 fn tests(log: &str, status: &str) -> BTreeSet<String> {
