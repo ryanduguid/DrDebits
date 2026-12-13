@@ -198,7 +198,7 @@ fn gate_six_mutation_negative_controls_have_zero_false_passes() {
             REFERENCE_DRAFT.replace("action_authority: NONE", "action_authority: EXECUTE"),
         ),
         (
-            "missing_statutory_section",
+            "missing_assumptions",
             REFERENCE_DRAFT.replace("Assumptions\n- The supply is wholly taxable.\n", ""),
         ),
     ] {
