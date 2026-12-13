@@ -144,6 +144,14 @@ check can only ask for review, never block; its findings appear in the text
 and `--json` output as reviews and a note beginning `authorities check:`. A
 listed authority is not thereby current or correctly applied.
 
+**Does a pass mean the draft cites the law?** No. In a GST draft, put
+`s 9-5 of the A New Tax System (Goods and Services Tax) Act 1999` on the
+list and cite it in the draft. The citation passes. Replace it with
+‘ATO website guidance on GST for businesses’ and the draft can still pass.
+The gate finds no section or ruling ID to compare. An empty authority
+section adds a note. An unlisted section triggers `REVIEW`. Where the law
+matters, check the provision and its wording for the period before use.
+
 `--source ruling.txt`, repeated for each source, asks for review of each quoted
 span not found verbatim in a supplied UTF-8 text file. A span is text of 2 or
 more words in double or single quotes, straight or curly, or a Markdown
