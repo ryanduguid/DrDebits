@@ -75,7 +75,7 @@ When a task discloses a possible Code failure, suspension or unregistered servic
 
 ### Penalty and safe-harbour layer
 
-> **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*):** amendments commenced 27 November 2026 (`C2026A00110`, Schedule 1 items 26–27, *Administrative and Judicial Review Legislation Amendment Act 2026*; no compilation yet). Previously pinned compilation `C2026C00468` (Compilation No 227) is superseded, replacement material has not received substantive human legal review, and this guide must not be treated as confirming the current legal position for the affected *Taxation Administration Act 1953* material.
+> **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*):** amendments commenced 27 November 2026 (`C2026A00110`, Schedule 1 items 26–27, *Administrative and Judicial Review Legislation Amendment Act 2026*; compiled in `C2026C00516`, Compilation No 228). Previously pinned compilation `C2026C00468` (Compilation No 227) is superseded, replacement material has not received substantive human legal review, and this guide must not be treated as confirming the current legal position for the affected *Taxation Administration Act 1953* material.
 
 Client penalty exposure and the agent safe harbour sit in Schedule 1 to the [*Taxation Administration Act 1953*](https://www.legislation.gov.au/C1953A00001/latest), not in the TASA. For any statement-accuracy, penalty or position-strength question, the LLM MUST:
 
