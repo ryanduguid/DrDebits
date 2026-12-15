@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - name: Prepare Rust
         run: rustup toolchain install 1.100.1 --profile minimal
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
