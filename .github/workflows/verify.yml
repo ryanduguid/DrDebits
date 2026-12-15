@@ -117,8 +117,8 @@ jobs:
       - name: Check dependency policy
         if: matrix.os == 'ubuntu-latest'
         run: |
-          cargo deny --locked --config "$GITHUB_WORKSPACE/deny.toml" check licenses sources
-          cargo deny --locked --manifest-path fuzz/Cargo.toml --config "$GITHUB_WORKSPACE/deny.toml" check licenses sources
+          cargo deny --locked --config "$GITHUB_WORKSPACE/deny.toml" check advisories licenses sources
+          cargo deny --locked --manifest-path fuzz/Cargo.toml --config "$GITHUB_WORKSPACE/deny.toml" check advisories licenses sources
 
       - name: Install the pinned cargo-llvm-cov
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
