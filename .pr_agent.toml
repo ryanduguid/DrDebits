@@ -1,0 +1,8 @@
+[github_app]
+pr_commands = []
+feedback_on_draft_pr = false
+handle_push_trigger = false
+push_commands = []
+
+[review_agent]
+persistent_comment_notification = false
