@@ -38,5 +38,5 @@ Where the firm has no recorded answers for a tool and its use, raise these quest
 
 The firm reaches the legal conclusion at each step. The LLM must not state that a firm, tool or decision is or is not covered, and must record an unknown answer as open. An open answer does not stop the task; the rest of this gate still applies.
 
-Check the current AUSTRAC guidance before relying on it for reporting entity or AML/CTF activity questions. See [Source status](#source-status) for the last review.
+Check the current AUSTRAC guidance before relying on it for reporting entity or AML/CTF activity questions. The ‘Source status’ section records the latest review.
 
