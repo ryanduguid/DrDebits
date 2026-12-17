@@ -2377,6 +2377,29 @@ fn an_unreadable_draft_amount_is_reported() {
 }
 
 #[test]
+fn a_currency_symbol_prefixed_to_a_signed_export_needs_review() {
+    for amount in [
+        "$-1,100",
+        "$−75.51",
+        "$+5",
+        "$ - 20",
+        "$-10%",
+        "$-1.2 million",
+    ] {
+        let report = with_facts(&format!("{DRAFT}\nCredit {amount} beside $1,100."), FACTS);
+        assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW), "{amount}");
+        assert_eq!(report.error_classes, [gate::ErrorClass::FactMismatch]);
+        assert_eq!(
+            report.reviews,
+            [format!(
+                "facts check: could not read {amount}; a person must check each"
+            )]
+        );
+        assert_eq!(report.notes, [NAMED, CAVEAT]);
+    }
+}
+
+#[test]
 fn a_malformed_facts_file_is_refused() {
     for (text, reason) in [
         ("{", "not valid JSON"),

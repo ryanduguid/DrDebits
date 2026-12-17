@@ -1512,9 +1512,9 @@ static AMOUNT_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"^[-−]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$").expect("pattern")
 });
 /// Anything in a draft that looks like a dollar amount or a percentage,
-/// malformed or not, taken whole: whitespace after `$` or before `%`, a
-/// leading decimal point, thousands grouped with whitespace and a following
-/// scale word. `\s` is Unicode whitespace, so a run of spaces, a no-break
+/// malformed or not, taken whole: a sign after `$`, whitespace after `$` or
+/// before `%`, a leading decimal point, thousands grouped with whitespace
+/// and a scale word. `\s` is Unicode whitespace, so a run of spaces, a no-break
 /// space or a thin space counts in each position. Only `AMOUNT_TEXT` is
 /// readable, so any other form is reported, never matched by a prefix such
 /// as `$1.2` of `$1.2 million`. The `regex` crate runs in linear time and its
@@ -1522,7 +1522,7 @@ static AMOUNT_TEXT: LazyLock<regex::Regex> = LazyLock::new(|| {
 static DRAFT_AMOUNT: LazyLock<regex::Regex> = LazyLock::new(|| {
     let number = r"\.?\d(?:[\d.,]*\d)?(?:\s+\d{3})*";
     regex::Regex::new(&format!(
-        r"(?i)\$\s*{number}(?:\s*%)?(?:\s*(?:thousand|million|billion|trillion|bn|tn|k|m|b)\b)?|{number}\s*%"
+        r"(?i)\$\s*(?:[-−+]\s*)?{number}(?:\s*%)?(?:\s*(?:thousand|million|billion|trillion|bn|tn|k|m|b)\b)?|{number}\s*%"
     ))
     .expect("pattern")
 });
