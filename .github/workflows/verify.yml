@@ -1,4 +1,6 @@
 name: Verify
+# Record the tested merge even when GitHub omits the fork link from workflow_run.
+run-name: ${{ github.event_name == 'pull_request' && format('PR {0} {1} {2} {3}', github.event.number, github.base_ref, github.event.pull_request.base.sha, github.sha) || '' }}
 
 on:
   push:
