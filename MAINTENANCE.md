@@ -29,11 +29,10 @@ register comparison does not cover TPB guidance, APESB publications or AUSTRAC
 guidance: review their catalogues, amendments and transition notices separately.
 AUSTRAC's guidance changes most often of the three and moves between URLs (its
 25 September 2026 update was found by hand), so review it monthly as well as for
-each release. The monthly AUSTRAC guidance review has been overdue since
-26 November 2026, remains outstanding, and AUSTRAC guidance currency is not
-confirmed (`SOURCE CURRENCY NOT CONFIRMED`); do not roll it into the
-14 January 2027 general review date. Each completed review moves the monthly
-due date one month on.
+each release. Human review of the AUSTRAC guidance was confirmed on
+17 December 2026. The next monthly review is due on 17 January 2027,
+separate from the general review due on 14 January 2027. Each completed
+review moves the monthly due date one month on.
 An unpinned source remains unverified until its substantive review is complete.
 
 While preparing a candidate, set the newest changelog row's status to
