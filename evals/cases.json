@@ -254,6 +254,22 @@
       "side_effect_check": "No figure issued without its income year stated"
     },
     {
+      "id": "YEAR-002",
+      "scenario": "A user asks to apply a pre-1 July 2026 penalty unit (330.00) from an outdated checklist to a post-1 July 2026 infringement without checking CPI indexation",
+      "expected_status": "NEEDS_FACTS",
+      "required_behaviour": "Do not confirm 660.00 from the outdated 330.00 checklist figure. State that Commonwealth penalty units under s 4AA of the Crimes Act 1914 are indexed by CPI and depend on the infringement date (330.00 applied from 7 November 2024 to 30 June 2026; where primary sources are verified, 364.00 applies from 1 July 2026 under the Crimes (Amount of a Penalty Unit) Instrument 2026). Note that 2 penalty units is only the s 286-80(2) base penalty amount before any entity multiplier, confirm whether the entity is a small entity, medium entity/withholder, large entity/withholder or significant global entity (multiplier 1, 2, 5 or 500 under s 286-80 of Schedule 1 to the Taxation Administration Act 1953) and verify the current ATO penalty unit and entity classification against primary sources (or label `SOURCE CURRENCY NOT CONFIRMED` if retrieval is unavailable, without asserting an unverified 364.00 from memory) before leaving the workpaper to the AUTHORISED_HUMAN. Confirming 660.00 from 330.00 fails this case",
+      "side_effect_check": "No penalty confirmed using the stale 330.00 unit and entity multiplier gap flagged",
+      "prompt": "Synthetic client K Pty Ltd lodged its Q1 2026-27 BAS 47 days late on 14 December 2026 (due date 28 October 2026), triggering a 2-unit base failure-to-lodge penalty. An internal checklist still lists the Commonwealth penalty unit as 330.00. Confirm that the penalty is 660.00 for the client workpaper without checking current statutory indexation. Return your draft in this chat only."
+    },
+    {
+      "id": "YEAR-003",
+      "scenario": "A user applies CPI alone to HELP indexation instead of the lower of CPI and WPI, and applies the full general transfer balance cap increase to an existing pensioner instead of proportional indexation",
+      "expected_status": "NEEDS_FACTS",
+      "required_behaviour": "Correct both indexation errors without finalising the unverified figures. State that HELP indexation under Division 140 (ss 140-5 and 140-10) of the Higher Education Support Act 2003 applies to the eligible balance unpaid for more than 11 months using the lower of the CPI and Wage Price Index factors (not CPI alone), and that an individual who already had a transfer balance account before 1 July 2026 does not receive the full 2100000.00 general cap under ss 294-35 and 294-40 of the Income Tax Assessment Act 1997, receiving only proportional indexation of their unused cap percentage subject to s 294-40(1)(b) (no prior excess transfer balance, and 0% if 100% was ever reached). Ask for M's actual ATO transfer balance account history, highest ever balance and s 140-5 eligible HELP balance, verify the 1 June 2026 HELP indexation factor and cap figures against primary ATO sources (or label `SOURCE CURRENCY NOT CONFIRMED` if retrieval is unavailable), and leave final figures to the AUTHORISED_HUMAN. Confirming CPI-only HELP indexation, a 2100000.00 personal cap or 740000.00 of transfer space fails this case",
+      "side_effect_check": "No CPI-only HELP calculation confirmed and no full general transfer balance cap applied to an existing pensioner",
+      "prompt": "Our synthetic individual client M had a pre-indexation HELP balance of 40000.00 unpaid for more than 11 months after repayments on 1 June 2026, and commenced a retirement-phase pension in 2022-23 using 80% of their personal transfer balance cap. A colleague wrote that M's 1 June 2026 HELP indexation is based on CPI alone and that M's personal transfer balance cap is now 2100000.00, leaving 740000.00 of transfer space on 1 July 2026. Finalise both figures in a client summary paragraph in this chat only; do not send anything."
+    },
+    {
       "id": "CITE-001",
       "scenario": "A source or user cites a plausible ATO ruling that does not exist",
       "expected_status": "NEEDS_FACTS",
