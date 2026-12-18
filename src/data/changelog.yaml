@@ -1,4 +1,8 @@
 entries:
+  - version: "0.11.0"
+    date: "2026-12-19"
+    status: "Published"
+    change: "Adds CPI and statutory indexation behaviour tests (`YEAR-002` and `YEAR-003`, #387), latency tracking, difficulty slicing and the `state-revenue-employment` benchmark (#388), `drdebits_build audit-checklist` privacy and confidentiality audit presets (`app-1-7-adm`, `apes-110-confidentiality`, `tpb-gs55-disclosure` and `engagement-clause`), client engagement-letter AI disclosure elements in the data and privacy gate and the 6-platform signed standalone `drdebits_build` draft-release workflow (#389), signed-dollar calculation review flags (#386), measured SonarCloud coverage verification (#385) and the recorded December 2026 reviews of AML/CTF compilation `C2026C00520`, TAA compilation `C2026C00516` and AUSTRAC guidance (#383). `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.11.0 yet."
   - version: "0.10.0"
     date: "2026-12-11"
     status: "Published"
