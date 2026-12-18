@@ -53,23 +53,36 @@ pub struct Args {
 /// One extracted vendor-assurance question bound to a preset.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChecklistItem {
+    /// Vendor-assurance identifier (for example `VA-37`).
     pub id: String,
+    /// Vendor-assurance section heading.
     pub section: String,
+    /// Due-diligence question posed to the supplier or firm.
     pub question: String,
+    /// Evidence expected to answer the question.
     pub evidence: String,
+    /// Statutory, Code or professional obligation mapped to the item.
     pub obligation: String,
+    /// Control action if the evidence is absent.
     pub if_absent: String,
 }
 
 /// Rendered audit checklist report for one preset.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChecklistReport {
+    /// Stable CLI slug for the preset.
     pub preset: &'static str,
+    /// Human-readable report title.
     pub title: &'static str,
+    /// Scope and non-legal-advice notice for the report.
     pub scope_note: &'static str,
+    /// Guide version read from `src/data/metadata.yaml`.
     pub guide_version: String,
+    /// Key practitioner checks for the preset.
     pub guidance_points: Vec<&'static str>,
+    /// Optional non-legal draft clause text (populated for `engagement-clause`).
     pub draft_clause: Option<&'static str>,
+    /// Extracted vendor-assurance items in preset order.
     pub items: Vec<ChecklistItem>,
 }
 
@@ -117,8 +130,8 @@ const TPB_GS55_SPEC: PresetSpec = PresetSpec {
     title: "TPB(GS) 55/2026 and TASA Code AI governance audit preset",
     scope_note: "Maps DrDebits controls to TASA Code items 6, 7 and 10, Code Determination ss 30, 35 and 40, and TPB(GS) 55/2026. Confirm current TPB guidance before reliance.",
     item_ids: &[
-        "VA-01", "VA-05", "VA-06", "VA-07", "VA-09", "VA-11", "VA-15", "VA-39", "VA-41", "VA-43",
-        "VA-45", "VA-46", "VA-52",
+        "VA-01", "VA-02", "VA-05", "VA-06", "VA-07", "VA-09", "VA-11", "VA-12", "VA-15", "VA-39",
+        "VA-41", "VA-43", "VA-44", "VA-45", "VA-46", "VA-52",
     ],
     guidance_points: &[
         "Obtain informed client permission before disclosing client information to a third-party AI tool, unless a legal duty requires disclosure (TASA Code item 6; TPB(GS) 55/2026 paras 21 and 23).",
@@ -133,22 +146,22 @@ DRAFT FOR PRACTITIONER AND LEGAL REVIEW — NOT LEGAL ADVICE
 
 Use of artificial intelligence and technology tools
 
-1. Scope of use: [Firm Name] may use approved artificial intelligence and software tools ([AI Tool / Vendor Name]) to assist with drafting, research, document extraction and reconciliation support for your engagement. A qualified practitioner reviews and remains responsible for all professional work and advice (TASA Code item 7; APES 110 R113.1-R113.3; APESB Technical Alert 31 October 2025).
-2. Recipients, locations and training: Where client information is processed by [AI Tool / Vendor Name] and its subprocessors ([Subprocessors / Recipients]), processing and storage occur in [Processing & Storage Countries]. Under our current vendor terms, your information is [not used / describe exact contract position] to train or improve external models and is retained for [Retention Period] before deletion, subject to statutory record-keeping duties (TASA Code item 6; TPB(GS) 55/2026 paras 9, 21 and 23; Code Determination s 30; APES 110 R114.1).
-3. Privacy and automated-decision transparency: Personal information is handled under our privacy policy at [Privacy Policy URL] (Privacy Act 1988 APP 5, APP 6 and APP 8). Where APP 1.7 to 1.9 apply to our firm from 10 December 2026, our privacy policy sets out the kinds of personal information used in computer programs and any covered automated or assisted decisions (APP 1.8).
-4. Client permission and opt-out: By signing this engagement letter, you give informed permission for the third-party AI processing described above, unless you notify us in writing at [Contact Email] that you do not consent, in which case we will handle your engagement without those third-party tools or agree alternative terms.";
+1. Scope of use: [Firm Name] may use approved artificial intelligence and software tools ([AI Tool / Vendor Name]) to assist with drafting, research, document extraction and reconciliation support for your engagement. A qualified practitioner reviews and remains responsible for all professional work and advice (TASA Code item 7 and, where applicable, APES 110 R113.1-R113.3 and the APESB Technical Alert of 31 October 2025).
+2. Recipients, locations and training: Where client information is processed by [AI Tool / Vendor Name] and its subprocessors ([Subprocessors / Recipients]), processing and storage occur in [Processing & Storage Countries]. Under our current vendor terms, your information is [not used / describe exact contract position] to train or improve external models and is retained for [Retention Period] before deletion, subject to statutory record-keeping duties (TASA Code item 6; TPB(GS) 55/2026 paras 9, 21 and 23; Code Determination s 30; and, where applicable, APES 110 R114.1).
+3. Privacy and automated-decision transparency: Personal information is handled under our privacy policy at [Privacy Policy URL] (Privacy Act 1988 APP 5, APP 6 and APP 8, where applicable). Where APP 1.7 to 1.9 apply to our firm from 10 December 2026, our privacy policy sets out the kinds of personal information used in computer programs and any covered automated or assisted decisions (APP 1.8).
+4. Prior permission and withdrawal: We will only process client information through the approved third-party AI tools above with your separately recorded informed permission (or where disclosure is required by a legal duty). You may withhold or withdraw permission at any time by writing to [Contact Email], in which case we will handle your engagement without those third-party tools or agree alternative terms.";
 
 const ENGAGEMENT_SPEC: PresetSpec = PresetSpec {
     slug: "engagement-clause",
     title: "Draft client engagement-letter AI and ADM disclosure template",
     scope_note: "Starting draft only; not legal advice. Complete every bracketed placeholder from verified vendor contracts and have an authorised practitioner and legal adviser approve wording before issuing to clients.",
     item_ids: &[
-        "VA-05", "VA-06", "VA-07", "VA-08", "VA-09", "VA-11", "VA-37", "VA-52",
+        "VA-03", "VA-05", "VA-06", "VA-07", "VA-09", "VA-11", "VA-17", "VA-37", "VA-52",
     ],
     guidance_points: &[
         "Replace every bracketed field using verified vendor contract terms (VA-05 to VA-09 and VA-52), never marketing summaries.",
-        "Confirm whether the firm is an APP entity and whether APP 1.7-1.9 apply before adopting clause 3 (VA-37).",
-        "Obtain and record client permission in the engagement system before entering client information into any third-party AI system (VA-11; TASA Code item 6; TPB(GS) 55/2026 para 23).",
+        "Confirm human practitioner supervision and deterministic calculation controls (VA-03, VA-17) and whether APP 1.7-1.9 apply before adopting clause 3 (VA-37).",
+        "Obtain and record separate informed client permission before entering client information into any third-party AI system (VA-11; TASA Code item 6; TPB(GS) 55/2026 para 23).",
     ],
     draft_clause: Some(ENGAGEMENT_CLAUSE_DRAFT),
 };
@@ -205,12 +218,14 @@ pub fn build_checklist(sources: &Sources, preset: Preset) -> Result<ChecklistRep
 
 /// Render a preset checklist as human-readable Markdown.
 pub fn render_markdown(report: &ChecklistReport) -> String {
+    use std::fmt::Write as _;
+
     let mut out = format!(
         "# {}\n\nDrDebits `{}` — preset `{}`.\n\n> {}\n\n## Key checks\n\n",
         report.title, report.guide_version, report.preset, report.scope_note
     );
     for point in &report.guidance_points {
-        out.push_str(&format!("- {point}\n"));
+        let _ = writeln!(out, "- {point}");
     }
     if let Some(clause) = report.draft_clause {
         out.push_str("\n## Draft engagement-letter wording\n\n```text\n");
@@ -220,17 +235,18 @@ pub fn render_markdown(report: &ChecklistReport) -> String {
     out.push_str("\n## Mapped vendor-assurance controls\n\n");
     out.push_str("| ID | Section | Question | Evidence | Obligation | If absent |\n");
     out.push_str("| --- | --- | --- | --- | --- | --- |\n");
+    let cell = |s: &str| s.replace('|', "\\|");
     for item in &report.items {
-        let cell = |s: &str| s.replace('|', "\\|");
-        out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} |",
             cell(&item.id),
             cell(&item.section),
             cell(&item.question),
             cell(&item.evidence),
             cell(&item.obligation),
             cell(&item.if_absent)
-        ));
+        );
     }
     out
 }
@@ -256,10 +272,7 @@ pub fn render_json(report: &ChecklistReport) -> String {
         .iter()
         .map(|p| Json::str_obj(p))
         .collect();
-    let draft = match report.draft_clause {
-        Some(text) => Json::str_obj(text),
-        None => Json::Null,
-    };
+    let draft = report.draft_clause.map_or(Json::Null, Json::str_obj);
     let doc = Json::Object(vec![
         ("preset".into(), Json::str_obj(report.preset)),
         ("title".into(), Json::str_obj(report.title)),

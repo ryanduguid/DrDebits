@@ -24,12 +24,11 @@ env:
 
 jobs:
   verify-tag:
-    name: verify signed release tag and guide checks
+    name: verify signed release tag and metadata
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       commit: ${{ steps.meta.outputs.commit }}
@@ -40,7 +39,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify annotated tag, format and commit on main
+      - name: Verify signed tag, signed commit, ancestry and metadata
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -69,9 +68,23 @@ jobs:
             exit 1
           fi
           tag_sha="$(git rev-parse "refs/tags/$tag")"
-          verified="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" --jq '.verification.verified')"
-          if [ "$verified" != "true" ]; then
+          tag_verified="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" --jq '.verification.verified')"
+          if [ "$tag_verified" != "true" ]; then
             echo "release: annotated tag '$tag' is not reported as verified by GitHub" >&2
+            exit 1
+          fi
+          commit_verified="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}" --jq '.commit.verification.verified')"
+          if [ "$commit_verified" != "true" ]; then
+            echo "release: tagged commit $commit is not reported as verified by GitHub" >&2
+            exit 1
+          fi
+          meta_yaml="$(git show "${commit}:src/data/metadata.yaml")"
+          if ! grep -Fxq "release_tag: \"${tag}\"" <<< "$meta_yaml"; then
+            echo "release: src/data/metadata.yaml release_tag does not match '${tag}'" >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'status: "current"' <<< "$meta_yaml"; then
+            echo "release: src/data/metadata.yaml status must be 'current'" >&2
             exit 1
           fi
           {
@@ -80,7 +93,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build-binaries:
-    name: build and smoke-test drdebits_build (${{ matrix.target }})
+    name: build, test and archive drdebits_build (${{ matrix.target }})
     needs: verify-tag
     timeout-minutes: 40
     runs-on: ${{ matrix.runner }}
@@ -117,6 +130,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      PYTHON: python
     steps:
       - name: Preserve exact committed line endings
         run: git config --global core.autocrlf false
@@ -126,6 +141,11 @@ jobs:
         with:
           ref: ${{ needs.verify-tag.outputs.commit }}
           persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
 
       - name: Install pinned Rust toolchain and target
         env:
@@ -142,13 +162,7 @@ jobs:
         if: endsWith(matrix.target, '-windows-msvc')
         run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
 
-      - name: Restore Rust dependency cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: tools/drdebits_build
-          save-if: false
-
-      - name: Build, smoke-test and archive drdebits_build
+      - name: Build, test, archive and smoke-test drdebits_build
         env:
           TAG: ${{ needs.verify-tag.outputs.tag }}
           TARGET: ${{ matrix.target }}
@@ -156,19 +170,18 @@ jobs:
           BIN_NAME: ${{ matrix.bin }}
         run: |
           set -euo pipefail
+          cargo test --manifest-path tools/drdebits_build/Cargo.toml --locked --target "$TARGET" --test presets --test verify --test bundle --test build
           cargo build --manifest-path tools/drdebits_build/Cargo.toml --locked --release --target "$TARGET"
           bin_path="tools/drdebits_build/target/${TARGET}/release/${BIN_NAME}"
-          "$bin_path" --version
-          "$bin_path" verify --root .
           stage_name="drdebits_build-${TAG}-${TARGET}"
           stage_root="$RUNNER_TEMP/stage"
           stage_dir="$stage_root/$stage_name"
-          mkdir -p "$stage_dir" "$RUNNER_TEMP/dist"
+          mkdir -p "$stage_dir" "$RUNNER_TEMP/dist" "$RUNNER_TEMP/smoke"
           cp "$bin_path" "$stage_dir/$BIN_NAME"
           cp LICENSE NOTICE "$stage_dir/"
           if [ "$EXT" = "zip" ]; then
             archive="$RUNNER_TEMP/dist/${stage_name}.zip"
-            python - "$stage_root" "$stage_name" "$archive" <<'PY'
+            "$PYTHON" - "$stage_root" "$stage_name" "$archive" <<'PY'
           import os, sys, zipfile
           root, folder, out = sys.argv[1], sys.argv[2], sys.argv[3]
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -180,9 +193,14 @@ jobs:
                   with open(src, "rb") as fh:
                       zf.writestr(zi, fh.read())
           PY
+            "$PYTHON" - "$archive" "$RUNNER_TEMP/smoke" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              zf.extractall(sys.argv[2])
+          PY
           else
             archive="$RUNNER_TEMP/dist/${stage_name}.tar.gz"
-            python3 - "$stage_root" "$stage_name" "$archive" <<'PY'
+            "$PYTHON" - "$stage_root" "$stage_name" "$archive" <<'PY'
           import gzip, os, sys, tarfile
           root, folder, out = sys.argv[1], sys.argv[2], sys.argv[3]
           base = os.path.join(root, folder)
@@ -200,7 +218,11 @@ jobs:
                       with open(src, "rb") as fh:
                           tf.addfile(ti, fh)
           PY
+            tar -xzf "$archive" -C "$RUNNER_TEMP/smoke"
           fi
+          extracted="$RUNNER_TEMP/smoke/$stage_name/$BIN_NAME"
+          "$extracted" --version
+          "$extracted" verify --root .
           ls -la "$archive"
 
       - name: Upload target archive
@@ -234,7 +256,7 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/binaries
 
-      - name: Verify guide bundle and checksum binary archives
+      - name: Verify guide bundle and checksum all 6 binary archives
         env:
           TAG: ${{ needs.verify-tag.outputs.tag }}
         shell: bash
@@ -245,19 +267,38 @@ jobs:
           cp LICENSE README.md CITATION.cff drdebits.md MAINTENANCE.md DISCLAIMER.md NOTICE SHA256SUMS "$RUNNER_TEMP/assets/"
           cp reference/tpb-catalogue.md reference/apes-110-map.md reference/ai-vendor-assurance.md reference/tpb-gs55-concordance.md "$RUNNER_TEMP/assets/"
           cp tests/behaviour-tests.md "$RUNNER_TEMP/assets/"
-          cp "$RUNNER_TEMP/binaries"/drdebits_build-"${TAG}"-* "$RUNNER_TEMP/assets/"
+          expected=(
+            "drdebits_build-${TAG}-x86_64-unknown-linux-musl.tar.gz"
+            "drdebits_build-${TAG}-aarch64-unknown-linux-musl.tar.gz"
+            "drdebits_build-${TAG}-x86_64-apple-darwin.tar.gz"
+            "drdebits_build-${TAG}-aarch64-apple-darwin.tar.gz"
+            "drdebits_build-${TAG}-x86_64-pc-windows-msvc.zip"
+            "drdebits_build-${TAG}-aarch64-pc-windows-msvc.zip"
+          )
+          for archive in "${expected[@]}"; do
+            if [ ! -f "$RUNNER_TEMP/binaries/$archive" ]; then
+              echo "release: missing expected binary archive $archive" >&2
+              exit 1
+            fi
+            cp "$RUNNER_TEMP/binaries/$archive" "$RUNNER_TEMP/assets/$archive"
+          done
           (
             cd "$RUNNER_TEMP/assets"
-            LC_ALL=C sha256sum drdebits_build-"${TAG}"-*.tar.gz drdebits_build-"${TAG}"-*.zip > "drdebits_build-${TAG}-SHA256SUMS"
+            LC_ALL=C sha256sum "${expected[@]}" > "drdebits_build-${TAG}-SHA256SUMS"
             sha256sum --check --strict "drdebits_build-${TAG}-SHA256SUMS"
           )
 
-      - name: Attest standalone binary archives
+      - name: Attest standalone binary archives and checksums
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: "${{ runner.temp }}/assets/drdebits_build-${{ needs.verify-tag.outputs.tag }}-*.tar.gz\n${{ runner.temp }}/assets/drdebits_build-${{ needs.verify-tag.outputs.tag }}-*.zip"
+          subject-path: |
+            ${{ runner.temp }}/assets/drdebits_build-${{ needs.verify-tag.outputs.tag }}-*.tar.gz
+            ${{ runner.temp }}/assets/drdebits_build-${{ needs.verify-tag.outputs.tag }}-*.zip
+            ${{ runner.temp }}/assets/drdebits_build-${{ needs.verify-tag.outputs.tag }}-SHA256SUMS
+            ${{ runner.temp }}/assets/SHA256SUMS
+            ${{ runner.temp }}/assets/drdebits.md
 
-      - name: Create or update draft GitHub release
+      - name: Create draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.verify-tag.outputs.tag }}
@@ -276,12 +317,12 @@ jobs:
 
           ## Standalone \`drdebits_build\` archives
 
-          Download the archive for your platform alongside \`drdebits_build-${TAG}-SHA256SUMS\`, verify the digest, extract and verify a guide bundle:
+          Download the archive for your platform alongside \`drdebits_build-${TAG}-SHA256SUMS\`, verify the digest, extract and verify an installed guide bundle:
 
           \`\`\`bash
           sha256sum --check --ignore-missing drdebits_build-${TAG}-SHA256SUMS
           tar -xzf drdebits_build-${TAG}-x86_64-unknown-linux-musl.tar.gz
-          ./drdebits_build-${TAG}-x86_64-unknown-linux-musl/drdebits_build --version
+          ./drdebits_build-${TAG}-x86_64-unknown-linux-musl/drdebits_build bundle verify <bundle-dir> --manifest-sha256 <sha256>
           \`\`\`
 
           ## Verified guide bundle

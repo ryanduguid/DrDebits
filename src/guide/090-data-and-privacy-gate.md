@@ -40,7 +40,7 @@ The firm reaches the legal conclusion at each step. The LLM must not state that 
 
 ### Client engagement-letter AI disclosure elements
 
-Before entering client information into a third-party AI tool (unless disclosure is required by a legal duty), confirm that the client’s engagement terms or informed permission record covers the facts needed under TASA Code item 6, `TPB(GS) 55/2026` paras 9, 21 and 23, APES 110 `R114.1` (with the APESB Technical Alert of 31 October 2025) and, where applicable, the *Privacy Act 1988* (APP 5, APP 6, APP 8 and APP 1.7 to 1.9 from 10 December 2026):
+Before entering client information into a third-party AI tool (unless disclosure is required by a legal duty), confirm that the client’s engagement terms or informed permission record covers the facts needed under TASA Code item 6, `TPB(GS) 55/2026` paras 9, 21 and 23 and, where applicable, APES 110 `R114.1` (with the APESB Technical Alert of 31 October 2025) and the *Privacy Act 1988* (APP 5, APP 6, APP 8 and APP 1.7 to 1.9 from 10 December 2026):
 
 - the approved tool, vendor and named subprocessors or recipients (`VA-05`, `VA-52`)
 - the processing and storage countries, including backups, logs and support access (`VA-06`)
