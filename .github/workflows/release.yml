@@ -67,15 +67,31 @@ jobs:
             echo "release: tagged commit $COMMIT is not reported as verified by GitHub" >&2
             exit 1
           fi
-          meta_yaml="$(git show "${COMMIT}:src/data/metadata.yaml")"
-          if ! grep -Fxq "release_tag: \"${TAG}\"" <<< "$meta_yaml"; then
-            echo "release: src/data/metadata.yaml release_tag does not match '${TAG}'" >&2
-            exit 1
-          fi
-          if ! grep -Fxq 'status: "current"' <<< "$meta_yaml"; then
-            echo "release: src/data/metadata.yaml status must be 'current'" >&2
-            exit 1
-          fi
+          META_YAML="$(git show "${COMMIT}:src/data/metadata.yaml")" python3 - "$TAG" <<'PY'
+          import os, re, sys
+
+          tag = sys.argv[1]
+          text = os.environ["META_YAML"]
+          fields: dict[str, str] = {}
+          current_key: str | None = None
+          for raw in text.splitlines():
+              m_key = re.match(r"^\s*-\s+key:\s*(\S+)\s*$", raw)
+              if m_key:
+                  current_key = m_key.group(1)
+                  continue
+              m_val = re.match(r'^\s*value:\s*"(.*)"\s*$', raw)
+              if m_val and current_key is not None:
+                  fields[current_key] = m_val.group(1)
+                  current_key = None
+          if fields.get("release_tag") != tag:
+              sys.exit(
+                  f"release: src/data/metadata.yaml release_tag {fields.get('release_tag')!r} != {tag!r}"
+              )
+          if fields.get("status") != "current":
+              sys.exit(
+                  f"release: src/data/metadata.yaml status {fields.get('status')!r} != 'current'"
+              )
+          PY
 
   build-binaries:
     name: build, test and archive drdebits_build (${{ matrix.target }})

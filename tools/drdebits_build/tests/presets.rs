@@ -123,7 +123,8 @@ fn release_workflow_stages_signed_draft_binaries_with_pinned_actions() {
     assert!(wf.contains("--draft"));
     assert!(!wf.contains("Swatinem/rust-cache"));
     assert!(wf.contains(".commit.verification.verified"));
-    assert!(wf.contains("release_tag: \\\"${TAG}\\\"") || wf.contains("release_tag: \"${TAG}\""));
+    assert!(wf.contains("fields.get(\"release_tag\") != tag"));
+    assert!(wf.contains("fields.get(\"status\") != \"current\""));
     assert!(wf.contains("actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"));
     assert!(wf.contains("actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"));
     assert!(wf.contains("drdebits_build-${TAG}-SHA256SUMS"));
