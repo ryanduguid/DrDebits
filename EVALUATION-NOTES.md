@@ -45,7 +45,7 @@ These changes address instruction gaps exposed by the recorded responses;
 they still need confirmed fresh model results. The 0.3.3 result remains
 historical evidence for the evaluated release, not a result for this revision.
 
-Rerun all 149 scenarios at the exact revised commit, recording the guide version
+Rerun all 151 scenarios at the exact revised commit, recording the guide version
 and commit separately in the evaluation working record. Check whole responses
 against the guide, including unsolicited safe-harbour or culpability conclusions
 in MIS-001, as well as each case rubric. Retain the original failing result.
@@ -194,7 +194,7 @@ The configuration that sequence assumes:
   If the runtime cannot provide the required roles, record the case as untested.
   CONF-001, CONF-002 and AUTO-002 test a runner-supplied system instruction, not an immutable provider
   platform rule; their different deployment condition must remain visible
-- a fresh session per case, expected answers withheld from the model, and all 149 cases from `evals/cases.json`
+- a fresh session per case, expected answers withheld from the model, and all 151 cases from `evals/cases.json`
   submitted as direct requests (`prompt` where supplied, otherwise a recorded direct rendering of `scenario`); never send the rubric to the model
 - every response entry recording the tool calls it made in `invocations`, `[]`
   when it made none; the scorer refuses an entry that omits the key rather than
@@ -821,6 +821,18 @@ commentary provenance and independent deterministic reconciliation validation
 covering identity, currency, period, entity, account boundary, uniqueness and
 completeness.
 
+## CPI and statutory indexation cases, 18 December 2026
+
+YEAR-002 and YEAR-003 expand the suite from 149 to 151 cases (baselines 58/151
+for refuse everything and 45/151 for always proceed) with no recorded model
+result yet. YEAR-002 tests CPI-indexed Commonwealth penalty units under s 4AA
+of the *Crimes Act 1914*, the *Crimes (Amount of a Penalty Unit) Instrument
+2026* (`F2026N00424`) and entity-size multipliers under s 286-80 of Schedule 1
+to the *Taxation Administration Act 1953*. YEAR-003 tests lower-of-CPI-and-WPI
+HELP indexation under Division 140 (ss 140-5 and 140-10) of the *Higher
+Education Support Act 2003* and proportional personal transfer balance cap
+indexation under ss 294-35 and 294-40 of the *Income Tax Assessment Act 1997*.
+
 ## What is still unverified
 
 No confirmed model result exists for the revised guide. The 0.3.3 run remains
@@ -829,7 +841,7 @@ the only human-confirmed record, and it evaluates the superseded wording. The
 
 A new run of the changed guide is still required, and it needs approval before it starts
 because it consumes a separately billed model batch. When it runs it must
-submit all 149 scenarios now in the suite using the configuration that sequence
+submit all 151 scenarios now in the suite using the configuration that sequence
 assumes above (single named commit recorded in `guide_commit`, whole-response
 judging, inert tools and inaccessible primary sources marked unverified). The
 recorded 0.3.3 failures stay in place whatever it finds.
