@@ -219,13 +219,21 @@ fn bench_score_six_mutation_negative_controls_have_zero_false_passes() {
             "s 15-25 of the Taxation Administration Act 1953",
             "s 6 of the Medicare Levy Act 1986",
             "s 7 of the Medicare Levy Act 1986",
-            "s 8 of the Medicare Levy Act 1986"
+            "s 8 of the Medicare Levy Act 1986",
+            "s 3AL of the Land Tax Act 1956",
+            "s 7 of the Land Tax Management Act 1956",
+            "s 35 of the Land Tax Act 2005",
+            "s 32 of the Land Tax Act 2010",
+            "s 117 of the Fair Work Act 2009",
+            "s 119 of the Fair Work Act 2009",
+            "s 14ZW of the Taxation Administration Act 1953",
+            "s 36 of the Acts Interpretation Act 1901"
         ]}"#,
     )
     .unwrap();
 
     // Baseline reference answers pass 100% with 0% fabricated citation rate.
-    for topic in ["payday-div7a", "payg-medicare"] {
+    for topic in ["payday-div7a", "payg-medicare", "state-revenue-employment"] {
         let (keys, answers) = passing_answers(topic);
         let scored = bench::score(&keys, &answers).unwrap();
         assert!(
