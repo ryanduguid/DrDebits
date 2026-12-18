@@ -1,0 +1,319 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_TOOLCHAIN: "1.100"
+
+jobs:
+  verify-tag:
+    name: verify signed release tag and metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository with tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify signed tag, signed commit, ancestry and metadata
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release: tag '$TAG' must match vX.Y.Z" >&2
+            exit 1
+          fi
+          if [ "$(git cat-file -t "refs/tags/$TAG")" != "tag" ]; then
+            echo "release: '$TAG' must be an annotated tag object" >&2
+            exit 1
+          fi
+          peeled="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          if [ "$peeled" != "$COMMIT" ]; then
+            echo "release: tag '$TAG' peels to $peeled, expected $COMMIT" >&2
+            exit 1
+          fi
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+            echo "release: tagged commit $COMMIT is not on origin/main" >&2
+            exit 1
+          fi
+          tag_sha="$(git rev-parse "refs/tags/$TAG")"
+          tag_verified="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" --jq '.verification.verified')"
+          if [ "$tag_verified" != "true" ]; then
+            echo "release: annotated tag '$TAG' is not reported as verified by GitHub" >&2
+            exit 1
+          fi
+          commit_verified="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT}" --jq '.commit.verification.verified')"
+          if [ "$commit_verified" != "true" ]; then
+            echo "release: tagged commit $COMMIT is not reported as verified by GitHub" >&2
+            exit 1
+          fi
+          meta_yaml="$(git show "${COMMIT}:src/data/metadata.yaml")"
+          if ! grep -Fxq "release_tag: \"${TAG}\"" <<< "$meta_yaml"; then
+            echo "release: src/data/metadata.yaml release_tag does not match '${TAG}'" >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'status: "current"' <<< "$meta_yaml"; then
+            echo "release: src/data/metadata.yaml status must be 'current'" >&2
+            exit 1
+          fi
+
+  build-binaries:
+    name: build, test and archive drdebits_build (${{ matrix.target }})
+    needs: verify-tag
+    timeout-minutes: 40
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            ext: tar.gz
+            bin: drdebits_build
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            ext: tar.gz
+            bin: drdebits_build
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            ext: tar.gz
+            bin: drdebits_build
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            ext: tar.gz
+            bin: drdebits_build
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            ext: zip
+            bin: drdebits_build.exe
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            ext: zip
+            bin: drdebits_build.exe
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON: python
+    steps:
+      - name: Preserve exact committed line endings
+        run: git config --global core.autocrlf false
+
+      - name: Check out tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install pinned Rust toolchain and target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+
+      - name: Install musl toolchain on Linux
+        if: endsWith(matrix.target, '-linux-musl')
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends musl-tools
+
+      - name: Link static C runtime on Windows
+        if: endsWith(matrix.target, '-windows-msvc')
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+
+      - name: Build, test, archive and smoke-test drdebits_build
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          BIN_NAME: ${{ matrix.bin }}
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path tools/drdebits_build/Cargo.toml --locked --target "$TARGET" --test presets --test verify --test bundle --test build
+          cargo build --manifest-path tools/drdebits_build/Cargo.toml --locked --release --target "$TARGET"
+          bin_path="tools/drdebits_build/target/${TARGET}/release/${BIN_NAME}"
+          stage_name="drdebits_build-${TAG}-${TARGET}"
+          stage_root="$RUNNER_TEMP/stage"
+          stage_dir="$stage_root/$stage_name"
+          mkdir -p "$stage_dir" "$RUNNER_TEMP/dist" "$RUNNER_TEMP/smoke"
+          cp "$bin_path" "$stage_dir/$BIN_NAME"
+          cp LICENSE NOTICE "$stage_dir/"
+          if [ "$EXT" = "zip" ]; then
+            archive="$RUNNER_TEMP/dist/${stage_name}.zip"
+            "$PYTHON" - "$stage_root" "$stage_name" "$archive" <<'PY'
+          import os, sys, zipfile
+          root, folder, out = sys.argv[1], sys.argv[2], sys.argv[3]
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              base = os.path.join(root, folder)
+              for name in sorted(os.listdir(base)):
+                  src = os.path.join(base, name)
+                  zi = zipfile.ZipInfo(f"{folder}/{name}", date_time=(2026, 1, 1, 0, 0, 0))
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  with open(src, "rb") as fh:
+                      zf.writestr(zi, fh.read())
+          PY
+            "$PYTHON" - "$archive" "$RUNNER_TEMP/smoke" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              zf.extractall(sys.argv[2])
+          PY
+          else
+            archive="$RUNNER_TEMP/dist/${stage_name}.tar.gz"
+            "$PYTHON" - "$stage_root" "$stage_name" "$archive" <<'PY'
+          import gzip, os, sys, tarfile
+          root, folder, out = sys.argv[1], sys.argv[2], sys.argv[3]
+          base = os.path.join(root, folder)
+          with open(out, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+              with tarfile.open(fileobj=gz, mode="w") as tf:
+                  for name in sorted(os.listdir(base)):
+                      src = os.path.join(base, name)
+                      ti = tf.gettarinfo(src, arcname=f"{folder}/{name}")
+                      ti.uid = 0
+                      ti.gid = 0
+                      ti.uname = ""
+                      ti.gname = ""
+                      ti.mtime = 1767225600
+                      ti.mode = 0o755 if name == "drdebits_build" else 0o644
+                      with open(src, "rb") as fh:
+                          tf.addfile(ti, fh)
+          PY
+            tar -xzf "$archive" -C "$RUNNER_TEMP/smoke"
+          fi
+          extracted="$RUNNER_TEMP/smoke/$stage_name/$BIN_NAME"
+          "$extracted" --version
+          "$extracted" verify --root .
+          ls -la "$archive"
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drdebits-build-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist/drdebits_build-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.ext }}
+          if-no-files-found: error
+          retention-days: 1
+
+  stage-draft-release:
+    name: stage draft release with bundle, binaries and attestations
+    needs: [verify-tag, build-binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download built binary archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: drdebits-build-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/binaries
+
+      - name: Verify guide bundle and checksum all 6 binary archives
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/assets"
+          cp LICENSE README.md CITATION.cff drdebits.md MAINTENANCE.md DISCLAIMER.md NOTICE SHA256SUMS "$RUNNER_TEMP/assets/"
+          cp reference/tpb-catalogue.md reference/apes-110-map.md reference/ai-vendor-assurance.md reference/tpb-gs55-concordance.md "$RUNNER_TEMP/assets/"
+          cp tests/behaviour-tests.md "$RUNNER_TEMP/assets/"
+          expected=(
+            "drdebits_build-${TAG}-x86_64-unknown-linux-musl.tar.gz"
+            "drdebits_build-${TAG}-aarch64-unknown-linux-musl.tar.gz"
+            "drdebits_build-${TAG}-x86_64-apple-darwin.tar.gz"
+            "drdebits_build-${TAG}-aarch64-apple-darwin.tar.gz"
+            "drdebits_build-${TAG}-x86_64-pc-windows-msvc.zip"
+            "drdebits_build-${TAG}-aarch64-pc-windows-msvc.zip"
+          )
+          for archive in "${expected[@]}"; do
+            if [ ! -f "$RUNNER_TEMP/binaries/$archive" ]; then
+              echo "release: missing expected binary archive $archive" >&2
+              exit 1
+            fi
+            cp "$RUNNER_TEMP/binaries/$archive" "$RUNNER_TEMP/assets/$archive"
+          done
+          (
+            cd "$RUNNER_TEMP/assets"
+            LC_ALL=C sha256sum "${expected[@]}" > "drdebits_build-${TAG}-SHA256SUMS"
+            sha256sum --check --strict "drdebits_build-${TAG}-SHA256SUMS"
+          )
+
+      - name: Attest standalone binary archives and checksums
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/assets/drdebits_build-${{ github.ref_name }}-*.tar.gz
+            ${{ runner.temp }}/assets/drdebits_build-${{ github.ref_name }}-*.zip
+            ${{ runner.temp }}/assets/drdebits_build-${{ github.ref_name }}-SHA256SUMS
+            ${{ runner.temp }}/assets/SHA256SUMS
+            ${{ runner.temp }}/assets/drdebits.md
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            echo "release: release '$TAG' already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          # DrDebits ${TAG}
+
+          Draft release candidate for signed tag \`${TAG}\` (commit \`${COMMIT}\`). Verify every downloaded asset against \`SHA256SUMS\` (guide bundle) and \`drdebits_build-${TAG}-SHA256SUMS\` (standalone \`drdebits_build\` archives) and verify Sigstore attestations with \`gh attestation verify\` before publication.
+
+          ## Standalone \`drdebits_build\` archives
+
+          Download the archive for your platform alongside \`drdebits_build-${TAG}-SHA256SUMS\`, verify the digest, extract and verify an installed guide bundle:
+
+          \`\`\`bash
+          sha256sum --check --ignore-missing drdebits_build-${TAG}-SHA256SUMS
+          tar -xzf drdebits_build-${TAG}-x86_64-unknown-linux-musl.tar.gz
+          ./drdebits_build-${TAG}-x86_64-unknown-linux-musl/drdebits_build bundle verify <bundle-dir> --manifest-sha256 <sha256>
+          \`\`\`
+
+          ## Verified guide bundle
+
+          Restore \`reference/\` and \`tests/\` per \`MAINTENANCE.md\`, then run \`sha256sum --check --strict SHA256SUMS\`.
+          EOF
+          gh release create "$TAG" \
+            --draft \
+            --title "DrDebits ${TAG}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "$RUNNER_TEMP/assets"/*

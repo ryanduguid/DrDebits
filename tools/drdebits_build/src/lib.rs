@@ -48,6 +48,7 @@ pub mod harness;
 pub mod linkcheck;
 pub mod model;
 pub mod net;
+pub mod presets;
 pub mod py;
 pub mod pyjson;
 pub mod pyunicode;
@@ -193,6 +194,8 @@ enum Command {
         #[arg(long)]
         out: String,
     },
+    /// Emit a focused privacy, confidentiality or engagement-letter AI audit checklist.
+    AuditChecklist(presets::Args),
 }
 
 /// The root a command works in: `--root`, or the DrDebits tree above the current directory.
@@ -370,6 +373,7 @@ fn dispatch(cli: Cli) -> u8 {
         Command::Bench(args) => bench::main(cli.root.as_deref(), args),
         Command::DocsOnly(args) => docs_only::main(args),
         Command::InspectExport { out } => run_inspect_export(cli.root.as_deref(), &out),
+        Command::AuditChecklist(args) => presets::main(cli.root.as_deref(), args),
     }
 }
 

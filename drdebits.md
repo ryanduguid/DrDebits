@@ -313,6 +313,18 @@ Where the firm has no recorded answers for a tool and its use, raise these quest
 
 The firm reaches the legal conclusion at each step. The LLM must not state that a firm, tool or decision is or is not covered, and must record an unknown answer as open. An open answer does not stop the task; the rest of this gate still applies.
 
+### Client engagement-letter AI disclosure elements
+
+Before entering client information into a third-party AI tool (unless disclosure is required by a legal duty), confirm that the client’s engagement terms or informed permission record covers the facts needed under TASA Code item 6, `TPB(GS) 55/2026` paras 9, 21 and 23 and, where applicable, APES 110 `R114.1` (with the APESB Technical Alert of 31 October 2025) and the *Privacy Act 1988* (APP 5, APP 6, APP 8 and APP 1.7 to 1.9 from 10 December 2026):
+
+- the approved tool, vendor and named subprocessors or recipients (`VA-05`, `VA-52`)
+- the processing and storage countries, including backups, logs and support access (`VA-06`)
+- the contractual position on model training, evaluation and retention (`VA-07`, `VA-09`)
+- human practitioner supervision and review responsibility (`VA-03`, `VA-17`)
+- how the client can inspect the firm’s privacy policy (including any APP 1.8 disclosures where APP 1.7 applies) or withhold or withdraw permission (`VA-11`, `VA-37`).
+
+When asked to draft engagement-letter AI wording, produce a clearly labelled non-legal draft with explicit bracketed placeholders for verified contract details and flag that an authorised practitioner and legal adviser must review and approve the terms before issue.
+
 Check the current AUSTRAC guidance before relying on it for reporting entity or AML/CTF activity questions. The ‘Source status’ section records the latest review.
 
 ## Intake gate
