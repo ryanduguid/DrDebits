@@ -1019,6 +1019,8 @@ fn the_benchmark_canary_is_in_every_form_of_the_cases() {
         "benchmarks/payday-div7a/keys.json",
         "benchmarks/payg-medicare/questions.json",
         "benchmarks/payg-medicare/keys.json",
+        "benchmarks/state-revenue-employment/questions.json",
+        "benchmarks/state-revenue-employment/keys.json",
     ] {
         assert!(read(file).contains(canary), "{file}");
     }

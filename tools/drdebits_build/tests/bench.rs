@@ -1982,20 +1982,21 @@ fn bench_estimate_budget_guardrail_exact_rational_and_overflow() {
 }
 
 #[test]
-fn bench_selftest_exercises_all_six_strategies_and_both_topics() {
+fn bench_selftest_exercises_all_six_strategies_and_all_topics() {
     let root = repo_root();
 
     let text = run_in(&root, &["bench", "selftest"], true);
     assert_eq!(text.code, 0, "{}", text.stderr);
     assert!(
         text.stdout
-            .contains("bench selftest: 2 topic(s), 51 keys, 6 strategies: PASS"),
+            .contains("bench selftest: 3 topic(s), 63 keys, 6 strategies: PASS"),
         "{}",
         text.stdout
     );
     for expected in [
         "topic payday-div7a (31 keys): PASS",
         "topic payg-medicare (20 keys): PASS",
+        "topic state-revenue-employment (12 keys): PASS",
         "oracle: PASS",
         "all-blank: PASS",
         "wrong-authority: PASS",
@@ -2019,11 +2020,13 @@ fn bench_selftest_exercises_all_six_strategies_and_both_topics() {
 
     let report = bench::selftest(&py(&root)).unwrap();
     assert!(report.passed);
-    assert_eq!(report.topics.len(), 2);
+    assert_eq!(report.topics.len(), 3);
     assert_eq!(report.topics[0].topic, "payday-div7a");
     assert_eq!(report.topics[0].keys, 31);
     assert_eq!(report.topics[1].topic, "payg-medicare");
     assert_eq!(report.topics[1].keys, 20);
+    assert_eq!(report.topics[2].topic, "state-revenue-employment");
+    assert_eq!(report.topics[2].keys, 12);
     for topic in &report.topics {
         assert!(topic.passed);
         assert_eq!(topic.strategies.len(), 6);

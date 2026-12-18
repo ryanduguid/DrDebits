@@ -500,6 +500,7 @@ mod tests {
             value: value.into(),
             era: Era::Fy2025_26,
             family: None,
+            difficulty: None,
             kind,
             authorities: vec![Authority::read(auth).unwrap()],
             rule: Rule::Source,

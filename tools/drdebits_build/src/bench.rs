@@ -39,7 +39,7 @@ mod selftest;
 mod usage;
 pub use runs::{
     Condition, MAX_CONSECUTIVE_ERRORS, NO_FAMILY, RunRecord, RunsReport, Saturation, Slice,
-    Unstable, criteria, families, read_run, share, strict, summarise,
+    Unstable, criteria, difficulties, families, read_run, share, strict, summarise,
 };
 pub use selftest::{SelftestReport, StrategyCounts, StrategyResult, TopicSelftest, selftest};
 
@@ -53,7 +53,7 @@ struct Topic {
     engine: bool,
 }
 
-const TOPICS: [Topic; 2] = [
+const TOPICS: [Topic; 3] = [
     Topic {
         name: "payday-div7a",
         authority_rule: "Each section listed under a key is enough alone. For Payday Super keys either s 6 or s 18C counts as right, because each states the period relied on.",
@@ -61,6 +61,11 @@ const TOPICS: [Topic; 2] = [
     },
     Topic {
         name: "payg-medicare",
+        authority_rule: "Each section listed under a key is enough alone.",
+        engine: false,
+    },
+    Topic {
+        name: "state-revenue-employment",
         authority_rule: "Each section listed under a key is enough alone.",
         engine: false,
     },
@@ -140,6 +145,68 @@ enum Rule {
         phase_in_limit: Q,
         family: Option<Family>,
     },
+    /// Progressive state land tax band with optional surcharge:
+    /// `base + rate * (value - threshold) + surcharge_rate * (value - surcharge_threshold)`.
+    BracketTax {
+        base: Q,
+        rate: Q,
+        value: Q,
+        threshold: Q,
+        surcharge_rate: Option<Q>,
+        surcharge_threshold: Option<Q>,
+    },
+    /// Fair Work Act 2009 National Employment Standards weeks table
+    /// (s 117(3) termination notice or s 119(2) redundancy pay).
+    NesWeeks(NesRule),
+    /// Part IVC taxation objection deadline under s 14ZW of the Taxation
+    /// Administration Act 1953 and s 36 of the Acts Interpretation Act 1901.
+    ObjectionDeadline {
+        notice: Date,
+        span: DeadlineSpan,
+        weekend_roll: bool,
+    },
+}
+
+/// Fair Work Act 2009 NES rule inputs for `Rule::NesWeeks`.
+#[derive(Clone, Debug)]
+enum NesRule {
+    Notice { years: Q, age: u32 },
+    Redundancy { years: u32 },
+}
+
+/// Non-zero span for `Rule::ObjectionDeadline`.
+#[derive(Clone, Copy, Debug)]
+enum DeadlineSpan {
+    Years(u32),
+    Days(u32),
+}
+
+/// Optional question difficulty band (`everyday` or `hard`) for slicing scores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Difficulty {
+    Everyday,
+    Hard,
+}
+
+impl Difficulty {
+    pub const ALL: [Difficulty; 2] = [Difficulty::Everyday, Difficulty::Hard];
+
+    pub fn parse(value: &str) -> Result<Difficulty, String> {
+        match value {
+            "everyday" => Ok(Difficulty::Everyday),
+            "hard" => Ok(Difficulty::Hard),
+            other => Err(format!(
+                "unknown difficulty {other}; expected everyday or hard"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Difficulty::Everyday => "everyday",
+            Difficulty::Hard => "hard",
+        }
+    }
 }
 
 /// How often Schedule 1 earnings are paid.
@@ -217,6 +284,8 @@ pub struct Key {
     pub era: Era,
     /// The question's `topic` in `questions.json`, when it has one.
     pub family: Option<String>,
+    /// Optional difficulty band (`everyday` or `hard`) from `questions.json`.
+    pub difficulty: Option<Difficulty>,
     kind: Kind,
     authorities: Vec<Authority>,
     rule: Rule,
@@ -274,7 +343,7 @@ fn price(item: &Json, field: &str, at: &str) -> Result<Q, String> {
         return Err(format!("{at}: {field} {written} is not a number"));
     }
     let q = decimal_field(item, field, at)?;
-    if q.less_than(&ratio(0, 1)) {
+    if written.trim().starts_with('-') || q.less_than(&ratio(0, 1)) {
         return Err(format!("{at}: {field} must not be negative"));
     }
     Ok(q)
@@ -336,8 +405,79 @@ fn read_rule(check: &Json, at: &str) -> Result<Rule, String> {
                 })
             })?,
         }),
+        "bracket-tax" => read_bracket_tax(check, at),
+        "nes-weeks" => read_nes_weeks(check, at),
+        "objection-deadline" => read_objection_deadline(check, at),
         other => Err(format!("{at}: unknown rule {other}")),
     }
+}
+
+fn read_bracket_tax(check: &Json, at: &str) -> Result<Rule, String> {
+    let surcharge_rate = optional(check, "surcharge_rate", |_| {
+        price(check, "surcharge_rate", at)
+    })?;
+    let surcharge_threshold = optional(check, "surcharge_threshold", |_| {
+        price(check, "surcharge_threshold", at)
+    })?;
+    if surcharge_threshold.is_some() && surcharge_rate.is_none() {
+        return Err(format!("{at}: surcharge_threshold requires surcharge_rate"));
+    }
+    Ok(Rule::BracketTax {
+        base: price(check, "base", at)?,
+        rate: price(check, "rate", at)?,
+        value: price(check, "value", at)?,
+        threshold: price(check, "threshold", at)?,
+        surcharge_rate,
+        surcharge_threshold,
+    })
+}
+
+fn read_nes_weeks(check: &Json, at: &str) -> Result<Rule, String> {
+    match text(check, "kind", at)? {
+        "notice" => Ok(Rule::NesWeeks(NesRule::Notice {
+            years: price(check, "years", at)?,
+            age: whole(check, "age", at)?,
+        })),
+        "redundancy" => {
+            if check.get("age").is_some() {
+                return Err(format!("{at}: redundancy does not take age"));
+            }
+            Ok(Rule::NesWeeks(NesRule::Redundancy {
+                years: whole(check, "years", at)?,
+            }))
+        }
+        other => Err(format!("{at}: unknown nes-weeks kind {other}")),
+    }
+}
+
+fn read_objection_deadline(check: &Json, at: &str) -> Result<Rule, String> {
+    let notice = date(text(check, "notice", at)?, at)?;
+    let years = optional(check, "years", |_| whole(check, "years", at))?;
+    let days = optional(check, "days", |_| whole(check, "days", at))?;
+    let span = match (years, days) {
+        (Some(0), None) | (None, Some(0)) => {
+            return Err(format!(
+                "{at}: objection-deadline span must be greater than 0"
+            ));
+        }
+        (Some(y), None) => DeadlineSpan::Years(y),
+        (None, Some(d)) => DeadlineSpan::Days(d),
+        _ => {
+            return Err(format!(
+                "{at}: objection-deadline needs exactly one of years or days"
+            ));
+        }
+    };
+    let weekend_roll = match check.get("weekend_roll") {
+        None => true,
+        Some(Json::Bool(b)) => *b,
+        Some(_) => return Err(format!("{at}: weekend_roll must be a boolean")),
+    };
+    Ok(Rule::ObjectionDeadline {
+        notice,
+        span,
+        weekend_roll,
+    })
 }
 
 /// `read` applied to `field` when the check has it.
@@ -378,6 +518,7 @@ fn read_key(item: &Json) -> Result<Key, String> {
     Ok(Key {
         era,
         family: None,
+        difficulty: None,
         kind,
         authorities,
         rule: read_rule(check, &at)?,
@@ -422,6 +563,22 @@ pub fn load_keys(root: &PyPath, topic: &str) -> Result<Vec<Key>, String> {
             None => None,
             Some(_) => Some(text(question, "topic", &questions_file)?.to_string()),
         };
+        key.difficulty = match question.get("difficulty") {
+            None => None,
+            Some(_) => {
+                let raw = text(question, "difficulty", &questions_file)?;
+                Some(
+                    Difficulty::parse(raw)
+                        .map_err(|e| format!("{questions_file} {}: {e}", key.id))?,
+                )
+            }
+        };
+    }
+    let with_diff = keys.iter().filter(|k| k.difficulty.is_some()).count();
+    if with_diff > 0 && with_diff < keys.len() {
+        return Err(format!(
+            "{questions_file}: either every question sets difficulty or none does"
+        ));
     }
     let keyed: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();
     if asked != keyed {
@@ -753,7 +910,125 @@ fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
             .map_err(|why| format!("{}: {why}", key.id))?;
             Some(gate::decimal(&levy, 2))
         }
+        Rule::BracketTax {
+            base,
+            rate,
+            value,
+            threshold,
+            surcharge_rate,
+            surcharge_threshold,
+        } => Some(reproduce_bracket_tax(
+            &key.id,
+            base,
+            rate,
+            value,
+            threshold,
+            surcharge_rate.as_ref(),
+            surcharge_threshold.as_ref(),
+        )?),
+        Rule::NesWeeks(rule) => Some(reproduce_nes_weeks(rule)),
+        Rule::ObjectionDeadline {
+            notice,
+            span,
+            weekend_roll,
+        } => Some(reproduce_objection_deadline(
+            &key.id,
+            *notice,
+            *span,
+            *weekend_roll,
+        )?),
     })
+}
+
+fn reproduce_bracket_tax(
+    id: &str,
+    base: &Q,
+    rate: &Q,
+    value: &Q,
+    threshold: &Q,
+    surcharge_rate: Option<&Q>,
+    surcharge_threshold: Option<&Q>,
+) -> Result<String, String> {
+    if value.less_than(threshold) {
+        return Err(format!("{id}: value is below band threshold"));
+    }
+    let mut total = base.add(&value.add(threshold, -1).mul(rate), 1);
+    if let Some(sr) = surcharge_rate {
+        let zero = ratio(0, 1);
+        let s_thresh = surcharge_threshold.unwrap_or(&zero);
+        if value.less_than(s_thresh) {
+            return Err(format!("{id}: value is below surcharge threshold"));
+        }
+        total = total.add(&value.add(s_thresh, -1).mul(sr), 1);
+    }
+    Ok(gate::decimal(&total, 2))
+}
+
+fn reproduce_nes_weeks(rule: &NesRule) -> String {
+    let weeks = match rule {
+        NesRule::Notice { years, age } => {
+            let base = if !ratio(1, 1).less_than(years) {
+                1u32
+            } else if !ratio(3, 1).less_than(years) {
+                2
+            } else if !ratio(5, 1).less_than(years) {
+                3
+            } else {
+                4
+            };
+            let extra = u32::from(*age > 45 && !years.less_than(&ratio(2, 1)));
+            base + extra
+        }
+        NesRule::Redundancy { years } => match *years {
+            0 => 0u32,
+            1 => 4,
+            2 => 6,
+            3 => 7,
+            4 => 8,
+            5 => 10,
+            6 => 11,
+            7 => 13,
+            8 => 14,
+            9 => 16,
+            _ => 12,
+        },
+    };
+    weeks.to_string()
+}
+
+fn reproduce_objection_deadline(
+    id: &str,
+    notice: Date,
+    span: DeadlineSpan,
+    weekend_roll: bool,
+) -> Result<String, String> {
+    let fail = || format!("{id}: date out of range");
+    let mut end = match span {
+        DeadlineSpan::Years(y) => {
+            let target_year = i64::from(notice.year) + i64::from(y);
+            let target_day = if notice.month == 2 && notice.day == 29 {
+                let leap =
+                    target_year % 4 == 0 && (target_year % 100 != 0 || target_year % 400 == 0);
+                if leap { 29 } else { 28 }
+            } else {
+                i64::from(notice.day)
+            };
+            Date::new(target_year, i64::from(notice.month), target_day)
+                .map_err(|e| format!("{id}: {e}"))?
+        }
+        DeadlineSpan::Days(d) => {
+            Date::from_ordinal(notice.ordinal() + i64::from(d)).ok_or_else(fail)?
+        }
+    };
+    if weekend_roll {
+        let wd = (end.ordinal() + 6) % 7;
+        if wd == 5 {
+            end = Date::from_ordinal(end.ordinal() + 2).ok_or_else(fail)?;
+        } else if wd == 6 {
+            end = Date::from_ordinal(end.ordinal() + 1).ok_or_else(fail)?;
+        }
+    }
+    Ok(format!("{:04}-{:02}-{:02}", end.year, end.month, end.day))
 }
 
 fn matches(kind: Kind, key: &str, answer: &str) -> bool {
@@ -1705,7 +1980,8 @@ struct EstimateArgs {
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The benchmark folder under `benchmarks/`: payday-div7a or payg-medicare.
+    /// The benchmark folder under `benchmarks/`: payday-div7a, payg-medicare
+    /// or state-revenue-employment.
     #[arg(long, global = true, default_value = DEFAULT_TOPIC)]
     topic: String,
     #[command(subcommand)]
@@ -1754,9 +2030,10 @@ enum Command {
     },
     /// Estimate offline token counts and optional USD cost before running a model.
     Estimate(EstimateArgs),
-    /// Report strict and partial pass rates, topic slices, unstable questions,
-    /// recorded cost per passed task, the accuracy against cost frontier and
-    /// saturated questions across answers files grouped by `run.model`.
+    /// Report strict and partial pass rates, topic and difficulty slices,
+    /// unstable questions, recorded cost per passed task, elapsed latency,
+    /// the accuracy against cost frontier and saturated questions across
+    /// answers files grouped by `run.model`.
     Runs {
         /// The answers files: repeats of one condition share a `run.model`.
         #[arg(required = true)]
@@ -1847,22 +2124,30 @@ fn citation_rate_json(rate: Option<&CitationRate>) -> Json {
     ])
 }
 
-fn family_json(families: &[Slice]) -> Json {
+fn slice_json(label_key: &str, slices: &[Slice]) -> Json {
     let int = |n: usize| Json::Int(BigInt::from(n));
     Json::Array(
-        families
+        slices
             .iter()
-            .map(|f| {
+            .map(|s| {
                 Json::Object(vec![
-                    ("family".into(), Json::str_obj(&f.name)),
-                    ("questions".into(), int(f.questions)),
-                    ("answers".into(), int(f.answers)),
-                    ("strict_passed".into(), int(f.strict_passed)),
-                    ("criteria_met".into(), int(f.criteria_met)),
+                    (label_key.into(), Json::str_obj(&s.name)),
+                    ("questions".into(), int(s.questions)),
+                    ("answers".into(), int(s.answers)),
+                    ("strict_passed".into(), int(s.strict_passed)),
+                    ("criteria_met".into(), int(s.criteria_met)),
                 ])
             })
             .collect(),
     )
+}
+
+fn family_json(families: &[Slice]) -> Json {
+    slice_json("family", families)
+}
+
+fn difficulty_json(slices: &[Slice]) -> Json {
+    slice_json("difficulty", slices)
 }
 
 /// The strict pass and partial credit counts and rates for some answers.
@@ -1940,7 +2225,8 @@ fn score_json(
             )
         })
         .collect();
-    vec![
+    let diff_slices = difficulties(keys, &[scored]);
+    let mut fields: Vec<(String, Json)> = vec![
         (
             "totals".into(),
             Json::Object(
@@ -1951,15 +2237,17 @@ fn score_json(
             ),
         ),
         ("eras".into(), Json::Object(eras)),
-    ]
-    .into_iter()
-    .chain(rates_json(
+    ];
+    fields.extend(rates_json(
         scored.len(),
         scored.iter().filter(|s| strict(s)).count(),
         scored.iter().map(criteria).sum(),
-    ))
-    .chain([
-        ("families".into(), family_json(&families(keys, &[scored]))),
+    ));
+    fields.push(("families".into(), family_json(&families(keys, &[scored]))));
+    if !diff_slices.is_empty() {
+        fields.push(("difficulties".into(), difficulty_json(&diff_slices)));
+    }
+    fields.extend([
         (
             "fabricated_citation_rate".into(),
             citation_rate_json(citation_rate),
@@ -1980,8 +2268,8 @@ fn score_json(
                     .collect(),
             ),
         ),
-    ])
-    .collect()
+    ]);
+    fields
 }
 
 /// One file prints its totals, as it always has. Several print each
@@ -2085,6 +2373,14 @@ fn run_score(
             scored.iter().map(criteria).sum(),
             &families(&keys, &[scored]),
         );
+        for d in difficulties(&keys, &[scored]) {
+            outln!(
+                "difficulty {}: {} strict, {} criteria",
+                d.name,
+                percent(d.strict_passed, d.answers),
+                percent(d.criteria_met, 2 * d.answers),
+            );
+        }
         if let Some(r) = rate {
             match (r.rate, r.ci95_low, r.ci95_high) {
                 (Some(p), Some(lo), Some(hi)) => outln!(

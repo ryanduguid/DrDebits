@@ -808,3 +808,205 @@ fn recorded_incomplete_run_contract_validation_compare_and_runs() {
     };
     assert_eq!(conds[0].get("incomplete_files"), Some(&Json::Int(1.into())));
 }
+
+#[test]
+fn latency_and_difficulty_slices_work_for_state_revenue_employment() {
+    let root = repo_root();
+    let check = run_in(
+        &root,
+        &["bench", "keys", "--topic", "state-revenue-employment"],
+        true,
+    );
+    assert_eq!(check.code, 0, "{}", check.stderr);
+    assert!(check.stdout.contains("12 recomputed"), "{}", check.stdout);
+
+    let sre_keys = load_keys("state-revenue-employment");
+    assert_eq!(sre_keys.len(), 12);
+    let rows = key_rows("state-revenue-employment");
+    let make_answers = |pass_hard: bool, dur: Option<&str>| -> String {
+        let mut entries = Vec::new();
+        for (id, value, cited) in &rows {
+            let is_hard = sre_keys
+                .iter()
+                .find(|k| &k.id == id)
+                .is_some_and(|k| k.difficulty == Some(bench::Difficulty::Hard));
+            if is_hard && !pass_hard {
+                entries.push(format!(
+                    "\"{id}\": {{\"value\": \"0\", \"authorities\": []}}"
+                ));
+            } else {
+                entries.push(format!(
+                    "\"{id}\": {{\"value\": \"{value}\", \"authorities\": [\"{cited}\"]}}"
+                ));
+            }
+        }
+        let dur_field = dur.map_or(String::new(), |d| {
+            format!(", \"duration_seconds\": \"{d}\"")
+        });
+        let run_meta = format!(
+            "\"model\": \"fast-model\", \"topic\": \"state-revenue-employment\"{dur_field}"
+        );
+        format!(
+            "{{\"run\": {{{run_meta}}}, \"answers\": {{{}}}}}",
+            entries.join(", ")
+        )
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let r1 = dir.path().join("r1.json");
+    let r2 = dir.path().join("r2.json");
+    let r3 = dir.path().join("r3.json");
+    std::fs::write(&r1, make_answers(true, Some("24.00"))).expect("write r1");
+    std::fs::write(&r2, make_answers(false, Some("12.00"))).expect("write r2");
+    std::fs::write(&r3, make_answers(true, None)).expect("write r3");
+
+    // bench score prints and emits difficulty slices in text and JSON.
+    let score_text = run_in(
+        &root,
+        &[
+            "bench",
+            "score",
+            r2.to_str().expect("utf8"),
+            "--topic",
+            "state-revenue-employment",
+        ],
+        true,
+    );
+    assert_eq!(score_text.code, 0, "{}", score_text.stderr);
+    assert!(
+        score_text.stdout.contains("difficulty everyday: 6/6")
+            && score_text.stdout.contains("difficulty hard: 0/6"),
+        "{}",
+        score_text.stdout
+    );
+
+    let score_json_out = run_in(
+        &root,
+        &[
+            "bench",
+            "score",
+            r2.to_str().expect("utf8"),
+            "--topic",
+            "state-revenue-employment",
+            "--json",
+        ],
+        true,
+    );
+    assert_eq!(score_json_out.code, 0, "{}", score_json_out.stderr);
+    let scored_payload = parsed(&score_json_out.stdout);
+    let Some(Json::Array(diffs)) = scored_payload.get("difficulties") else {
+        panic!("expected difficulties in {}", score_json_out.stdout);
+    };
+    assert_eq!(diffs.len(), 2);
+    assert_eq!(
+        diffs[0].get("difficulty").and_then(Json::as_str),
+        Some("everyday")
+    );
+    assert_eq!(diffs[0].get("strict_passed"), Some(&Json::Int(6.into())));
+    assert_eq!(
+        diffs[1].get("difficulty").and_then(Json::as_str),
+        Some("hard")
+    );
+    assert_eq!(diffs[1].get("strict_passed"), Some(&Json::Int(0.into())));
+
+    // bench runs reports latency and difficulty slices in both text and JSON.
+    let runs_text = run_in(
+        &root,
+        &[
+            "bench",
+            "runs",
+            r1.to_str().expect("utf8"),
+            r2.to_str().expect("utf8"),
+            "--topic",
+            "state-revenue-employment",
+        ],
+        true,
+    );
+    assert_eq!(runs_text.code, 0, "{}", runs_text.stderr);
+    assert!(
+        runs_text
+            .stdout
+            .contains("latency: 36.00 s total, 18.00 s a run, 1.50 s a question"),
+        "{}",
+        runs_text.stdout
+    );
+    assert!(
+        runs_text.stdout.contains("difficulty everyday: 12/12")
+            && runs_text.stdout.contains("difficulty hard: 6/12"),
+        "{}",
+        runs_text.stdout
+    );
+
+    let runs_json = run_in(
+        &root,
+        &[
+            "bench",
+            "runs",
+            r1.to_str().expect("utf8"),
+            r2.to_str().expect("utf8"),
+            "--topic",
+            "state-revenue-employment",
+            "--json",
+        ],
+        true,
+    );
+    assert_eq!(runs_json.code, 0, "{}", runs_json.stderr);
+    let runs_payload = parsed(&runs_json.stdout);
+    let Some(Json::Array(conds)) = runs_payload.get("conditions") else {
+        panic!("{}", runs_json.stdout);
+    };
+    assert_eq!(conds[0].get("timed_files"), Some(&Json::Int(2.into())));
+    assert_eq!(
+        conds[0].get("duration_seconds").and_then(Json::as_str),
+        Some("36.00")
+    );
+    assert_eq!(
+        conds[0]
+            .get("mean_duration_per_run_seconds")
+            .and_then(Json::as_str),
+        Some("18.00")
+    );
+    assert_eq!(
+        conds[0].get("seconds_per_question").and_then(Json::as_str),
+        Some("1.50")
+    );
+    let partial_text = run_in(
+        &root,
+        &[
+            "bench",
+            "runs",
+            r1.to_str().expect("utf8"),
+            r3.to_str().expect("utf8"),
+            "--topic",
+            "state-revenue-employment",
+        ],
+        true,
+    );
+    assert_eq!(partial_text.code, 0, "{}", partial_text.stderr);
+    assert!(
+        partial_text
+            .stdout
+            .contains("latency: not recorded on every file (1 of 2 file(s) timed)"),
+        "{}",
+        partial_text.stdout
+    );
+    let timed_rec = bench::read_run(&parsed(r#"{"run": {"duration_seconds": "18.4"}}"#))
+        .expect("read timed")
+        .expect("record");
+    assert_eq!(timed_rec.duration_seconds().as_deref(), Some("18.40"));
+    let untimed_rec = bench::read_run(&parsed(r#"{"run": {"model": "m"}}"#))
+        .expect("read untimed")
+        .expect("record");
+    assert_eq!(untimed_rec.duration_seconds(), None);
+    let only_everyday: Vec<bench::Key> = sre_keys
+        .into_iter()
+        .filter(|k| k.difficulty == Some(bench::Difficulty::Everyday))
+        .collect();
+    let scored_everyday =
+        bench::score(&only_everyday, &parsed(r#"{"answers": {}}"#)).expect("score everyday");
+    let single_band = bench::difficulties(&only_everyday, &[&scored_everyday]);
+    assert_eq!(single_band.len(), 1);
+    assert_eq!(single_band[0].name, "everyday");
+    assert!(run_error(r#"{"duration_seconds": "-1.0"}"#).contains("duration_seconds"));
+    assert!(run_error(r#"{"duration_seconds": "-0.0"}"#).contains("duration_seconds"));
+}

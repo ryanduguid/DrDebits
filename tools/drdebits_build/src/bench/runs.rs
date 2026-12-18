@@ -18,8 +18,8 @@
 use num_bigint::BigInt;
 
 use super::{
-    Cited, EXIT_OK, Key, Scored, Value, family_json, load_keys, once_each, price, rate_lines,
-    rates_json, ratio, read_answers, score, text,
+    Cited, Difficulty, EXIT_OK, Key, Scored, Value, difficulty_json, family_json, load_keys,
+    once_each, percent, price, rate_lines, rates_json, ratio, read_answers, score, text,
 };
 use crate::evals::json_int;
 use crate::gate::{self, Q};
@@ -30,7 +30,7 @@ use crate::pyjson::{self, Json};
 /// incomplete and refused for paired comparison.
 pub const MAX_CONSECUTIVE_ERRORS: u64 = 3;
 
-const RUN_FIELDS: [&str; 9] = [
+const RUN_FIELDS: [&str; 10] = [
     "model",
     "topic",
     "input_tokens",
@@ -38,6 +38,7 @@ const RUN_FIELDS: [&str; 9] = [
     "input_per_million",
     "output_per_million",
     "cost_usd",
+    "duration_seconds",
     "status",
     "consecutive_errors",
 ];
@@ -56,6 +57,7 @@ pub struct RunRecord {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     cost: Option<Q>,
+    duration_seconds: Option<Q>,
     pub status: Option<String>,
     pub consecutive_errors: Option<u64>,
 }
@@ -64,6 +66,11 @@ impl RunRecord {
     /// The run's cost in USD to 4 places, when the record prices it.
     pub fn cost_usd(&self) -> Option<String> {
         self.cost.as_ref().map(|c| gate::decimal(c, 4))
+    }
+
+    /// The run's elapsed latency in seconds to 2 places, when recorded.
+    pub fn duration_seconds(&self) -> Option<String> {
+        self.duration_seconds.as_ref().map(|d| gate::decimal(d, 2))
     }
 
     /// Whether the recorded metadata marks this run as incomplete: an explicit
@@ -112,10 +119,14 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
             })
             .transpose()
     };
-    let money = |field: &str| run.get(field).map(|_| price(run, field, at)).transpose();
+    let non_negative_decimal =
+        |field: &str| run.get(field).map(|_| price(run, field, at)).transpose();
     let (input_tokens, output_tokens) = (tokens("input_tokens")?, tokens("output_tokens")?);
-    let rates = (money("input_per_million")?, money("output_per_million")?);
-    let cost = match (money("cost_usd")?, rates) {
+    let rates = (
+        non_negative_decimal("input_per_million")?,
+        non_negative_decimal("output_per_million")?,
+    );
+    let cost = match (non_negative_decimal("cost_usd")?, rates) {
         (Some(_), (Some(_), _) | (_, Some(_))) => {
             return Err(format!(
                 "{at}: give cost_usd or the per-million rates, not both"
@@ -137,6 +148,7 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
             ));
         }
     };
+    let duration_seconds = non_negative_decimal("duration_seconds")?;
     let status = match run.get("status") {
         None => None,
         Some(_) => match text(run, "status", at)? {
@@ -155,6 +167,7 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
         input_tokens,
         output_tokens,
         cost,
+        duration_seconds,
         status,
         consecutive_errors,
     }))
@@ -179,7 +192,7 @@ pub fn share(n: usize, d: usize) -> String {
     gate::decimal(&frac(n, d.max(1)), 4)
 }
 
-/// Counts for one `topic` across every answer to its questions.
+/// Counts for one `topic` or `difficulty` band across every answer to its questions.
 #[derive(Debug, PartialEq)]
 pub struct Slice {
     pub name: String,
@@ -217,6 +230,42 @@ pub fn families(keys: &[Key], runs: &[&[Scored]]) -> Vec<Slice> {
     found
 }
 
+/// Slice repeats of one condition by each question's optional `difficulty`
+/// (`everyday` then `hard`). Returns empty when no question sets `difficulty`.
+pub fn difficulties(keys: &[Key], runs: &[&[Scored]]) -> Vec<Slice> {
+    if keys.iter().all(|k| k.difficulty.is_none()) {
+        return Vec::new();
+    }
+    Difficulty::ALL
+        .into_iter()
+        .filter_map(|band| {
+            let indices: Vec<usize> = keys
+                .iter()
+                .enumerate()
+                .filter_map(|(q, key)| (key.difficulty == Some(band)).then_some(q))
+                .collect();
+            if indices.is_empty() {
+                return None;
+            }
+            let strict_passed = indices
+                .iter()
+                .map(|&q| runs.iter().filter(|r| strict(&r[q])).count())
+                .sum();
+            let criteria_met = indices
+                .iter()
+                .map(|&q| runs.iter().map(|r| criteria(&r[q])).sum::<usize>())
+                .sum();
+            Some(Slice {
+                name: band.as_str().to_string(),
+                questions: indices.len(),
+                answers: indices.len() * runs.len(),
+                strict_passed,
+                criteria_met,
+            })
+        })
+        .collect()
+}
+
 /// A question that met every criterion on some repeats and not others.
 #[derive(Debug, PartialEq)]
 pub struct Unstable {
@@ -238,6 +287,7 @@ pub struct Condition {
     pub criteria_met: usize,
     pub partial_credit: String,
     pub families: Vec<Slice>,
+    pub difficulties: Vec<Slice>,
     pub unstable: Vec<Unstable>,
     /// Totals, when every file records both counts.
     pub tokens: Option<(u64, u64)>,
@@ -249,6 +299,11 @@ pub struct Condition {
     pub cost_per_passed_task_usd: Option<String>,
     /// `None` when unpriced.
     pub on_frontier: Option<bool>,
+    pub timed_files: usize,
+    /// Total elapsed seconds across repeats, set when every file records `duration_seconds`.
+    pub duration_seconds: Option<String>,
+    pub mean_duration_per_run_seconds: Option<String>,
+    pub seconds_per_question: Option<String>,
     /// Files in this condition whose recorded metadata marks them incomplete.
     pub incomplete_files: usize,
 }
@@ -314,7 +369,10 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
     let usd = |q: &Q| gate::decimal(q, 4);
     let per_passed = total.as_ref().and_then(|t| t.div(&frac(strict_passed, 1)));
     let point = mean.clone().map(|m| (frac(strict_passed, answers), m));
+    let (timed_files, duration_seconds, mean_duration_per_run_seconds, seconds_per_question) =
+        summarise_durations(&records, n, answers);
     let incomplete_files = records.iter().filter(|r| r.is_incomplete()).count();
+    let run_slices: Vec<&[Scored]> = g.scored.iter().map(Vec::as_slice).collect();
     (
         Condition {
             label: g.label.clone(),
@@ -325,10 +383,8 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
             strict_passed,
             partial_credit: share(criteria_met, 2 * answers),
             criteria_met,
-            families: families(
-                keys,
-                &g.scored.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-            ),
+            families: families(keys, &run_slices),
+            difficulties: difficulties(keys, &run_slices),
             unstable,
             tokens,
             priced_files: costs.len(),
@@ -336,9 +392,35 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
             mean_cost_per_run_usd: mean.as_ref().map(usd),
             cost_per_passed_task_usd: per_passed.as_ref().map(usd),
             on_frontier: None,
+            timed_files,
+            duration_seconds,
+            mean_duration_per_run_seconds,
+            seconds_per_question,
             incomplete_files,
         },
         point,
+    )
+}
+
+fn summarise_durations(
+    records: &[&RunRecord],
+    n: usize,
+    answers: usize,
+) -> (usize, Option<String>, Option<String>, Option<String>) {
+    let durations: Vec<&Q> = records
+        .iter()
+        .filter_map(|r| r.duration_seconds.as_ref())
+        .collect();
+    let total_dur =
+        (durations.len() == n).then(|| durations.iter().fold(ratio(0, 1), |t, d| t.add(d, 1)));
+    let mean_dur = total_dur.as_ref().map(|t| t.mul(&frac(1, n)));
+    let per_question_dur = total_dur.as_ref().and_then(|t| t.div(&frac(answers, 1)));
+    let secs = |q: &Q| gate::decimal(q, 2);
+    (
+        durations.len(),
+        total_dur.as_ref().map(secs),
+        mean_dur.as_ref().map(secs),
+        per_question_dur.as_ref().map(secs),
     )
 }
 
@@ -412,7 +494,7 @@ pub fn summarise(keys: &[Key], files: &[(String, Json)]) -> Result<RunsReport, S
 
 fn runs_json(report: &RunsReport) -> Json {
     let int = |n: usize| Json::Int(BigInt::from(n));
-    let usd = |v: &Option<String>| v.as_deref().map_or(Json::Null, Json::str_obj);
+    let opt_str = |v: &Option<String>| v.as_deref().map_or(Json::Null, Json::str_obj);
     let ids = |list: &[String]| Json::Array(list.iter().map(|id| Json::str_obj(id)).collect());
     let unstable = |c: &Condition| {
         let rows = c.unstable.iter().map(|u| {
@@ -446,23 +528,36 @@ fn runs_json(report: &RunsReport) -> Json {
             c.strict_passed,
             c.criteria_met,
         ));
+        fields.push(("families".into(), family_json(&c.families)));
+        if !c.difficulties.is_empty() {
+            fields.push(("difficulties".into(), difficulty_json(&c.difficulties)));
+        }
         fields.extend([
-            ("families".into(), family_json(&c.families)),
             ("unstable".into(), unstable(c)),
             ("tokens".into(), tokens(c)),
             ("priced_files".into(), int(c.priced_files)),
-            ("cost_usd".into(), usd(&c.cost_usd)),
+            ("cost_usd".into(), opt_str(&c.cost_usd)),
             (
                 "mean_cost_per_run_usd".into(),
-                usd(&c.mean_cost_per_run_usd),
+                opt_str(&c.mean_cost_per_run_usd),
             ),
             (
                 "cost_per_passed_task_usd".into(),
-                usd(&c.cost_per_passed_task_usd),
+                opt_str(&c.cost_per_passed_task_usd),
             ),
             (
                 "on_frontier".into(),
                 c.on_frontier.map_or(Json::Null, Json::Bool),
+            ),
+            ("timed_files".into(), int(c.timed_files)),
+            ("duration_seconds".into(), opt_str(&c.duration_seconds)),
+            (
+                "mean_duration_per_run_seconds".into(),
+                opt_str(&c.mean_duration_per_run_seconds),
+            ),
+            (
+                "seconds_per_question".into(),
+                opt_str(&c.seconds_per_question),
             ),
             ("incomplete_files".into(), int(c.incomplete_files)),
         ]);
@@ -504,6 +599,14 @@ fn condition_lines(c: &Condition) {
         c.criteria_met,
         &c.families,
     );
+    for d in &c.difficulties {
+        outln!(
+            "difficulty {}: {} strict, {} criteria",
+            d.name,
+            percent(d.strict_passed, d.answers),
+            percent(d.criteria_met, 2 * d.answers),
+        );
+    }
     let per_repeat: Vec<String> = c.strict_per_repeat.iter().map(usize::to_string).collect();
     outln!("strict passes per repeat: {}", per_repeat.join(", "));
     if repeats < 2 {
@@ -537,6 +640,18 @@ fn condition_lines(c: &Condition) {
             "cost: not priced ({} of {repeats} file(s) record a cost)",
             c.priced_files
         ),
+    }
+    if let (Some(total), Some(mean), Some(per_q)) = (
+        &c.duration_seconds,
+        &c.mean_duration_per_run_seconds,
+        &c.seconds_per_question,
+    ) {
+        outln!("latency: {total} s total, {mean} s a run, {per_q} s a question");
+    } else if c.timed_files > 0 {
+        outln!(
+            "latency: not recorded on every file ({} of {repeats} file(s) timed)",
+            c.timed_files
+        );
     }
     if c.incomplete_files > 0 {
         outln!(
