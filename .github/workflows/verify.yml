@@ -207,8 +207,8 @@ jobs:
       - name: Prove the secrets allowlist stays scoped to metadata.yaml
         if: matrix.os == 'ubuntu-latest'
         env:
-          BETTERLEAKS_VERSION: "1.10.1"
-          BETTERLEAKS_SHA256: "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e"
+          BETTERLEAKS_VERSION: "2.0.3"
+          BETTERLEAKS_SHA256: "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac"
         run: |
           set -euo pipefail
           archive="betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz"
@@ -225,14 +225,17 @@ jobs:
             printf 'api_key: "%s"\nauth_token = "%s"\n' "$digest" "$snake" > "$plant/$file"
           done
           cd "$plant"
+          scan() {
+            "$RUNNER_TEMP/betterleaks" "$1" . --config .gitleaks.toml --no-banner --exit-code 0 --output "$RUNNER_TEMP/plant-$1.json"
+            jq -e '[.findings[].location.path | ltrimstr("./")] | sort == ["notes.yaml", "notes.yaml"]' "$RUNNER_TEMP/plant-$1.json"
+          }
+          # Before git init: betterleaks 2 reads the files under .git too.
+          scan filesystem
           # The secrets scan reads commits, so scan the files committed too.
           git init --quiet
           git add --all
           git -c user.name=fixture -c user.email=fixture@example.invalid commit --quiet --message plant
-          for mode in dir git; do
-            "$RUNNER_TEMP/betterleaks" "$mode" . --config .gitleaks.toml --no-banner --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/plant-$mode.json"
-            jq -e '[.[].File | ltrimstr("./")] | sort == ["notes.yaml", "notes.yaml"]' "$RUNNER_TEMP/plant-$mode.json"
-          done
+          scan git
 
 # The secrets scan runs in secrets.yml, on pull_request_target for pull
 # requests, so a pull request cannot edit its own scan away. Main requires
