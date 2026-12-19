@@ -11,7 +11,7 @@ release.
 ### Changed
 
 - Moved the secrets scan to betterleaks 2.0.3 and `ryanduguid/release-policy` `secrets-scan` `v0.16.0`: rewrote `.gitleaks.toml` as `prefilter` and `filter` expressions, copied the `v0.16.0` rules to `.github/secrets-rules.toml` and moved the planted-credential check in `verify.yml` and the pre-commit hook to 2.0.3 (#392, #393).
-- Reworded `FUT-006` for the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026* (`C2026A00112`) and the *Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026* (`C2026A00113`), assented to on 2 December 2026: the case no longer treats the minimum tax on discretionary trusts as a Bill and now requires it to be left out of a 2026-27 estimate because it commences on 1 January 2027 and applies to income years starting on or after 1 July 2028.
+- Reworded `FUT-006` for the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026* (`C2026A00112`) and the *Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026* (`C2026A00113`), assented to on 2 December 2026: the case no longer treats the minimum tax on discretionary trusts as a Bill and now requires it to be left out of a 2026-27 estimate because it commences on 1 January 2027 and applies to income years starting on or after 1 July 2028 (#397).
 
 ## [v0.11.0] - 2026-12-19
 
