@@ -17,15 +17,14 @@
 
 repos:
   - repo: https://github.com/betterleaks/betterleaks
-    rev: v1.10.1
+    rev: v2.0.3
     hooks:
       - id: betterleaks
         # betterleaks does not load .gitleaks.toml by itself; without --config
         # it would run the default rules alone and skip the client-identifier
-        # rules. The hook scans your own checkout, so trusting its git config
-        # is safe, and on Windows the isolation it replaces fails every scan
-        # (betterleaks/betterleaks#388).
-        args: [--config, .gitleaks.toml, --trust-local-git-config]
+        # rules. The hook pipes the staged diff to `betterleaks stdin
+        # --git-diff`.
+        args: [--config, .gitleaks.toml]
 
   - repo: local
     hooks:
