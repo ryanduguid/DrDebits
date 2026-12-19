@@ -101,6 +101,8 @@ gh() {
     "api --paginate")
       [[ " $* " == *" --slurp "* ]] || return 91
       [[ " $* " != *" --jq "* ]] || return 92
+      printf '%s\n' "$*" >> api.txt
+      [[ -z "${API_FAILS:-}" ]] || return 1
       printf '%s\n' "$FIXTURE"
       ;;
     "issue view") printf '%s\n' 'previous monitoring report' ;;
@@ -120,7 +122,7 @@ fn issues_json(issues: &[(u32, String, bool)]) -> String {
                 .map(|(n, title, pr)| {
                     let pr = if *pr { ", \"pull_request\": {}" } else { "" };
                     format!(
-                        "{{\"number\": {n}, \"title\": {}{pr}}}",
+                        "{{\"number\": {n}, \"state\": \"open\", \"title\": {}{pr}}}",
                         drdebits::pyjson::dumps(&drdebits::pyjson::Json::Str(title.clone()), false)
                     )
                 })
@@ -242,6 +244,148 @@ fn monitoring_reuses_legacy_alerts_and_recovers_all_reports() {
             }
         }
     }
+}
+
+const REPORTED: &str = "UPCOMING    Example Act 2001: a registered change comes into force on 2027-01-01: \
+                        Amend: sch 1 (items 1-2) of the Example Amendment Act 2026 (C2026A00001)";
+const NEW: &str = "UPCOMING    Example Act 2001: a registered change comes into force on 2027-02-01: \
+                   Amend: sch 2 (item 3) of the Example Amendment Act 2026 (C2026A00002)";
+const SUPERSEDED: &str = "SUPERSEDED  Example Act 2001: the guide reads C2026C00001, Compilation No 1; \
+                          current is C2026C00002, Compilation No 2";
+
+/// A source-currency report holding `findings`, as the checker prints it.
+fn source_report(findings: &[&str]) -> String {
+    format!(
+        "CURRENT     Example Act 2001: still current at C2026C00001, Compilation No 1\n{}\nchecked 1: current 1, \
+         superseded 0, unpinned 0, incomplete 0, unreachable 0, upcoming within 120 days {}\nAn upcoming change \
+         means the pinned text is scheduled to change.\n",
+        findings.join("\n"),
+        findings.len()
+    )
+}
+
+/// Run the source-currency report step after exit 1 with `findings`, against
+/// earlier reports given as (number, state, body), or a failed lookup for
+/// None. Returns the GitHub writes, the step's output and its API calls.
+fn report_step(
+    earlier: Option<&[(u32, &str, String)]>,
+    findings: &[&str],
+) -> Option<(Vec<String>, String, String)> {
+    let (Some(bash), Some(jq)) = (bash(), find_on_path("jq", None)) else {
+        eprintln!("skipped: workflow integration needs Bash and jq");
+        return None;
+    };
+    let issues: Vec<String> = earlier
+        .unwrap_or_default()
+        .iter()
+        .map(|(n, state, body)| {
+            format!(
+                "{{\"number\": {n}, \"state\": \"{state}\", \"title\": \"Source currency: review required\", \
+                 \"body\": {}}}",
+                drdebits::pyjson::dumps(&drdebits::pyjson::Json::Str(body.clone()), false)
+            )
+        })
+        .collect();
+    let fails = if earlier.is_none() {
+        "API_FAILS=1\n"
+    } else {
+        ""
+    };
+    let setup = format!(
+        "FIXTURE={}\nJQ={}\n",
+        shell_quote(&format!("[[{}]]", issues.join(", "))),
+        shell_quote(&jq.to_string_lossy().replace('\\', "/"))
+    );
+    let script = step_run(
+        &workflow("source-currency.yml"),
+        "Open or update the report issue",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("source-currency.txt"),
+        source_report(findings),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("operations.txt"), "").unwrap();
+    std::fs::write(
+        dir.path().join("step.sh"),
+        format!("{setup}{STUB}CHECK_EXIT_CODE=1\n{fails}{script}"),
+    )
+    .unwrap();
+    let out = Command::new(&bash)
+        .arg("step.sh")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    let operations = read("operations.txt").lines().map(String::from).collect();
+    Some((operations, stdout, read("api.txt")))
+}
+
+/// An issue body as the workflow writes it, with `newline` between lines.
+fn earlier_body(findings: &[&str], newline: &str) -> String {
+    format!(
+        "SOURCE CURRENCY NOT CONFIRMED.\n\nChecker exit code: 1\n\n{}",
+        source_report(findings)
+    )
+    .replace('\n', newline)
+}
+
+#[test]
+fn an_open_report_of_the_change_is_updated_not_duplicated() {
+    let earlier = [(12, "open", earlier_body(&[REPORTED], "\n"))];
+    let Some((operations, ..)) = report_step(Some(&earlier), &[REPORTED]) else {
+        return;
+    };
+    assert_eq!(operations.len(), 1, "{operations:?}");
+    assert!(
+        operations[0].starts_with("issue edit 12 "),
+        "{operations:?}"
+    );
+}
+
+#[test]
+fn a_change_a_closed_report_named_is_not_raised_again() {
+    // Bodies edited in the browser come back with CRLF line endings.
+    let earlier = [(11, "closed", earlier_body(&[REPORTED], "\r\n"))];
+    let Some((operations, stdout, api)) = report_step(Some(&earlier), &[REPORTED]) else {
+        return;
+    };
+    assert!(operations.is_empty(), "{operations:?}");
+    assert!(stdout.contains("::notice::"), "{stdout}");
+    assert!(api.contains("state=all"), "{api}");
+}
+
+#[test]
+fn a_new_change_or_a_superseded_pin_is_raised_beside_a_reported_one() {
+    let earlier = [(11, "closed", earlier_body(&[REPORTED, SUPERSEDED], "\n"))];
+    for findings in [[REPORTED, NEW], [REPORTED, SUPERSEDED]] {
+        let Some((operations, ..)) = report_step(Some(&earlier), &findings) else {
+            return;
+        };
+        assert_eq!(operations.len(), 1, "{findings:?}: {operations:?}");
+        assert!(
+            operations[0].starts_with("issue create ")
+                && operations[0].contains(" --label monitoring"),
+            "{findings:?}: {operations:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_report_lookup_still_raises_the_change() {
+    let Some((operations, stdout, _)) = report_step(None, &[REPORTED]) else {
+        return;
+    };
+    assert_eq!(operations.len(), 1, "{operations:?}");
+    assert!(operations[0].starts_with("issue create "), "{operations:?}");
+    assert!(stdout.contains("::warning::"), "{stdout}");
 }
 
 #[test]
