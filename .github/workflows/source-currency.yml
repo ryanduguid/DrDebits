@@ -107,13 +107,27 @@ jobs:
           printf '%s\n\n' 'SOURCE CURRENCY NOT CONFIRMED. Review the findings or incomplete checks below. An inaccessible source does not establish that it is superseded or dead. A checker error is not a source finding. Do not advance sources_checked_at without substantive human review.' > issue-body.txt
           printf 'Checker exit code: %s\n\n' "$CHECK_EXIT_CODE" >> issue-body.txt
           cat source-currency.txt >> issue-body.txt
-          reports="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" | jq -r 'add | map(select(.pull_request == null)) | map(select(.title == "Source currency: review required" or .title == "Source currency: a pinned compilation has been superseded")) | sort_by(.number) | map(.number | tostring) | join(" ")')"
+          # Closed reports count too: an upcoming change stays inside the
+          # checker's 120-day window after a human has reviewed and closed it.
+          if ! issues="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" | jq -c 'add | map(select(.pull_request == null and .user.login == "github-actions[bot]")) | map(select(.title == "Source currency: review required" or .title == "Source currency: a pinned compilation has been superseded"))')"; then
+            echo "::warning::Could not list earlier reports, so every finding is reported as new."
+            issues='[]'
+          fi
+          reports="$(jq -r 'map(select(.state == "open")) | sort_by(.number) | map(.number | tostring) | join(" ")' <<< "$issues")"
           existing="${reports%% *}"
+          # Only an UPCOMING line an earlier report holds verbatim (the title,
+          # the commencement date and the amending title's Register ID) counts
+          # as raised. Any other line, a superseded compilation or an
+          # incomplete check included, is new.
+          jq -r '.[].body // "" | gsub("\r"; "")' <<< "$issues" | grep '^UPCOMING ' > reported.txt || true
+          fresh="$(grep -v -e '^CURRENT ' -e '^checked [0-9]' -e '^An upcoming change means ' source-currency.txt | grep -vxF -f reported.txt || true)"
           if [ -n "$existing" ]; then
             gh issue view "$existing" --repo "$GITHUB_REPOSITORY" --json body --jq .body > old-body.txt
             if ! cmp -s old-body.txt issue-body.txt; then
               gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue-body.txt
             fi
+          elif [ "$CHECK_EXIT_CODE" = 1 ] && [ -z "$fresh" ]; then
+            echo "::notice::Every finding is an upcoming change an earlier report already raised, so no issue was opened."
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue-body.txt --label monitoring
           fi

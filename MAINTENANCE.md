@@ -22,6 +22,10 @@ The workflows retain the report in their logs and job summary, update one
 open report issue, and fail on every nonzero exit except the link check's `3`,
 which keeps the issue open without failing. A successful later check closes
 that monitoring issue; it does not complete professional source review.
+The source check opens no new issue for an upcoming change that an earlier
+report, open or closed, already listed. That run still fails, and any other
+finding, including the superseded compilation once the change is in force, is
+reported.
 
 Track TAA and AML/CTF Act
 compilations as well as TASA, TASR and the Code Determination. The automated
