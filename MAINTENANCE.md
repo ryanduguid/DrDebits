@@ -43,7 +43,9 @@ Keep the proposed version and tag consistent, but omit `date-released` from
 verifier checks this pairing and each release-status copy.
 Do not advance source-check dates without substantive review. At publication,
 use `Published` and `current`, record the actual release date in the changelog
-and citation, then rebuild and verify before tagging or publishing.
+and citation, move the `Unreleased` entries in `CHANGELOG.md` under a
+`## [vX.Y.Z] - YYYY-MM-DD` heading (a test requires it), then rebuild and
+verify before tagging or publishing.
 
 For each DrDebits release:
 

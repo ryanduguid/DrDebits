@@ -8,6 +8,10 @@ release.
 
 ## [Unreleased]
 
+### Added
+
+- A test that `CHANGELOG.md` has a heading for the `release_tag` of a published release in `src/data/metadata.yaml`, so a release cannot merge without its entry here (#398).
+
 ### Changed
 
 - Moved the secrets scan to betterleaks 2.0.3 and `ryanduguid/release-policy` `secrets-scan` `v0.16.0`: rewrote `.gitleaks.toml` as `prefilter` and `filter` expressions, copied the `v0.16.0` rules to `.github/secrets-rules.toml` and moved the planted-credential check in `verify.yml` and the pre-commit hook to 2.0.3 (#392, #393).
