@@ -109,7 +109,7 @@ jobs:
           cat source-currency.txt >> issue-body.txt
           # Closed reports count too: an upcoming change stays inside the
           # checker's 120-day window after a human has reviewed and closed it.
-          if ! issues="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" | jq -c 'add | map(select(.pull_request == null)) | map(select(.title == "Source currency: review required" or .title == "Source currency: a pinned compilation has been superseded"))')"; then
+          if ! issues="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" | jq -c 'add | map(select(.pull_request == null and .user.login == "github-actions[bot]")) | map(select(.title == "Source currency: review required" or .title == "Source currency: a pinned compilation has been superseded"))')"; then
             echo "::warning::Could not list earlier reports, so every finding is reported as new."
             issues='[]'
           fi

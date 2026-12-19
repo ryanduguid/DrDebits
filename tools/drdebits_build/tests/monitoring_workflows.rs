@@ -122,7 +122,7 @@ fn issues_json(issues: &[(u32, String, bool)]) -> String {
                 .map(|(n, title, pr)| {
                     let pr = if *pr { ", \"pull_request\": {}" } else { "" };
                     format!(
-                        "{{\"number\": {n}, \"state\": \"open\", \"title\": {}{pr}}}",
+                        "{{\"number\": {n}, \"state\": \"open\", \"user\": {{\"login\": \"{BOT}\"}}, \"title\": {}{pr}}}",
                         drdebits::pyjson::dumps(&drdebits::pyjson::Json::Str(title.clone()), false)
                     )
                 })
@@ -246,6 +246,8 @@ fn monitoring_reuses_legacy_alerts_and_recovers_all_reports() {
     }
 }
 
+/// The workflow's own identity, the only author whose issue is a report.
+const BOT: &str = "github-actions[bot]";
 const REPORTED: &str = "UPCOMING    Example Act 2001: a registered change comes into force on 2027-01-01: \
                         Amend: sch 1 (items 1-2) of the Example Amendment Act 2026 (C2026A00001)";
 const NEW: &str = "UPCOMING    Example Act 2001: a registered change comes into force on 2027-02-01: \
@@ -265,10 +267,10 @@ fn source_report(findings: &[&str]) -> String {
 }
 
 /// Run the source-currency report step after exit 1 with `findings`, against
-/// earlier reports given as (number, state, body), or a failed lookup for
+/// earlier reports given as (number, state, author, body), or a failed lookup for
 /// None. Returns the GitHub writes, the step's output and its API calls.
 fn report_step(
-    earlier: Option<&[(u32, &str, String)]>,
+    earlier: Option<&[(u32, &str, &str, String)]>,
     findings: &[&str],
 ) -> Option<(Vec<String>, String, String)> {
     let (Some(bash), Some(jq)) = (bash(), find_on_path("jq", None)) else {
@@ -278,10 +280,10 @@ fn report_step(
     let issues: Vec<String> = earlier
         .unwrap_or_default()
         .iter()
-        .map(|(n, state, body)| {
+        .map(|(n, state, author, body)| {
             format!(
-                "{{\"number\": {n}, \"state\": \"{state}\", \"title\": \"Source currency: review required\", \
-                 \"body\": {}}}",
+                "{{\"number\": {n}, \"state\": \"{state}\", \"user\": {{\"login\": \"{author}\"}}, \"title\": \
+                 \"Source currency: review required\", \"body\": {}}}",
                 drdebits::pyjson::dumps(&drdebits::pyjson::Json::Str(body.clone()), false)
             )
         })
@@ -339,7 +341,7 @@ fn earlier_body(findings: &[&str], newline: &str) -> String {
 
 #[test]
 fn an_open_report_of_the_change_is_updated_not_duplicated() {
-    let earlier = [(12, "open", earlier_body(&[REPORTED], "\n"))];
+    let earlier = [(12, "open", BOT, earlier_body(&[REPORTED], "\n"))];
     let Some((operations, ..)) = report_step(Some(&earlier), &[REPORTED]) else {
         return;
     };
@@ -353,7 +355,7 @@ fn an_open_report_of_the_change_is_updated_not_duplicated() {
 #[test]
 fn a_change_a_closed_report_named_is_not_raised_again() {
     // Bodies edited in the browser come back with CRLF line endings.
-    let earlier = [(11, "closed", earlier_body(&[REPORTED], "\r\n"))];
+    let earlier = [(11, "closed", BOT, earlier_body(&[REPORTED], "\r\n"))];
     let Some((operations, stdout, api)) = report_step(Some(&earlier), &[REPORTED]) else {
         return;
     };
@@ -363,8 +365,28 @@ fn a_change_a_closed_report_named_is_not_raised_again() {
 }
 
 #[test]
+fn a_closed_issue_from_another_author_does_not_count_as_a_report() {
+    let earlier = [(
+        11,
+        "closed",
+        "someone-else",
+        earlier_body(&[REPORTED], "\n"),
+    )];
+    let Some((operations, ..)) = report_step(Some(&earlier), &[REPORTED]) else {
+        return;
+    };
+    assert_eq!(operations.len(), 1, "{operations:?}");
+    assert!(operations[0].starts_with("issue create "), "{operations:?}");
+}
+
+#[test]
 fn a_new_change_or_a_superseded_pin_is_raised_beside_a_reported_one() {
-    let earlier = [(11, "closed", earlier_body(&[REPORTED, SUPERSEDED], "\n"))];
+    let earlier = [(
+        11,
+        "closed",
+        BOT,
+        earlier_body(&[REPORTED, SUPERSEDED], "\n"),
+    )];
     for findings in [[REPORTED, NEW], [REPORTED, SUPERSEDED]] {
         let Some((operations, ..)) = report_step(Some(&earlier), &findings) else {
             return;
