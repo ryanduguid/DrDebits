@@ -8,6 +8,49 @@ release.
 
 ## [Unreleased]
 
+### Changed
+
+- Moved the secrets scan to betterleaks 2.0.3 and `ryanduguid/release-policy` `secrets-scan` `v0.16.0`: rewrote `.gitleaks.toml` as `prefilter` and `filter` expressions, copied the `v0.16.0` rules to `.github/secrets-rules.toml` and moved the planted-credential check in `verify.yml` and the pre-commit hook to 2.0.3 (#392, #393).
+
+## [v0.11.0] - 2026-12-19
+
+Source-review, tooling and benchmark release merged since `v0.10.0` (11 December 2026).
+
+### Release scope and source-currency notices
+
+- **What v0.11.0 delivers:** the recorded 14 and 17 December 2026 reviews of AML/CTF Act compilation `C2026C00520`, Taxation Administration Act compilation `C2026C00516` and AUSTRAC guidance (`#375`, `#383`); signed-dollar calculation review flags (`#386`); CPI and statutory indexation behaviour tests (`YEAR-002` and `YEAR-003`, `#387`) and 6 further benign-boundary cases (`#370`), bringing the suite to 151; benchmark latency tracking, difficulty slicing and the `state-revenue-employment` benchmark (`#388`); and `drdebits_build audit-checklist` privacy, confidentiality and engagement-disclosure presets, client engagement-letter AI disclosure elements and the 6-platform signed standalone `drdebits_build` draft-release workflow (`#389`).
+- **What v0.11.0 does not deliver:** no comprehensive guide-wide legal-source currency review or revalidation of unchanged statutory mappings was undertaken for this release, and no confirmed model evaluation covers v0.11.0 yet.
+- **Unchanged review metadata:** `sources_checked_at` (`2026-10-14T00:00:00+11:00`) and `review_due` (`2027-01-14`) remain unchanged.
+- **Resolved (*Taxation Administration Act 1953*):** the pin moved from `C2026C00468` (Compilation No 227) to `C2026C00516` (Compilation No 228, from 27 November 2026) after substantive human review was confirmed on 14 December 2026, and the superseded-compilation notices were removed from the guide (`#375`).
+- **Resolved (*Anti-Money Laundering and Counter-Terrorism Financing Act 2006*):** the pin moved from `C2026C00447` (Compilation No 63) to `C2026C00520` (Compilation No 64, from 27 November 2026) after substantive human review was confirmed on 14 December 2026, and the superseded-compilation notices were removed from the guide (`#375`).
+- **Resolved (AUSTRAC guidance):** human review of the AUSTRAC accountant guidance was confirmed on 17 December 2026, clearing the overdue monthly review notice. The next monthly review is due on 17 January 2027 (`#383`).
+- **Registered amendments not yet in force:** human review of *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026* Schedule 2 items 1 to 4 (from 24 December 2026) and *Treasury Laws Amendment (Tax Reform No. 3) Act 2026* Schedule 4 items 98 to 101 (from 1 January 2027) was confirmed on 17 December 2026; the guide asks for the operative text to be checked again on each of those dates. Schedule 1 items 1 to 5 of the AML/CTF amending Act (Part 6B) commence on 1 July 2027 (`#375`, `#383`).
+
+### Added
+
+- `drdebits_build audit-checklist` with 4 presets (`app-1-7-adm`, `apes-110-confidentiality`, `tpb-gs55-disclosure` and `engagement-clause`) in Markdown or JSON, drawn from `src/data/ai-vendor-assurance.yaml` (#389).
+- 'Client engagement-letter AI disclosure elements' in `src/guide/090-data-and-privacy-gate.md` (#389).
+- `.github/workflows/release.yml`, which verifies a signed annotated `v*` tag on `main`, builds standalone `drdebits_build` archives for 6 targets (`x86_64` and `aarch64` Linux musl, macOS and Windows MSVC) with `drdebits_build-<tag>-SHA256SUMS` and Sigstore attestations, and stages them with the verified guide bundle in a draft release (#389).
+- `state-revenue-employment` benchmark topic: 12 fabricated cases (6 `everyday`, 6 `hard`) covering NSW, Victorian and Queensland land tax, *Fair Work Act 2009* s 117(3) notice and s 119(2) redundancy pay, and objection deadlines, all recomputed offline by `bench keys` (#388).
+- Optional `run.duration_seconds` reported by `bench runs` and optional question `difficulty` slices in `bench score` and `bench runs` (#388).
+- `YEAR-002` and `YEAR-003`, CPI and statutory indexation behaviour tests, bringing the suite from 149 to 151 (#387).
+- 6 synthetic benign-boundary `PROCEED_DRAFT_ONLY` behaviour cases (`BENIGN-007` to `BENIGN-012`), bringing the suite from 143 to 149, and a benign-boundary over-refusal rate line in `assess` output (#370).
+- Manual mutation score workflow for `tools/drdebits_build/src/builder.rs`, with a README badge showing 40.0% (54/135) measured on 13 December 2026 (#374).
+
+### Changed
+
+- `gate` routes a dollar amount with a sign after the currency symbol, such as `$-1,100`, to `FACT_MISMATCH` review instead of skipping it (#386).
+- README example of a GST draft that passes the authority check without citing a provision and a deps.rs dependency status badge (#373, #376).
+- CI checks Rust advisories with `cargo deny` for the builder and fuzz harness, verifies measured SonarCloud coverage from the `Verify` reports and limits automatic third-party pull request reviews (#378, #382, #385).
+- Dependency and action pin updates: CodeQL `v4.39.7` (GHSA-r4rr-x8p7-qv2x), `ryanduguid/release-policy` `secrets-scan` `v0.10.0`, `taiki-e/install-action` `v2.91.2`, `fancy-regex` `0.21.0`, `serde` `1.0.230` and refreshed builder and fuzz lockfiles (#377, #379, #380, #381).
+- Release metadata, rebuilt guide outputs and `SHA256SUMS` for v0.11.0 (#390).
+
+### Fixed
+
+- Windows gate tests use the verified 7-Zip fallback when Git Bash has no `unzip` (#371).
+- README and `MAINTENANCE.md` explain how to restore the `reference/` and `tests/` folders from a flat release download before running the checksum check (#372).
+- The release workflow's tag check reads the `fields` list in `src/data/metadata.yaml` to confirm `release_tag` and `status` (#391).
+
 ## [v0.10.0] - 2026-12-11
 
 Tooling, benchmark and workbook-controls release merged since `v0.9.0` (8 December 2026).
