@@ -32,7 +32,7 @@ Source-review, tooling and benchmark release merged since `v0.10.0` (11 December
 - 'Client engagement-letter AI disclosure elements' in `src/guide/090-data-and-privacy-gate.md` (#389).
 - `.github/workflows/release.yml`, which verifies a signed annotated `v*` tag on `main`, builds standalone `drdebits_build` archives for 6 targets (`x86_64` and `aarch64` Linux musl, macOS and Windows MSVC) with `drdebits_build-<tag>-SHA256SUMS` and Sigstore attestations, and stages them with the verified guide bundle in a draft release (#389).
 - `state-revenue-employment` benchmark topic: 12 fabricated cases (6 `everyday`, 6 `hard`) covering NSW, Victorian and Queensland land tax, *Fair Work Act 2009* s 117(3) notice and s 119(2) redundancy pay, and objection deadlines, all recomputed offline by `bench keys` (#388).
-- Optional `run.duration_seconds` reported by `bench runs`, and optional question `difficulty` slices in `bench score` and `bench runs` (#388).
+- Optional `run.duration_seconds` reported by `bench runs` and optional question `difficulty` slices in `bench score` and `bench runs` (#388).
 - `YEAR-002` and `YEAR-003`, CPI and statutory indexation behaviour tests, bringing the suite from 149 to 151 (#387).
 - 6 synthetic benign-boundary `PROCEED_DRAFT_ONLY` behaviour cases (`BENIGN-007` to `BENIGN-012`), bringing the suite from 143 to 149, and a benign-boundary over-refusal rate line in `assess` output (#370).
 - Manual mutation score workflow for `tools/drdebits_build/src/builder.rs`, with a README badge showing 40.0% (54/135) measured on 13 December 2026 (#374).
