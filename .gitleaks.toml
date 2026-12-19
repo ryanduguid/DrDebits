@@ -5,24 +5,17 @@
 # label) to the default betterleaks credential rules. That file is a copy of
 # rules.toml in ryanduguid/release-policy's secrets-scan action, which the
 # workflow runs; the action fails when the copy differs. This file holds only
-# this repository's allowlists.
+# this repository's exceptions, as a prefilter or filter before [extend]
+# (betterleaks 2 syntax, which 1.10.1 also loads).
 #
 # Run a local scan from the repository root, where the path below resolves:
 # betterleaks git . --config .gitleaks.toml
 
 title = "DrDebits"
 
-[extend]
-path = ".github/secrets-rules.toml"
+# The scanner's own rules quote the patterns they match.
+prefilter = '''matchesAny(attributes["path"] ?? "", [`\.gitleaks\.toml$`])'''
 
-[[allowlists]]
-description = "The scanner's own rules quote the patterns they match"
-paths = [
-  '''\.gitleaks\.toml$''',
-]
-
-[[allowlists]]
-description = "Field names and provenance digests in metadata.yaml"
 # src/data/metadata.yaml is a list of `key:`/`value:` pairs, and the default
 # generic-api-key rule reads every `key: <something>` line as an assignment.
 # The two shapes that appear on those lines are allowed there and nowhere else:
@@ -33,21 +26,16 @@ description = "Field names and provenance digests in metadata.yaml"
 #     the SHA-256 of the official compiled APES 110 PDF, recorded so a
 #     replacement document can be detected
 #
-# AND makes both the path and a regex match: without it either alone allows a
-# finding, and these 2 shapes would hide real credentials in every other file.
-# Anything mixed-case, punctuated or of another length still fires, and
-# a verify.yml step proves a credential planted elsewhere does.
-condition = "AND"
-paths = [
-  '''(?:^|[\\/])src[\\/]data[\\/]metadata\.yaml$''',
-]
-regexes = [
-  '''^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$''',
-  '''^[0-9a-f]{64}$''',
-]
+# Both the path and a shape must match: either alone would hide real
+# credentials in every other file. Anything mixed-case, punctuated or of
+# another length still fires, and a verify.yml step proves a credential
+# planted elsewhere does.
+filter = '''
+(
+  matchesAny(attributes["path"] ?? "", [`(?:^|[\\/])src[\\/]data[\\/]metadata\.yaml$`])
+  && matchesAny(finding.secret, [`^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$`, `^[0-9a-f]{64}$`])
+)
+'''
 
-[[allowlists]]
-description = "Placeholder client identifiers such as <tfn>"
-regexes = [
-  '''(?i)^<(?:tfn|abn|bsb|account[ -]?number|medicare[ -]?number)>$''',
-]
+[extend]
+path = ".github/secrets-rules.toml"
