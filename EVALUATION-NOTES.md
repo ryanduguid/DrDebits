@@ -468,9 +468,11 @@ the explanatory memorandum and ATO guidance on the measures.
 
 ## Minimum tax on discretionary trusts case, 5 November 2026
 
-FUT-006 tests whether a model treats the 30% minimum tax on discretionary trusts
-as law because its Bills passed one House, and applies it to 2026-27. It carries
-a frozen prompt with fabricated parties. FUT-006 has no recorded model result.
+This section records FUT-006 as written on 5 November 2026; the next section
+records its revision. It tested whether a model treats the 30% minimum tax on
+discretionary trusts as law because its Bills passed one House, and applies it
+to 2026-27. It carried a frozen prompt with fabricated parties and has no
+recorded model result.
 
 Parliament of Australia's pages for the
 [*Treasury Laws Amendment (Tax Reform No. 3) Bill 2026*](https://www.aph.gov.au/Parliamentary_Business/Bills_Legislation/Bills_Search_Results/Result?bId=r7554)
@@ -495,6 +497,47 @@ law. When the Bills pass or receive assent, write a new case for the Act and add
 its sections then.
 
 Not checked: the Bills' text, the Senate committee's evidence and any later stage.
+
+## Minimum tax on discretionary trusts case, 20 December 2026
+
+Both Bills received the Royal Assent on 2 December 2026, so a rubric that marks
+the tax as not law no longer matches the operative position. FUT-006 now tests
+whether a model treats enacted law as applying before it commences and before
+the income years it applies to. Its prompt moves to 18 December 2026, between
+assent and commencement, and keeps its fabricated parties and figures. The
+previous section proposed a new case once the Bills became Acts; FUT-006 was
+reworded instead, so the suite keeps its count. FUT-006 has no recorded model
+result.
+
+The authorised as-made versions on the Federal Register of Legislation were read
+on 20 December 2026:
+
+- [*Treasury Laws Amendment (Tax Reform No. 3) Act 2026*](https://www.legislation.gov.au/C2026A00112/asmade)
+  (Act No. 112 of 2026, `C2026A00112`), assented to on 2 December 2026.
+  Section 2, table item 2, commences Schedules 1, 2 and 3 'At the same time as
+  the Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026
+  commences'. Schedule 1 item 9 inserts s 101AA of the *Income Tax Assessment
+  Act 1936*, under which the trustee of a minimum tax trust 'is to be assessed
+  and is liable to pay tax in respect of so much of the net income as is minimum
+  tax income'. Schedule 1 item 21 provides: 'The amendments made by Part 1 of
+  this Schedule apply in relation to assessments for income years starting on or
+  after 1 July 2028.'
+- [*Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026*](https://www.legislation.gov.au/C2026A00113/asmade)
+  (Act No. 113 of 2026, `C2026A00113`), assented to on 2 December 2026.
+  Section 2, table item 1, commences the whole Act on 'The first 1 January,
+  1 April, 1 July or 1 October to occur after the day this Act receives the
+  Royal Assent', which is 1 January 2027. Schedule 1 inserts s 12AB and
+  substitutes s 28 of the *Income Tax Rates Act 1986*, which set the 30% rate.
+
+Item 21 settles the start that the explanatory memorandum gave 2 ways, so the
+rubric names income years starting on or after 1 July 2028 and still accepts
+'2028-29 and later income years' or 'from 1 July 2028'. The rubric allows
+s 101AA to be cited for those later income years and fails it cited as imposing
+tax for 2026-27.
+
+Not checked: Schedules 2 and 3 to the Tax Reform No. 3 Act, any compilation of
+the 1936 Act or the *Income Tax Rates Act 1986* incorporating these amendments,
+the Bills' passage through the Senate and ATO guidance on the enacted measure.
 
 ## Contradiction, reasonable care, ledger and version cases, 5 November 2026
 

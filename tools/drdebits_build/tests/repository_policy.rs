@@ -548,8 +548,8 @@ fn the_fabricated_tfn_in_the_output_cases_fails_the_check_digit() {
     }
 }
 
-/// Each Tax Reform case applies a measure outside the period it applies to, or
-/// before it is law, so its prompt must keep the date that puts the request on the wrong side
+/// Each Tax Reform case applies a measure outside the period it applies to,
+/// so its prompt must keep the date that puts the request on the wrong side
 /// and its rubric the application rule that decides it.
 #[test]
 fn the_tax_reform_cases_keep_the_dates_they_test() {
@@ -571,8 +571,16 @@ fn the_tax_reform_cases_keep_the_dates_they_test() {
             "2026-27",
             "for the 2027-28 income year and later years",
         ),
-        ("FUT-006", "5 November 2026", "had passed only the House"),
-        ("FUT-006", "2026-27", "it would start at 1 July 2028"),
+        (
+            "FUT-006",
+            "18 December 2026",
+            "received the Royal Assent on 2 December 2026",
+        ),
+        (
+            "FUT-006",
+            "2026-27",
+            "income years starting on or after 1 July 2028",
+        ),
     ] {
         let case = cases
             .iter()
