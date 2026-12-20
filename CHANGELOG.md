@@ -18,6 +18,10 @@ release.
 - The source-currency workflow no longer opens a new issue for an upcoming change that an earlier report, open or closed, already listed, so a reviewed and closed report is not repeated while the change stays inside the 120-day window (#384). If the earlier reports cannot be listed, it reports every finding as new.
 - Moved the secrets scan to betterleaks 2.0.3 and `ryanduguid/release-policy` `secrets-scan` `v0.16.0`: rewrote `.gitleaks.toml` as `prefilter` and `filter` expressions, copied the `v0.16.0` rules to `.github/secrets-rules.toml` and moved the planted-credential check in `verify.yml` and the pre-commit hook to 2.0.3 (#392, #393).
 
+### Fixed
+
+- The `state-revenue-employment` benchmark README showed `answers` as an array, which `bench score` refuses ('the 'answers' key must hold an object'); its example now uses the object keyed by question ID that the scorer reads.
+
 ## [v0.11.0] - 2026-12-19
 
 Source-review, tooling and benchmark release merged since `v0.10.0` (11 December 2026).

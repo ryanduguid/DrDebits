@@ -28,13 +28,12 @@ Collect the model's answers into one JSON file shaped like this:
     "topic": "state-revenue-employment",
     "duration_seconds": "18.40"
   },
-  "answers": [
-    {
-      "id": "SRE-001",
+  "answers": {
+    "SRE-001": {
       "value": "500.00",
       "authorities": ["s 3AL of the Land Tax Act 1956"]
     }
-  ]
+  }
 }
 ```
 
