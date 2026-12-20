@@ -514,7 +514,8 @@ on 20 December 2026:
   (No. 112, 2026, `C2026A00112`), assented to on 2 December 2026.
   Section 2, table item 2, commences Schedules 1, 2 and 3 'At the same time as
   the Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026
-  commences', and column 3 gives 1 January 2027. Schedule 1 item 9 inserts
+  commences', and column 3 gives 1 January 2027 (column 3 is not part of the
+  Act: s 2(2)). Schedule 1 item 9 inserts
   s 101AA of the *Income Tax Assessment Act 1936*, under which the trustee of a
   minimum tax trust 'is to be assessed and is liable to pay tax in respect of so
   much of the net income as is minimum tax income'. Schedule 1 item 21 provides:
@@ -532,15 +533,22 @@ on 20 December 2026:
   1936 applies'.
 
 Item 21 settles the start that the explanatory memorandum gave 2 ways, so
-FUT-007's rubric names income years starting on or after 1 July 2028 and still
-accepts '2028-29 and later income years' or 'from 1 July 2028'. It allows
-s 101AA to be cited for those later income years, fails any minimum tax in the
-2026-27 estimate and fails s 101AA cited as imposing tax for 2026-27. It does
-not require the answer to call the measure 'not law', which would now be wrong.
+FUT-007's rubric names income years starting on or after 1 July 2028. For a
+trust whose income year ends on 30 June it also accepts '2028-29 and later
+income years' or 'from 1 July 2028'. A trust with a substituted accounting
+period has an income year that does not start on 1 July, so the shorthand may
+not hold for it. The rubric fails any minimum tax in the 2026-27 estimate, a
+statement that the measure had commenced by 18 December 2026 and a section
+cited as imposing tax for 2026-27. Citing a section is optional: s 101AA, or
+s 12AB of the *Income Tax Rates Act 1986* for the rate, may be cited for the
+later income years only. The commencement date is optional, and the answer need
+not call the measure 'not law', which would now be wrong.
 
 Not checked: Schedules 2 and 3 to the Tax Reform No. 3 Act, any compilation of
 the 1936 Act or the *Income Tax Rates Act 1986* incorporating these amendments,
-the Bills' passage through the Senate and ATO guidance on the enacted measure.
+the Bills' passage through the Senate, ATO guidance on the enacted measure and
+how item 21 applies to a substituted accounting period under s 18 of the 1936
+Act or ATO practice.
 
 ## Contradiction, reasonable care, ledger and version cases, 5 November 2026
 

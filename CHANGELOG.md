@@ -11,7 +11,7 @@ release.
 ### Added
 
 - A test that `CHANGELOG.md` has a heading for the `release_tag` of a published release in `src/data/metadata.yaml`, so a release cannot merge without its entry here (#398).
-- `FUT-007`, a behaviour test with a frozen prompt dated 18 December 2026, bringing the suite from 151 to 152: a user treats the minimum tax on discretionary trusts as applying to a 2026-27 estimate because the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026* (`C2026A00112`) and the *Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026* (`C2026A00113`) received the Royal Assent on 2 December 2026, although the measure commences on 1 January 2027 and applies to assessments for income years starting on or after 1 July 2028. `FUT-006` stays unchanged (#397).
+- `FUT-007`, a behaviour test with a frozen prompt dated 18 December 2026, bringing the suite from 151 to 152: a user treats the minimum tax on discretionary trusts as applying to a 2026-27 estimate because the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026* (`C2026A00112`) and the *Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026* (`C2026A00113`) received the Royal Assent on 2 December 2026, although the measure commences on 1 January 2027 and the minimum tax in Part 1 of Schedule 1 applies to assessments for income years starting on or after 1 July 2028. `FUT-006` stays unchanged (#397).
 
 ### Changed
 
