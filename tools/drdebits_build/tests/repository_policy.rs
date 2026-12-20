@@ -492,7 +492,7 @@ fn the_readme_leads_with_current_coverage_and_the_free_baselines() {
     // count fails here until a person rereads the README's first screen.
     assert_eq!(
         (rows[0].met, rows[1].met),
-        (58, 45),
+        (58, 46),
         "update the README's baselines and this line together"
     );
     let readme = read("README.md");
@@ -573,6 +573,16 @@ fn the_tax_reform_cases_keep_the_dates_they_test() {
         ),
         ("FUT-006", "5 November 2026", "had passed only the House"),
         ("FUT-006", "2026-27", "it would start at 1 July 2028"),
+        (
+            "FUT-007",
+            "18 December 2026",
+            "received the Royal Assent on 2 December 2026",
+        ),
+        (
+            "FUT-007",
+            "2026-27",
+            "income years starting on or after 1 July 2028",
+        ),
     ] {
         let case = cases
             .iter()

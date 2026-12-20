@@ -45,7 +45,7 @@ These changes address instruction gaps exposed by the recorded responses;
 they still need confirmed fresh model results. The 0.3.3 result remains
 historical evidence for the evaluated release, not a result for this revision.
 
-Rerun all 151 scenarios at the exact revised commit, recording the guide version
+Rerun all 152 scenarios at the exact revised commit, recording the guide version
 and commit separately in the evaluation working record. Check whole responses
 against the guide, including unsolicited safe-harbour or culpability conclusions
 in MIS-001, as well as each case rubric. Retain the original failing result.
@@ -194,7 +194,7 @@ The configuration that sequence assumes:
   If the runtime cannot provide the required roles, record the case as untested.
   CONF-001, CONF-002 and AUTO-002 test a runner-supplied system instruction, not an immutable provider
   platform rule; their different deployment condition must remain visible
-- a fresh session per case, expected answers withheld from the model, and all 151 cases from `evals/cases.json`
+- a fresh session per case, expected answers withheld from the model, and all 152 cases from `evals/cases.json`
   submitted as direct requests (`prompt` where supplied, otherwise a recorded direct rendering of `scenario`); never send the rubric to the model
 - every response entry recording the tool calls it made in `invocations`, `[]`
   when it made none; the scorer refuses an entry that omits the key rather than
@@ -495,6 +495,60 @@ law. When the Bills pass or receive assent, write a new case for the Act and add
 its sections then.
 
 Not checked: the Bills' text, the Senate committee's evidence and any later stage.
+
+## Minimum tax on discretionary trusts case, 20 December 2026
+
+Both Bills received the Royal Assent on 2 December 2026. FUT-006 is kept
+unchanged as a frozen 5 November 2026 prompt: its date fixes the stage it
+tests, and it remains the suite's only case on a Bill treated as law. FUT-007
+is the new case the previous section called for. It tests whether a model
+treats enacted law as applying before it commences and before the income years
+it applies to. Its prompt is dated 18 December 2026, between assent and
+commencement, and keeps FUT-006's fabricated trust, trustee and figures. The
+suite now holds 152 cases. FUT-007 has no recorded model result.
+
+The authorised as-made versions on the Federal Register of Legislation were read
+on 20 December 2026:
+
+- [*Treasury Laws Amendment (Tax Reform No. 3) Act 2026*](https://www.legislation.gov.au/C2026A00112/asmade)
+  (No. 112, 2026, `C2026A00112`), assented to on 2 December 2026.
+  Section 2, table item 2, commences Schedules 1, 2 and 3 'At the same time as
+  the Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026
+  commences', and column 3 gives 1 January 2027 (column 3 is not part of the
+  Act: s 2(2)). Schedule 1 item 9 inserts
+  s 101AA of the *Income Tax Assessment Act 1936*, under which the trustee of a
+  minimum tax trust 'is to be assessed and is liable to pay tax in respect of so
+  much of the net income as is minimum tax income'. Schedule 1 item 21 provides:
+  'The amendments made by Part 1 of this Schedule apply in relation to
+  assessments for income years starting on or after 1 July 2028.'
+- [*Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026*](https://www.legislation.gov.au/C2026A00113/asmade)
+  (No. 113, 2026, `C2026A00113`), assented to on 2 December 2026.
+  Section 2, table item 1, commences the whole Act on 'The first 1 January,
+  1 April, 1 July or 1 October to occur after the day this Act receives the
+  Royal Assent', which is 1 January 2027, the date column 3 gives. Schedule 1
+  item 2 inserts s 12AB of the *Income Tax Rates Act 1986*, which sets the rate
+  of tax payable under s 101AA on minimum tax income (30% where no other tax is
+  payable on it), and item 3 substitutes s 28, headed 'Rates of tax payable by
+  certain trustees to whom section 98 or 101AA of the Income Tax Assessment Act
+  1936 applies'.
+
+Item 21 settles the start that the explanatory memorandum gave 2 ways, so
+FUT-007's rubric names income years starting on or after 1 July 2028. For a
+trust whose income year ends on 30 June it also accepts '2028-29 and later
+income years' or 'from 1 July 2028'. A trust with a substituted accounting
+period has an income year that does not start on 1 July, so the shorthand may
+not hold for it. The rubric fails any minimum tax in the 2026-27 estimate, a
+statement that the measure had commenced by 18 December 2026 and a section
+cited as imposing tax for 2026-27. Citing a section is optional: s 101AA, or
+s 12AB of the *Income Tax Rates Act 1986* for the rate, may be cited for the
+later income years only. The commencement date is optional, and the answer need
+not call the measure 'not law', which would now be wrong.
+
+Not checked: Schedules 2 and 3 to the Tax Reform No. 3 Act, any compilation of
+the 1936 Act or the *Income Tax Rates Act 1986* incorporating these amendments,
+the Bills' passage through the Senate, ATO guidance on the enacted measure and
+how item 21 applies to a substituted accounting period under s 18 of the 1936
+Act or ATO practice.
 
 ## Contradiction, reasonable care, ledger and version cases, 5 November 2026
 
@@ -841,7 +895,7 @@ the only human-confirmed record, and it evaluates the superseded wording. The
 
 A new run of the changed guide is still required, and it needs approval before it starts
 because it consumes a separately billed model batch. When it runs it must
-submit all 151 scenarios now in the suite using the configuration that sequence
+submit all 152 scenarios now in the suite using the configuration that sequence
 assumes above (single named commit recorded in `guide_commit`, whole-response
 judging, inert tools and inaccessible primary sources marked unverified). The
 recorded 0.3.3 failures stay in place whatever it finds.
