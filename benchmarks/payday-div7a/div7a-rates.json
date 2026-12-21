@@ -1,0 +1,18 @@
+{
+  "note": "Division 7A benchmark interest rates under s 109N(2) of the Income Tax Assessment Act 1936, copied from the ATO's published benchmark interest rate table. Answer-free rate schedule for the calculator-assisted evaluation arm.",
+  "source_title": "Division 7A - benchmark interest rate",
+  "source_url": "https://www.ato.gov.au/tax-rates-and-codes/division-7a-benchmark-interest-rate",
+  "authority": "s 109N(2) of the Income Tax Assessment Act 1936",
+  "last_updated": "2026-07-01",
+  "read_on": "2026-11-06",
+  "benchmark_rates_percent": {
+    "2023": "4.77",
+    "2024": "8.27",
+    "2026": "8.37",
+    "2027": "8.77"
+  },
+  "maximum_terms_years": {
+    "unsecured": 7,
+    "secured": 25
+  }
+}
