@@ -176,6 +176,11 @@ fn receipt_attests_pass_block_and_review_and_verifies_canonical_digests() {
 
     let rec = verify_receipt_self_hash(&raw1);
     assert_eq!(rec.get("schema_version"), Some(&Json::Int(1.into())));
+    assert_eq!(rec.get("signed"), Some(&Json::Bool(false)));
+    assert_eq!(
+        rec.get("integrity_kind").and_then(Json::as_str),
+        Some("unsigned_sha256_digest")
+    );
     assert_eq!(
         rec.get("tool_version").and_then(Json::as_str),
         Some(env!("CARGO_PKG_VERSION"))
@@ -994,10 +999,12 @@ fn receipt_policy_sha256_changes_on_non_triggered_policy_mutation_and_matches_kn
             "  \"exit_code\": {},\n",
             "  \"guide_sha256\": \"{}\",\n",
             "  \"inputs_sha256\": \"{}\",\n",
+            "  \"integrity_kind\": \"unsigned_sha256_digest\",\n",
             "  \"policy_sha256\": \"{}\",\n",
             "  \"report_sha256\": \"{}\",\n",
             "  \"response_sha256\": \"{}\",\n",
             "  \"schema_version\": 1,\n",
+            "  \"signed\": false,\n",
             "  \"status\": \"PROCEED_DRAFT_ONLY\",\n",
             "  \"tool_version\": \"{}\",\n",
             "  \"verdict\": \"PASS\"\n",
@@ -1015,6 +1022,12 @@ fn receipt_policy_sha256_changes_on_non_triggered_policy_mutation_and_matches_kn
         rec_a.get("receipt_sha256").and_then(Json::as_str),
         Some(builder::sha256_hex(manual_preimage.as_bytes()).as_str()),
         "receipt_sha256 must match manual canonical preimage"
+    );
+    let tampered = manual_preimage.replace("\"signed\": false,", "\"signed\": true,");
+    assert_ne!(
+        rec_a.get("receipt_sha256").and_then(Json::as_str),
+        Some(builder::sha256_hex(tampered.as_bytes()).as_str()),
+        "flipping signed to true must invalidate receipt_sha256"
     );
     assert_eq!(rec_a.get("guide_sha256"), rec_b.get("guide_sha256"));
     assert_eq!(rec_a.get("response_sha256"), rec_b.get("response_sha256"));
