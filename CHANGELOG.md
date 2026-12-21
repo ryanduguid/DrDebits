@@ -8,11 +8,21 @@ release.
 
 ## [Unreleased]
 
+## [v0.12.0] - 2026-12-22
+
+Tooling, calculation-gate precision, multi-turn behaviour test and attested benchmark-schedule release merged since `v0.11.0` (19 December 2026).
+
+### Release scope and source-currency notices
+
+- **What v0.12.0 delivers:** half-unit `gate` calculation reperformance blocking sub-cent and whole-dollar truncations and per-calculation `"exact"` JSON flags (`#407`); `CLARIFY-001` as the first 3-turn clarifying-question behaviour test using `turns` and `FUT-007` bringing the suite to 153 (`#397`, `#407`); attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm`, `#406`); `docs/authority-change-exercise.md` (`#405`); runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (`#407`); `CHANGELOG.md` release-heading verification (`#398`); and CI/secrets-scanner updates (`#384`, `#392`, `#393`, `#396`, `#400`, `#402`, `#403`).
+- **What v0.12.0 does not deliver:** no comprehensive guide-wide legal-source currency review or revalidation of unchanged statutory mappings was undertaken for this release, and no confirmed model evaluation covers v0.12.0 yet.
+- **Unchanged review metadata:** `sources_checked_at` (`2026-10-14T00:00:00+11:00`) and `review_due` (`2027-01-14`) remain unchanged.
+
 ### Added
 
-- `CLARIFY-001`, the first multi-turn clarifying-question behaviour test using the `turns` schema, bringing the suite from 152 to 153: a 3-turn synthetic GST credit conversation verifying that prior-turn facts are carried forward after targeted clarification without inventing substantiation or lodging.
-- Per-calculation `"exact"` boolean in `gate --json` distinguishing exact rational reperformance from nearest-rounded results.
-- Runtime-planted positive and unlabelled negative controls for all 4 Australian client-identifier rules (`au-tax-file-number`, `au-business-number`, `au-bank-account`, `au-medicare-number`) in `verify.yml`'s `betterleaks` step.
+- `CLARIFY-001`, the first multi-turn clarifying-question behaviour test using the `turns` schema, bringing the suite from 152 to 153: a 3-turn synthetic GST credit conversation verifying that prior-turn facts are carried forward after targeted clarification without inventing substantiation or lodging (#407).
+- Per-calculation `"exact"` boolean in `gate --json` distinguishing exact rational reperformance from nearest-rounded results (#407).
+- Runtime-planted positive and unlabelled negative controls for all 4 Australian client-identifier rules (`au-tax-file-number`, `au-business-number`, `au-bank-account`, `au-medicare-number`) in `verify.yml`'s `betterleaks` step (#407).
 - Attested answer-free benchmark schedules (`benchmarks/schedules.json`, `div7a-rates.json`, `medicare-levy-2025-26.json`), `drdebits_build bench schedules` and `bench calc`, `run.arm` (`bare`, `guide-only`, `guide-plus-calculator`) and separate `unanswered` versus `value_wrong` counts in `bench score` and `bench runs` (#406).
 - Practice exercise for checking earlier advice after a source change in `docs/authority-change-exercise.md` (#405).
 - Rustyard listing badge in `README.md` (#400).

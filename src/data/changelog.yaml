@@ -1,4 +1,8 @@
 entries:
+  - version: "0.12.0"
+    date: "2026-12-22"
+    status: "Published"
+    change: "Tightens `gate` calculation reperformance from within 1 unit to within half a unit of the last decimal place (nearest rounding, including ties) so sub-cent and whole-dollar truncations block as `ARITHMETIC_ERROR` and stay out of `--facts` derived amounts, emits per-calculation `exact` booleans in `gate --json`, adds `CLARIFY-001` as the first 3-turn clarifying-question behaviour test using `turns` (bringing the suite to 153 with `FUT-007`, #397, #407), adds attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm` and `unanswered` vs `value_wrong` scoring, #406), adds `docs/authority-change-exercise.md` (#405), adds runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (#407) and records the `betterleaks` 2.0.3, `CHANGELOG.md` release-heading gate and SonarCloud CI pin updates (#392, #393, #396, #398, #400, #402, #403). `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.12.0 yet."
   - version: "0.11.0"
     date: "2026-12-19"
     status: "Published"
