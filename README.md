@@ -390,17 +390,17 @@ DrDebits keeps its guide, tests, references and governance records in these file
 
 ## Integrity
 
-Pin the approved release tag, retrieve `SHA256SUMS` (guide bundle) and `drdebits_build-v0.12.0-SHA256SUMS` (standalone `drdebits_build` archives) at that tag, verify each file's digest before use, and verify the signed immutable release and Sigstore build provenance attestations with the GitHub CLI:
+Pin the approved release tag, retrieve `SHA256SUMS` (guide bundle) and `drdebits_build-TAG-SHA256SUMS` (standalone `drdebits_build` archives) at that tag, verify each file's digest before use and verify the signed immutable release and Sigstore build provenance attestations with the GitHub CLI:
 
 ```bash
-gh release verify v0.12.0 --repo ryanduguid/DrDebits
+gh release verify TAG --repo ryanduguid/DrDebits
 gh attestation verify <asset> \
   --repo ryanduguid/DrDebits \
   --signer-workflow ryanduguid/DrDebits/.github/workflows/release.yml
-gh release verify-asset v0.12.0 <asset> --repo ryanduguid/DrDebits
+gh release verify-asset TAG <asset> --repo ryanduguid/DrDebits
 ```
 
-The release workflow attests the 6 `drdebits_build` target archives, `drdebits_build-v0.12.0-SHA256SUMS`, `SHA256SUMS` and `drdebits.md`. By contrast, `gate --receipt PATH` emits an unsigned local SHA-256 integrity receipt (`signed: false`) and the `DRDEBITS-END-…` marker on the guide's final line is a truncation check only; neither is a digital signature or tamper-proof attestation.
+The release workflow attests the 6 `drdebits_build` target archives, `drdebits_build-TAG-SHA256SUMS`, `SHA256SUMS` and `drdebits.md`. By contrast, `gate --receipt PATH` emits an unsigned local SHA-256 integrity receipt (`signed: false`) and the `DRDEBITS-END-…` marker on the guide's final line is a truncation check only; neither is a digital signature or tamper-proof attestation.
 
 ## Alternatives
 

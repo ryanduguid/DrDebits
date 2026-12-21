@@ -1,7 +1,7 @@
 // Copyright 2026 Ryan Duguid
 // SPDX-License-Identifier: Apache-2.0
 
-//! Deterministic SHA-256 attestation receipts (`gate --receipt <PATH>`).
+//! Deterministic unsigned SHA-256 integrity receipts (`gate --receipt <PATH>`).
 
 mod common;
 
