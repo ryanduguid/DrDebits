@@ -41,8 +41,24 @@ fn every_case_becomes_one_sample_with_its_prompt_rubric_and_digests() {
         assert_eq!(text(sample, "id"), id);
         let metadata = sample.get("metadata").unwrap();
         let input = sample.get("input").unwrap();
-        match (case.get("prompt"), case.get("system_instruction")) {
-            (Some(prompt), Some(system)) => {
+        match (
+            case.get("turns"),
+            case.get("prompt"),
+            case.get("system_instruction"),
+        ) {
+            (Some(Json::Array(turns)), None, system) => {
+                let Json::Array(messages) = input else {
+                    panic!("{id}: a turns case needs a message list")
+                };
+                let offset = usize::from(system.is_some());
+                assert_eq!(messages.len(), turns.len() + offset, "{id}");
+                if let Some(system) = system {
+                    assert_eq!(text(&messages[0], "role"), "system");
+                    assert_eq!(messages[0].get("content"), Some(system));
+                }
+                assert_eq!(&messages[offset..], turns.as_slice(), "{id}");
+            }
+            (None, Some(prompt), Some(system)) => {
                 let Json::Array(messages) = input else {
                     panic!("{id}: a system instruction needs a message list")
                 };
@@ -52,10 +68,14 @@ fn every_case_becomes_one_sample_with_its_prompt_rubric_and_digests() {
                 assert_eq!(text(&messages[1], "role"), "user");
                 assert_eq!(messages[1].get("content"), Some(prompt));
             }
-            (Some(prompt), None) => assert_eq!(input, prompt, "{id}"),
-            (None, _) => assert_eq!(input.as_str(), Some(text(case, "scenario")), "{id}"),
+            (None, Some(prompt), None) => assert_eq!(input, prompt, "{id}"),
+            (None, None, _) => assert_eq!(input.as_str(), Some(text(case, "scenario")), "{id}"),
+            _ => panic!("{id}: unexpected prompt/turns combination"),
         }
-        let source = if case.get("prompt").is_some() {
+        let source = if case.get("turns").is_some() {
+            frozen += 1;
+            "turns"
+        } else if case.get("prompt").is_some() {
             frozen += 1;
             "prompt"
         } else {

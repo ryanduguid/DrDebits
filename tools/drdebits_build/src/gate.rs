@@ -659,12 +659,17 @@ fn parse_tokens(tokens: &[Token], first: Option<Unit>) -> Option<Option<Parsed>>
     (parser.at == parser.tokens.len()).then_some(Some((q, unit, parser.percent_products)))
 }
 
-/// Whether `a` is within one unit of the last of `places` decimal places of
+/// Whether `a` is within half a unit of the last of `places` decimal places of
 /// `b`, counting in percent when `percent` is set; compared as integers.
 fn close(a: &Q, b: &Q, places: u32, percent: bool) -> bool {
     let scale = BigInt::from(10).pow(places) * if percent { 100 } else { 1 };
     let difference = (&a.n * &b.d - &b.n * &a.d).abs();
-    difference * scale < &a.d * &b.d
+    difference * scale * 2 <= &a.d * &b.d
+}
+
+/// Whether `a` and `b` represent the exact same rational number.
+fn exact_eq(a: &Q, b: &Q) -> bool {
+    &a.n * &b.d == &b.n * &a.d
 }
 
 pub(crate) fn decimal(q: &Q, places: u32) -> String {
@@ -692,6 +697,7 @@ pub struct Calculation {
     pub text: String,
     pub computed: String,
     pub matches: bool,
+    pub exact: bool,
     /// Numbers as written that the calculation takes as inputs.
     pub operands: Vec<String>,
     /// Numbers that the calculation produces: its final result and each
@@ -723,6 +729,7 @@ fn unread(text: String, computed: &str) -> Calculation {
         text,
         computed: computed.into(),
         matches: false,
+        exact: false,
         operands: Vec::new(),
         results: Vec::new(),
         percent_products: Vec::new(),
@@ -734,10 +741,11 @@ const JOINED: &str = "could not read: text joined to the first amount or the res
 const UNREAD_SUM: &str = "could not read: an amount and an operator stand before this `=` with no `=` between, but no calculation the gate can read ends at it, as when a word, a bracket that does not pair, a table cell boundary, a math symbol the gate does not read or a hyphenated number such as a date stands in the sum, or the result is not one amount the gate reads whole; write the calculation on a line of its own, with only amounts, operators and brackets before each `=` and one amount after the last";
 
 /// Every `a op b = c` in the text, reperformed. The claimed result matches
-/// when it is within one unit of its last decimal place, so a result rounded
-/// up, down or to nearest passes and a wrong digit does not. In a chain
-/// `a op b = c op d = e`, each link must equal either the whole next
-/// expression or its leading number, as a running total writes it.
+/// when it is within half a unit of its last decimal place (nearest rounding,
+/// including ties), so truncations and wrong-direction roundings block. `exact`
+/// is true only when every checked link and the final result match without
+/// rounding. In a chain `a op b = c op d = e`, each link must equal either the
+/// whole next expression or its leading number, as a running total writes it.
 pub fn calculations(text: &str) -> Vec<Calculation> {
     let mut out = Vec::new();
     // Each dash reads as a hyphen and each whitespace character as a space,
@@ -1156,13 +1164,15 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
         };
         let last = lexed.len() - 1;
         // Whether link `i + 1` starts from the value of link `i`, as a
-        // running total writes it.
-        let running: Vec<bool> = (0..last)
+        // running total writes it, paired with whether that hand-off is exact.
+        let running_exact: Vec<(bool, bool)> = (0..last)
             .map(|i| {
                 LEADING
                     .find(links[i + 1])
                     .and_then(|m| number(m.as_str()))
-                    .is_some_and(|(q, p, pc)| close(&lexed[i].1.0, &q, p, pc))
+                    .map_or((false, false), |(q, p, pc)| {
+                        (close(&lexed[i].1.0, &q, p, pc), exact_eq(&lexed[i].1.0, &q))
+                    })
             })
             .collect();
         let failed = (0..=last).find(|&i| {
@@ -1177,7 +1187,7 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
                 .map(|(_, p, _)| p)
                 .max()
                 .unwrap_or(0);
-            !running[i]
+            !running_exact[i].0
                 && !close(
                     &lexed[i].1.0,
                     &lexed[i + 1].1.0,
@@ -1185,7 +1195,23 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
                     percent,
                 )
         });
+        let is_exact = failed.is_none()
+            && (0..=last).all(|i| {
+                if i == last {
+                    exact_eq(&lexed[i].1.0, &claimed)
+                } else if running_exact[i].0 {
+                    running_exact[i].1
+                } else {
+                    exact_eq(&lexed[i].1.0, &lexed[i + 1].1.0)
+                }
+            });
         let shown = failed.unwrap_or(last);
+        let operand_places = NUMBER
+            .find_iter(links[shown])
+            .filter_map(|m| number(m.as_str()))
+            .map(|(_, p, _)| p)
+            .max()
+            .unwrap_or(0);
         let percent = percent && shown == last;
         let value = if percent {
             lexed[shown]
@@ -1210,7 +1236,7 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
         for (i, (link, (toks, (_, unit_none, products_none)))) in
             links.iter().zip(lexed).enumerate()
         {
-            let carried = (i > 0 && running[i - 1]).then_some(unit);
+            let carried = (i > 0 && running_exact[i - 1].0).then_some(unit);
             let mut numbers = NUMBER.find_iter(link).map(|m| m.as_str());
             if let Some(carried) = carried {
                 results.extend(numbers.next().map(|n| result(n, carried)));
@@ -1233,10 +1259,11 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
             text,
             computed: format!(
                 "{}{}",
-                decimal(&value, places.max(2)),
+                decimal(&value, places.max(operand_places).max(2)),
                 if percent { "%" } else { "" }
             ),
             matches: failed.is_none(),
+            exact: is_exact,
             operands,
             results,
             percent_products,
@@ -3703,6 +3730,7 @@ fn report_json(report: &Report) -> Json {
                             ("text".into(), Json::str_obj(&c.text)),
                             ("computed".into(), Json::str_obj(&c.computed)),
                             ("matches".into(), Json::Bool(c.matches)),
+                            ("exact".into(), Json::Bool(c.exact)),
                         ])
                     })
                     .collect(),

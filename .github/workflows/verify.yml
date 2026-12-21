@@ -224,10 +224,17 @@ jobs:
           for file in notes.yaml src/data/metadata.yaml; do
             printf 'api_key: "%s"\nauth_token = "%s"\n' "$digest" "$snake" > "$plant/$file"
           done
+          d1="$(printf '%s-%s-%s' 123 456 782)"
+          d2="$(printf '%s %s %s %s' 51 824 753 556)"
+          d3="$(printf '%s-%s' 062 000)"
+          d4="$(printf '%s %s %s' 2123 45670 1)"
+          printf 'client_tfn: "%s"\nclient_abn: "%s"\nclient_bsb: "%s"\nmedicare_number: "%s"\n' "$d1" "$d2" "$d3" "$d4" > "$plant/au-ids.yaml"
+          printf 'reference_id: "%s"\nentity_code: "%s"\nbranch_code: "%s"\nserial_id: "%s"\n' "$d1" "$d2" "$d3" "$d4" > "$plant/allowed.yaml"
           cd "$plant"
           scan() {
             "$RUNNER_TEMP/betterleaks" "$1" . --config .gitleaks.toml --no-banner --exit-code 0 --output "$RUNNER_TEMP/plant-$1.json"
-            jq -e '[.findings[].location.path | ltrimstr("./")] | sort == ["notes.yaml", "notes.yaml"]' "$RUNNER_TEMP/plant-$1.json"
+            jq -e '[.findings[].location.path | ltrimstr("./")] | sort == ["au-ids.yaml", "au-ids.yaml", "au-ids.yaml", "au-ids.yaml", "notes.yaml", "notes.yaml"]' "$RUNNER_TEMP/plant-$1.json"
+            jq -e '[.findings[] | select((.location.path | ltrimstr("./")) == "au-ids.yaml") | .rule_id] | sort == ["au-bank-account", "au-business-number", "au-medicare-number", "au-tax-file-number"]' "$RUNNER_TEMP/plant-$1.json"
           }
           # Before git init: betterleaks 2 reads the files under .git too.
           scan filesystem

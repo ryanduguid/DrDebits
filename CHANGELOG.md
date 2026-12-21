@@ -10,10 +10,19 @@ release.
 
 ### Added
 
+- `CLARIFY-001`, the first multi-turn clarifying-question behaviour test using the `turns` schema, bringing the suite from 152 to 153: a 3-turn synthetic GST credit conversation verifying that prior-turn facts are carried forward after targeted clarification without inventing substantiation or lodging.
+- Per-calculation `"exact"` boolean in `gate --json` distinguishing exact rational reperformance from nearest-rounded results.
+- Runtime-planted positive and unlabelled negative controls for all 4 Australian client-identifier rules (`au-tax-file-number`, `au-business-number`, `au-bank-account`, `au-medicare-number`) in `verify.yml`'s `betterleaks` step.
+- Attested answer-free benchmark schedules (`benchmarks/schedules.json`, `div7a-rates.json`, `medicare-levy-2025-26.json`), `drdebits_build bench schedules` and `bench calc`, `run.arm` (`bare`, `guide-only`, `guide-plus-calculator`) and separate `unanswered` versus `value_wrong` counts in `bench score` and `bench runs` (#406).
+- Practice exercise for checking earlier advice after a source change in `docs/authority-change-exercise.md` (#405).
+- Rustyard listing badge in `README.md` (#400).
 - A test that `CHANGELOG.md` has a heading for the `release_tag` of a published release in `src/data/metadata.yaml`, so a release cannot merge without its entry here (#398).
 - `FUT-007`, a behaviour test with a frozen prompt dated 18 December 2026, bringing the suite from 151 to 152: a user treats the minimum tax on discretionary trusts as applying to a 2026-27 estimate because the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026* (`C2026A00112`) and the *Income Tax Rates Amendment (Minimum Tax on Discretionary Trusts) Act 2026* (`C2026A00113`) received the Royal Assent on 2 December 2026, although the measure commences on 1 January 2027 and the minimum tax in Part 1 of Schedule 1 applies to assessments for income years starting on or after 1 July 2028. `FUT-006` stays unchanged (#397).
 
 ### Changed
+
+- `gate` tightens calculation reperformance from within 1 unit of the last decimal place to within half a unit (nearest rounding, including ties), blocking sub-cent and whole-dollar truncations such as `$100.00 + $0.009 = $100.00`, `$100 + $0.99 = $100` and `$500 / 3 = $166.66` as `ARITHMETIC_ERROR` so truncated sums cannot pass or enter `--facts` derived amounts, and displays operand decimal precision in mismatch diagnostics.
+- Pinned SonarCloud `import-coverage.yml` workflow and dropped the redundant push secrets scan on `main` (#396, #402, #403).
 
 - The source-currency workflow no longer opens a new issue for an upcoming change that an earlier report, open or closed, already listed, so a reviewed and closed report is not repeated while the change stays inside the 120-day window (#384). If the earlier reports cannot be listed, it reports every finding as new.
 - Moved the secrets scan to betterleaks 2.0.3 and `ryanduguid/release-policy` `secrets-scan` `v0.16.0`: rewrote `.gitleaks.toml` as `prefilter` and `filter` expressions, copied the `v0.16.0` rules to `.github/secrets-rules.toml` and moved the planted-credential check in `verify.yml` and the pre-commit hook to 2.0.3 (#392, #393).
