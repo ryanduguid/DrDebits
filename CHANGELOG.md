@@ -14,7 +14,7 @@ Tooling, calculation-gate precision, multi-turn behaviour test and attested benc
 
 ### Release scope and source-currency notices
 
-- **What v0.12.0 delivers:** half-unit `gate` calculation reperformance blocking sub-cent and whole-dollar truncations and per-calculation `"exact"` JSON flags (`#407`); `CLARIFY-001` as the first 3-turn clarifying-question behaviour test using `turns` and `FUT-007` bringing the suite to 153 (`#397`, `#407`); attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm`, `#406`); `docs/authority-change-exercise.md` (`#405`); runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (`#407`); `CHANGELOG.md` release-heading verification (`#398`); and CI/secrets-scanner updates (`#384`, `#392`, `#393`, `#396`, `#400`, `#402`, `#403`).
+- **What v0.12.0 delivers:** half-unit `gate` calculation reperformance blocking sub-cent and whole-dollar truncations and per-calculation `"exact"` JSON flags (`#407`); `CLARIFY-001` as the first 3-turn clarifying-question behaviour test using `turns` and `FUT-007` bringing the suite to 153 (`#397`, `#407`); attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm`, `#406`); `docs/authority-change-exercise.md` (`#405`); runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (`#407`); `CHANGELOG.md` release-heading verification (`#398`); the `README.md` Rustyard listing badge (`#400`) and benchmark README example fix (`#401`); and source-currency, `betterleaks` 2.0.3 and SonarCloud CI workflow updates (`#392`, `#393`, `#396`, `#399`, `#402`, `#403`).
 - **What v0.12.0 does not deliver:** no comprehensive guide-wide legal-source currency review or revalidation of unchanged statutory mappings was undertaken for this release, and no confirmed model evaluation covers v0.12.0 yet.
 - **Unchanged review metadata:** `sources_checked_at` (`2026-10-14T00:00:00+11:00`) and `review_due` (`2027-01-14`) remain unchanged.
 
@@ -31,14 +31,14 @@ Tooling, calculation-gate precision, multi-turn behaviour test and attested benc
 
 ### Changed
 
-- `gate` tightens calculation reperformance from within 1 unit of the last decimal place to within half a unit (nearest rounding, including ties), blocking sub-cent and whole-dollar truncations such as `$100.00 + $0.009 = $100.00`, `$100 + $0.99 = $100` and `$500 / 3 = $166.66` as `ARITHMETIC_ERROR` so truncated sums cannot pass or enter `--facts` derived amounts, and displays operand decimal precision in mismatch diagnostics.
+- `gate` tightens calculation reperformance from within 1 unit of the last decimal place to within half a unit (nearest rounding, including ties), blocking sub-cent and whole-dollar truncations such as `$100.00 + $0.009 = $100.00`, `$100 + $0.99 = $100` and `$500 / 3 = $166.66` as `ARITHMETIC_ERROR` so truncated sums cannot pass or enter `--facts` derived amounts, and displays operand decimal precision in mismatch diagnostics (#407).
 - Pinned SonarCloud `import-coverage.yml` workflow and dropped the redundant push secrets scan on `main` (#396, #402, #403).
-- The source-currency workflow no longer opens a new issue for an upcoming change that an earlier report, open or closed, already listed, so a reviewed and closed report is not repeated while the change stays inside the 120-day window (#384). If the earlier reports cannot be listed, it reports every finding as new.
+- The source-currency workflow no longer opens a new issue for an upcoming change that an earlier report, open or closed, already listed, so a reviewed and closed report is not repeated while the change stays inside the 120-day window (#399, fixing #384). If the earlier reports cannot be listed, it reports every finding as new.
 - Moved the secrets scan to betterleaks 2.0.3 and `ryanduguid/release-policy` `secrets-scan` `v0.16.0`: rewrote `.gitleaks.toml` as `prefilter` and `filter` expressions, copied the `v0.16.0` rules to `.github/secrets-rules.toml` and moved the planted-credential check in `verify.yml` and the pre-commit hook to 2.0.3 (#392, #393).
 
 ### Fixed
 
-- The `state-revenue-employment` benchmark README showed `answers` as an array, which `bench score` refuses ('the 'answers' key must hold an object'); its example now uses the object keyed by question ID that the scorer reads.
+- The `state-revenue-employment` benchmark README showed `answers` as an array, which `bench score` refuses ('the 'answers' key must hold an object'); its example now uses the object keyed by question ID that the scorer reads (#401).
 
 ## [v0.11.0] - 2026-12-19
 
