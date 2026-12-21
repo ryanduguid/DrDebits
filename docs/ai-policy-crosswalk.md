@@ -38,4 +38,6 @@ This page is supplier information. It does not show that a firm's policy or its 
 
 ## Running the checks
 
+Use the [authority change exercise](./authority-change-exercise.md) to check how reviewers handle conflicting dates, duplicate results, an inaccessible archive and 2 assistants that agree on the wrong answer.
+
 The builder's commands are in the README's [Gate each high-impact draft](../README.md#gate-each-high-impact-draft) section and in [MAINTENANCE.md](../MAINTENANCE.md). Run them from a trusted checkout of the approved release. A pass from any of them is not professional approval.
