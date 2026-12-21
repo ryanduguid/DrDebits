@@ -312,7 +312,7 @@ jobs:
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           # DrDebits ${TAG}
 
-          Draft release candidate for signed tag \`${TAG}\` (commit \`${COMMIT}\`). Verify every downloaded asset against \`SHA256SUMS\` (guide bundle) and \`drdebits_build-${TAG}-SHA256SUMS\` (standalone \`drdebits_build\` archives) and verify Sigstore attestations with \`gh attestation verify\` before publication.
+          Draft release candidate for signed tag \`${TAG}\` (commit \`${COMMIT}\`). Verify every downloaded asset against \`SHA256SUMS\` (guide bundle) and \`drdebits_build-${TAG}-SHA256SUMS\` (standalone \`drdebits_build\` archives) and verify Sigstore attestations with \`gh attestation verify <asset> --repo ryanduguid/DrDebits --signer-workflow ryanduguid/DrDebits/.github/workflows/release.yml\` before publication.
 
           ## Standalone \`drdebits_build\` archives
 

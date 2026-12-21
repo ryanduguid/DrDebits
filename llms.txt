@@ -18,7 +18,7 @@ The guide instructs models to remain within the professional boundary: a model a
 ## Docs
 
 - [DrDebits guide](https://github.com/ryanduguid/DrDebits/blob/main/drdebits.md): the normative guide, covering deployment and authority, source status, the data gate and intake, the mandatory workflow and stops, the TPB, APES 110 and AML/CTF control sets, and the output and workpaper contract.
-- [README](https://github.com/ryanduguid/DrDebits/blob/main/README.md): what the guide covers and how to install and load the approved bundle in Claude Code.
+- [README](https://github.com/ryanduguid/DrDebits/blob/main/README.md): what the guide covers, how to install and load the approved bundle in Claude Code, local `gate --receipt` unsigned SHA-256 integrity receipts and signed GitHub release verification (`gh release verify` and `gh attestation verify`).
 - [Behaviour tests](https://github.com/ryanduguid/DrDebits/blob/main/tests/behaviour-tests.md)
 - [Disclaimer](https://github.com/ryanduguid/DrDebits/blob/main/DISCLAIMER.md)
 

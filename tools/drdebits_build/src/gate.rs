@@ -3794,11 +3794,12 @@ pub struct Args {
     /// something).
     #[arg(long = "preserve-from")]
     preserve_from: Option<String>,
-    /// Write a deterministic SHA-256 attestation receipt JSON file to PATH
-    /// before emitting the report and returning PASS (0), BLOCK (1) or REVIEW
-    /// (3). Returns exit 2 if writing fails or PATH aliases the response, any
-    /// supplied input file or any loaded repository source file. Provides
-    /// deterministic integrity checking, not a digital signature.
+    /// Write a deterministic unsigned SHA-256 integrity receipt JSON file to
+    /// PATH before emitting the report and returning PASS (0), BLOCK (1) or
+    /// REVIEW (3). Returns exit 2 if writing fails or PATH aliases the
+    /// response, any supplied input file or any loaded repository source file.
+    /// Marks `signed: false` and `integrity_kind: "unsigned_sha256_digest"`;
+    /// provides deterministic integrity checking, not a digital signature.
     #[arg(long, value_name = "PATH")]
     receipt: Option<String>,
 }
@@ -4122,6 +4123,11 @@ fn build_receipt(
         (
             "tool_version".into(),
             Json::str_obj(env!("CARGO_PKG_VERSION")),
+        ),
+        ("signed".into(), Json::Bool(false)),
+        (
+            "integrity_kind".into(),
+            Json::str_obj("unsigned_sha256_digest"),
         ),
         ("verdict".into(), Json::str_obj(verdict)),
         ("exit_code".into(), Json::Int(BigInt::from(code))),

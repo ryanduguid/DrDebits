@@ -263,6 +263,8 @@ ambiguity for amounts already named in `--facts`, and the combined facts feed
 is not confined to `--root`; a missing, unreadable or malformed JSONL file stops
 the gate with exit 2.
 
+`--receipt PATH` writes a deterministic unsigned SHA-256 integrity receipt JSON file (`"signed": false`, `"integrity_kind": "unsigned_sha256_digest"`) binding the guide, policy, response, input manifest and report digests under domain `drdebits.gate.receipt.v1\0` before emitting the report and returning exit 0, 1 or 3. It refuses to overwrite the response, any supplied input file or any loaded repository source file (exit 2). A local receipt is an unsigned integrity digest for audit trails, not a digital signature or cryptographic attestation.
+
 #### Write-time `PreToolUse` hook
 
 Prompt instructions alone cannot keep ungrounded figures or broken arithmetic
@@ -388,7 +390,17 @@ DrDebits keeps its guide, tests, references and governance records in these file
 
 ## Integrity
 
-Pin the approved release tag, retrieve `SHA256SUMS` at that tag and verify each file's digest before use. The `DRDEBITS-END-…` marker on the guide's final line is a truncation check only, not tamper evidence.
+Pin the approved release tag, retrieve `SHA256SUMS` (guide bundle) and `drdebits_build-TAG-SHA256SUMS` (standalone `drdebits_build` archives) at that tag, verify each file's digest before use and verify the signed immutable release and Sigstore build provenance attestations with the GitHub CLI:
+
+```bash
+gh release verify TAG --repo ryanduguid/DrDebits
+gh attestation verify <asset> \
+  --repo ryanduguid/DrDebits \
+  --signer-workflow ryanduguid/DrDebits/.github/workflows/release.yml
+gh release verify-asset TAG <asset> --repo ryanduguid/DrDebits
+```
+
+The release workflow attests the 6 `drdebits_build` target archives, `drdebits_build-TAG-SHA256SUMS`, `SHA256SUMS` and `drdebits.md`. By contrast, `gate --receipt PATH` emits an unsigned local SHA-256 integrity receipt (`signed: false`) and the `DRDEBITS-END-…` marker on the guide's final line is a truncation check only; neither is a digital signature or tamper-proof attestation.
 
 ## Alternatives
 
