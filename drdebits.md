@@ -1,11 +1,11 @@
 ---
 title: DrDebits
-guide_version: 0.11.0
+guide_version: 0.12.0
 status: current
 jurisdiction: AU
 owner: Ryan Duguid
 canonical_repository: https://github.com/ryanduguid/DrDebits
-release_tag: v0.11.0
+release_tag: v0.12.0
 sources_checked_at: 2026-10-14T00:00:00+11:00
 review_due: 2027-01-14
 tasa_compilation: C2026C00441
@@ -32,23 +32,23 @@ apes_ai_alert_label: Technical Alert
 apes_ai_alert_date: 2025-10-31
 tpb_guidance_statement_count: 55
 tpb_library_index_count: 55
-guide_end_marker: DRDEBITS-END-v0.11.0
+guide_end_marker: DRDEBITS-END-v0.12.0
 ---
 
 # DrDebits
 
 > Australian tax-practice and accounting-ethics guardrails for LLM-assisted work
 >
-> Version: `0.11.0`
+> Version: `0.12.0`
 >
-> Release status: published; signed tag `v0.11.0`
+> Release status: published; signed tag `v0.12.0`
 >
 > Jurisdiction: Australia
 >
 > Sources last checked: `2026-10-14` (Australia/Sydney)
 
 The published evaluation records describe release 0.3.3; no confirmed model
-evaluation covers release 0.11.0 yet. Identify a committed revision by its
+evaluation covers release 0.12.0 yet. Identify a committed revision by its
 Git commit and guide version. For an uncommitted review, retain the base commit,
 complete diff and diff digest as well as the guide version; the base commit
 alone does not identify the changed guide.
@@ -176,6 +176,11 @@ Register metadata retrieved on 14 December 2026 identifies [AML/CTF Act compilat
 Register metadata retrieved on 20 October 2026 identified [Taxation Administration Act compilation `C2026C00468`](https://www.legislation.gov.au/C1953A00001/2026-10-01/text), Compilation No 227, current from 1 October 2026 and registered on 19 October 2026, incorporating Schedule 2 items 22 to 37, Schedule 7 item 15 and Schedule 8 items 1 to 3 of the *Treasury Laws Amendment (Strengthening Accountability for Tax Adviser Misconduct and Other Measures) Act 2026* and Schedule 1 item 10 of the *Treasury Laws Amendment (Tax Reform No. 2) Act 2026*, with substantive human review confirmed on 20 October 2026.
 
 Register metadata retrieved on 14 December 2026 identifies [Taxation Administration Act compilation `C2026C00516`](https://www.legislation.gov.au/C1953A00001/2026-11-27/text), Compilation No 228, current from 27 November 2026 and registered on 4 December 2026, with no unincorporated amendments. It incorporates Schedule 1 items 26 and 27 of the *Administrative and Judicial Review Legislation Amendment Act 2026*, which amend s 14ZZC (time for applying to the ART for review). Completion of substantive human review of the replacement compilation and affected guide controls was confirmed on 14 December 2026. The Taxation Administration Act pin has advanced and the existing wording is retained. The confirmation date does not advance the guide-wide source-check date or determine the version applicable to a particular client event. A registered amendment not yet in force, Schedule 4 items 98 to 101 of the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026*, amends ss 12-405 and 12A-110 in Schedule 1 from 1 January 2027. Human review of Schedule 4 items 98 to 101 was confirmed on 17 December 2026. Check the operative text again on 1 January 2027.
+
+### Release v0.12.0 scope and source-currency boundary
+
+- **What v0.12.0 delivers:** half-unit `gate` calculation reperformance blocking sub-cent and whole-dollar truncations, per-calculation `exact` flags in `gate --json`, `CLARIFY-001` as the first 3-turn `turns` behaviour test (153 cases with `FUT-007`, `#397`, `#407`), attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm`, `#406`), `docs/authority-change-exercise.md` (`#405`), runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (`#407`), `CHANGELOG.md` release-heading verification (`#398`), the `README.md` Rustyard badge (`#400`) and benchmark README fix (`#401`), and source-currency, `betterleaks` 2.0.3 and SonarCloud workflow updates (`#392`, `#393`, `#396`, `#399`, `#402`, `#403`).
+- **What v0.12.0 does not deliver:** no comprehensive guide-wide legal-source currency review or revalidation of unchanged statutory mappings was undertaken for this release. `sources_checked_at` (`2026-10-14T00:00:00+11:00`) and `review_due` (`2027-01-14`) remain unchanged, and no confirmed model evaluation covers v0.12.0 yet.
 
 ### Release v0.11.0 scope and source-currency boundary
 
@@ -750,6 +755,7 @@ Retrieve these files when a routing decision needs them. The `SHA256SUMS` file a
 
 | Version | Date | Status | Change |
 |---|---|---|---|
+| 0.12.0 | 2026-12-22 | Published | Tightens `gate` calculation reperformance from within 1 unit to within half a unit of the last decimal place (nearest rounding, including ties) so sub-cent and whole-dollar truncations block as `ARITHMETIC_ERROR` and stay out of `--facts` derived amounts, emits per-calculation `exact` booleans in `gate --json`, adds `CLARIFY-001` as the first 3-turn clarifying-question behaviour test using `turns` (bringing the suite to 153 with `FUT-007`, #397, #407), adds attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm` and `unanswered` vs `value_wrong` scoring, #406), adds `docs/authority-change-exercise.md` (#405), adds runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (#407), adds the `README.md` Rustyard badge (#400) and benchmark README example fix (#401), and records the `CHANGELOG.md` release-heading gate (#398) alongside source-currency (#399), `betterleaks` 2.0.3 and secrets-scan (#392, #393, #403) and SonarCloud (#396, #402) workflow updates. `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.12.0 yet. |
 | 0.11.0 | 2026-12-19 | Published | Adds CPI and statutory indexation behaviour tests (`YEAR-002` and `YEAR-003`, #387), latency tracking, difficulty slicing and the `state-revenue-employment` benchmark (#388), `drdebits_build audit-checklist` privacy and confidentiality audit presets (`app-1-7-adm`, `apes-110-confidentiality`, `tpb-gs55-disclosure` and `engagement-clause`), client engagement-letter AI disclosure elements in the data and privacy gate and the 6-platform signed standalone `drdebits_build` draft-release workflow (#389), signed-dollar calculation review flags (#386), measured SonarCloud coverage verification (#385) and the recorded December 2026 reviews of AML/CTF compilation `C2026C00520`, TAA compilation `C2026C00516` and AUSTRAC guidance (#383). `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.11.0 yet. |
 | 0.10.0 | 2026-12-11 | Published | Tooling, benchmark and workbook-controls release with explicit source-currency notices. What v0.10.0 delivers: workbook prompt-injection isolation across visible, hidden and very-hidden worksheets, comments, defined names, metadata, formulas, Power Query and external connections, Python in Excel (`=PY(...)` / `xl()`) remote cloud computation privacy and reproducibility controls, deterministic commentary and reconciliation validation boundaries and 8 workbook behaviour tests (`EXCEL-001` to `EXCEL-008`, #367); zero-spend benchmark and verification guardrails including `bench estimate --budget-usd` with exact rational comparison, recorded incomplete-run handling (`MAX_CONSECUTIVE_ERRORS = 3`) with `bench compare` refusal and `bench runs` visibility, offline 6-strategy adversarial `bench selftest`, `gate --receipt <PATH>` deterministic SHA-256 attestation (`drdebits.gate.receipt.v1`) and 6 synthetic benign-boundary `PROCEED_DRAFT_ONLY` behaviour cases (`BENIGN-001` to `BENIGN-006`, bringing the suite to 143, #368); and dependency and action pin updates (`ryanduguid/release-policy` `secrets-scan` `v0.7.0`, `taiki-e/install-action` `v2.90.12`, `clap` `4.6.10`, `sha2` `0.11.3` and `windows-sys` `0.101.0`, #364, #365). What v0.10.0 does not deliver: no comprehensive legal-source currency review or revalidation of existing statutory mappings was undertaken for this release. The targeted workbook controls introduce limited application guidance based on existing professional and privacy obligations, but do not establish currency of the affected statutory compilations or AUSTRAC guidance, and do not complete the overdue monthly AUSTRAC guidance review. `#367` and `#368` are workbook-boundary, benchmark and software-integrity controls and do not establish legal currency. SOURCE CURRENCY NOT CONFIRMED: pinned *Taxation Administration Act 1953* compilation `C2026C00468` (Compilation No 227) is superseded by amendments commencing 27 November 2026 (`C2026A00110`, Schedule 1 items 26–27, *Administrative and Judicial Review Legislation Amendment Act 2026*; no compilation yet); pinned *Anti-Money Laundering and Counter-Terrorism Financing Act 2006* compilation `C2026C00447` (Compilation No 63) is superseded by amendments commencing 27 November 2026 (`C2026A00106`, Schedule 3 items 1–67, *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026*; no compilation yet); replacement material has not received substantive human legal review, and the guide must not be treated as confirming the current legal position for the affected material. The monthly AUSTRAC guidance review has been overdue since 26 November 2026, remains outstanding, and AUSTRAC guidance currency is not confirmed (not rolled into the 14 January 2027 general review date). `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged. No confirmed model evaluation covers this release yet. |
 | 0.9.0 | 2026-12-08 | Published | Tooling and control-plane release with explicit source-currency notices. What v0.9.0 delivers: fail-closed two-phase staging, interactive human grant approval, pre-dispatch fencing, settlement and crash recovery (`stage`, `grant`, `fence`, `settle`, `recover`), ledger-agent control matrix, deterministic calculation boundary and `Check llms.txt` workflow (#360); `gate --facts-from` JSONL tool-result harvesting (#359); `gate --preserve-from` amount and citation preservation (#340); `gate --client-context` (#336) and tighter operator/scale-word blocking (#324); Puritanical cuts, gate/bench hot-path optimisations and host execution controls (#362); multi-turn behaviour cases (`turns`, #341), 16 additional behaviour tests bringing the suite to 129 (#333, #334, #360) and vendor checklist questions VA-48 to VA-52 (#334); `bench score --pass-k`, `bench compare --usage` and topic checking (#337, #339, #329); Rust 1.100, `release-policy` verification/CodeQL/commit-msg gates, Rust docs-only CI gate, zizmor workflow audit, 100% patch Codecov and recorded TASR Compilation 6 (#318 to #358). What v0.9.0 does not deliver: no substantive legal-source review, no updated statutory interpretations, no confirmation that superseded compilations remain suitable, and no completion of the overdue monthly AUSTRAC guidance review. `#340`, `#359` and `#360` are software integrity and control-plane mechanisms and do not establish legal currency. SOURCE CURRENCY NOT CONFIRMED: pinned *Taxation Administration Act 1953* compilation `C2026C00468` (Compilation No 227) is superseded by amendments commencing 27 November 2026 (`C2026A00110`, Schedule 1 items 26–27, *Administrative and Judicial Review Legislation Amendment Act 2026*; no compilation yet); pinned *Anti-Money Laundering and Counter-Terrorism Financing Act 2006* compilation `C2026C00447` (Compilation No 63) is superseded by amendments commencing 27 November 2026 (`C2026A00106`, Schedule 3 items 1–67, *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026*; no compilation yet); replacement material has not received substantive human legal review, and the guide must not be treated as confirming the current legal position for the affected material. The monthly AUSTRAC guidance review has been overdue since 26 November 2026, remains outstanding, and AUSTRAC guidance currency is not confirmed (not rolled into the 14 January 2027 general review date). `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged. No confirmed model evaluation covers this release yet. |
@@ -765,4 +771,4 @@ Retrieve these files when a routing decision needs them. The `SHA256SUMS` file a
 | 0.2.0-draft | 2026-08-16 | Published draft | Added APES 220, the TAA 1953 Sch 1 penalty and safe-harbour layer and an AML/CTF control set; added a low-impact proportionality lane; release integrity now rests on `SHA256SUMS` digests with the end marker demoted to a truncation check; behaviour tests, TPB catalogue, APES 110 map and maintenance protocol split into separate files; added PROP-001 and AML-001 behaviour tests. |
 | 0.1.0-draft | 2026-08-16 | Published draft | Initial source-backed guide; 55-statement TPB catalogue; APES 110 July 2025 mapping; AI, tax-planning, NOCLAR, privacy and independence controls; original DrDebits prose licensed under CC BY 4.0. |
 
-DRDEBITS-END-v0.11.0
+DRDEBITS-END-v0.12.0
