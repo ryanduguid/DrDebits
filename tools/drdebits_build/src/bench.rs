@@ -906,12 +906,11 @@ fn eval_levy_adjustment(
 
 /// The value a key's rule gives, or `None` for a key not recomputed here.
 fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
-    let fail = || format!("{}: the rule cannot be worked", key.id);
-    let schedule = || tables.schedule.as_ref().ok_or_else(fail);
+    let failed = format!("{}: the rule cannot be worked", key.id);
     Ok(match &key.rule {
         Rule::Source => None,
         Rule::BusinessDays(terms) => {
-            let calendar = tables.calendar.as_ref().ok_or_else(fail)?;
+            let calendar = tables.calendar.as_ref().ok_or(failed)?;
             eval_business_days(calendar, terms, &key.id)?
         }
         Rule::Myr {
@@ -920,7 +919,7 @@ fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
             years,
             places,
         } => Some(gate::decimal(
-            &myr(principal, rate, *years).ok_or_else(fail)?,
+            &myr(principal, rate, *years).ok_or(failed)?,
             *places,
         )),
         Rule::Shortfall {
@@ -936,7 +935,7 @@ fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
             offsets,
             children,
         } => Some(eval_withholding(
-            schedule()?,
+            tables.schedule.as_ref().ok_or(failed)?,
             scale,
             *period,
             earnings,
@@ -950,7 +949,7 @@ fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
             earnings,
             children,
         } => Some(eval_levy_adjustment(
-            schedule()?,
+            tables.schedule.as_ref().ok_or(failed)?,
             scale,
             *period,
             earnings,
