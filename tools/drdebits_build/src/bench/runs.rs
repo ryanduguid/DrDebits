@@ -17,10 +17,10 @@
 
 use num_bigint::BigInt;
 
+use super::calc;
 use super::{
-    Cited, Difficulty, EXIT_OK, Key, Scored, Value, calc::is_sha256_hex, difficulty_json,
-    family_json, load_keys, once_each, percent, price, rate_lines, rates_json, ratio, read_answers,
-    score, text,
+    Cited, Difficulty, EXIT_OK, Key, Scored, Value, difficulty_json, family_json, load_keys,
+    once_each, percent, price, rate_lines, rates_json, ratio, read_answers, score, text,
 };
 use crate::evals::json_int;
 use crate::gate::{self, Q};
@@ -52,6 +52,7 @@ impl Arm {
         }
     }
 
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Arm::Bare => "bare",
@@ -118,6 +119,26 @@ impl RunRecord {
     }
 }
 
+fn parse_arm_and_schedules(run: &Json, at: &str) -> Result<(Option<Arm>, Option<String>), String> {
+    let arm = match run.get("arm") {
+        None => None,
+        Some(_) => Some(Arm::parse(text(run, "arm", at)?).map_err(|e| format!("{at}: {e}"))?),
+    };
+    let schedules_sha256 = match run.get("schedules_sha256") {
+        None => None,
+        Some(_) => {
+            let digest = text(run, "schedules_sha256", at)?;
+            if !calc::is_sha256_hex(digest) {
+                return Err(format!(
+                    "{at}: schedules_sha256 must be 64 lowercase hex characters"
+                ));
+            }
+            Some(digest.to_string())
+        }
+    };
+    Ok((arm, schedules_sha256))
+}
+
 /// Read an answers file's optional `run` object. Rates need both token
 /// counts; a recorded `cost_usd` stands alone and cannot sit beside rates.
 pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
@@ -145,22 +166,7 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
             name => Some(name.to_string()),
         },
     };
-    let arm = match run.get("arm") {
-        None => None,
-        Some(_) => Some(Arm::parse(text(run, "arm", at)?).map_err(|e| format!("{at}: {e}"))?),
-    };
-    let schedules_sha256 = match run.get("schedules_sha256") {
-        None => None,
-        Some(_) => {
-            let digest = text(run, "schedules_sha256", at)?;
-            if !is_sha256_hex(digest) {
-                return Err(format!(
-                    "{at}: schedules_sha256 must be 64 lower-case hex characters"
-                ));
-            }
-            Some(digest.to_string())
-        }
-    };
+    let (arm, schedules_sha256) = parse_arm_and_schedules(run, at)?;
     let tokens = |field: &str| {
         run.get(field)
             .map(|v| {
@@ -404,10 +410,20 @@ pub struct RunsReport {
 struct Group<'a> {
     label: String,
     arm: Option<Arm>,
+    schedules_sha256: Option<String>,
     by_model: bool,
     files: Vec<&'a str>,
     scored: Vec<Vec<Scored>>,
     records: Vec<Option<RunRecord>>,
+}
+
+fn value_counts(scored: &[Vec<Scored>]) -> (usize, usize, usize) {
+    let count = |v: Value| scored.iter().flatten().filter(|s| s.value == v).count();
+    (
+        count(Value::Correct),
+        count(Value::Wrong),
+        count(Value::Unanswered),
+    )
 }
 
 fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
@@ -420,12 +436,7 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
         .collect();
     let strict_passed: usize = strict_per_repeat.iter().sum();
     let criteria_met: usize = g.scored.iter().flatten().map(criteria).sum();
-    let count_val = |v: Value| g.scored.iter().flatten().filter(|s| s.value == v).count();
-    let (value_correct, value_wrong, unanswered) = (
-        count_val(Value::Correct),
-        count_val(Value::Wrong),
-        count_val(Value::Unanswered),
-    );
+    let (value_correct, value_wrong, unanswered) = value_counts(&g.scored);
     let unstable = keys
         .iter()
         .enumerate()
@@ -439,18 +450,7 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
         })
         .collect();
     let records: Vec<&RunRecord> = g.records.iter().flatten().collect();
-    let schedules_sha256 = if records.len() == n {
-        let first = records.first().and_then(|r| r.schedules_sha256.as_deref());
-        first
-            .filter(|h| {
-                records
-                    .iter()
-                    .all(|r| r.schedules_sha256.as_deref() == Some(*h))
-            })
-            .map(str::to_string)
-    } else {
-        None
-    };
+    let schedules_sha256 = g.schedules_sha256.clone();
     let tokens = if records.len() == n {
         records.iter().try_fold((0u64, 0u64), |(i, o), r| {
             Some((
@@ -544,19 +544,24 @@ pub fn summarise(keys: &[Key], files: &[(String, Json)]) -> Result<RunsReport, S
         let record = read_run(answers).map_err(|e| format!("{e} ({path})"))?;
         let model = record.as_ref().and_then(|r| r.model.clone());
         let arm = record.as_ref().and_then(|r| r.arm);
+        let schedules_sha256 = record.as_ref().and_then(|r| r.schedules_sha256.clone());
         // Only a recorded model merges files: a path-labelled file stays its
         // own condition even when another file's model has the same text.
-        // Files with distinct `run.arm` values stay separate conditions.
+        // Files with distinct `run.arm` or `run.schedules_sha256` values stay
+        // separate conditions.
         let by_model = model.is_some();
         let label = match (model, arm) {
             (Some(m), Some(a)) => format!("{m} [{}]", a.as_str()),
             (Some(m), None) => m,
             (None, _) => path.clone(),
         };
-        match groups
-            .iter_mut()
-            .find(|g| by_model && g.by_model && g.arm == arm && g.label == label)
-        {
+        match groups.iter_mut().find(|g| {
+            by_model
+                && g.by_model
+                && g.arm == arm
+                && g.schedules_sha256 == schedules_sha256
+                && g.label == label
+        }) {
             Some(g) => {
                 g.files.push(path.as_str());
                 g.scored.push(scored);
@@ -565,6 +570,7 @@ pub fn summarise(keys: &[Key], files: &[(String, Json)]) -> Result<RunsReport, S
             None => groups.push(Group {
                 label,
                 arm,
+                schedules_sha256,
                 by_model,
                 files: vec![path.as_str()],
                 scored: vec![scored],

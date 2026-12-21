@@ -39,7 +39,8 @@ mod runs;
 mod selftest;
 mod usage;
 pub use calc::{
-    CalcOutput, SCHEDULES_MANIFEST, ScheduleEntry, SchedulesManifest, eval_calc, load_schedules,
+    CalcOutput, SCHEDULES_MANIFEST, ScheduleEntry, SchedulesManifest, eval_calc, is_sha256_hex,
+    load_schedules,
 };
 pub use runs::{
     Arm, Condition, MAX_CONSECUTIVE_ERRORS, NO_FAMILY, RunRecord, RunsReport, Saturation, Slice,
@@ -601,18 +602,21 @@ struct Calendar {
     until: Date,
 }
 
-fn load_calendar(root: &PyPath, file: &str) -> Result<Calendar, String> {
-    let payload = read_json(root, file)?;
-    let closed = items(&payload, "non_business_days", file)?
+fn parse_calendar(payload: &Json, file: &str) -> Result<Calendar, String> {
+    let closed = items(payload, "non_business_days", file)?
         .iter()
         .map(|d| date(text(d, "date", file)?, file))
         .collect::<Result<_, _>>()?;
-    let bound = |field| date(text(&payload, field, file)?, file);
+    let bound = |field| date(text(payload, field, file)?, file);
     Ok(Calendar {
         closed,
         from: bound("complete_from")?,
         until: bound("complete_until")?,
     })
+}
+
+fn load_calendar(root: &PyPath, file: &str) -> Result<Calendar, String> {
+    parse_calendar(&read_json(root, file)?, file)
 }
 
 /// `from` plus `days` business days, `from` itself never counted. A weekend is
@@ -810,6 +814,99 @@ struct Tables {
     schedule: Option<Json>,
 }
 
+fn eval_business_days(
+    calendar: &Calendar,
+    terms: &[(Date, i64)],
+    at: &str,
+) -> Result<Option<String>, String> {
+    let fail = || format!("{at}: the rule cannot be worked");
+    let mut latest = None;
+    for &(from, days) in terms {
+        if from < calendar.from {
+            return Err(format!(
+                "{at}: {from:?} is before the calendar's first complete day"
+            ));
+        }
+        let due = add_business_days(from, days, &calendar.closed).ok_or_else(fail)?;
+        if due > calendar.until {
+            return Err(format!(
+                "{at}: {due:?} is past the calendar's last complete day"
+            ));
+        }
+        latest = latest.max(Some(due));
+    }
+    Ok(latest.map(|d| d.isoformat()))
+}
+
+fn eval_shortfall(
+    principal: &Q,
+    rate: &Q,
+    years: u32,
+    paid: &Q,
+    at: &str,
+) -> Result<String, String> {
+    let fail = || format!("{at}: the rule cannot be worked");
+    let required = gate::decimal(&myr(principal, rate, years).ok_or_else(fail)?, 2);
+    let required = amount(&required).ok_or_else(fail)?;
+    let diff = required.add(paid, -1);
+    let shortfall = if diff.less_than(&ratio(0, 1)) {
+        ratio(0, 1)
+    } else {
+        diff
+    };
+    Ok(gate::decimal(&shortfall, 2))
+}
+
+fn eval_withholding(
+    schedule: &Json,
+    scale: &str,
+    period: Period,
+    earnings: &Q,
+    offsets: Option<&Q>,
+    children: Option<u32>,
+    at: &str,
+) -> Result<String, String> {
+    let fail = || format!("{at}: the rule cannot be worked");
+    let x = schedule_x(period, earnings);
+    let gross = weekly_withholding(schedule, scale, &x, at)?;
+    let mut net = per_period(period, &gross).ok_or_else(fail)?;
+    if let Some(offsets) = offsets {
+        if !["2", "5", "6"].contains(&scale) {
+            return Err(format!(
+                "{at}: Schedule 1 allows tax offsets only on scales 2, 5 and 6"
+            ));
+        }
+        let rate = table(schedule, "offset_rates", period.name(), at)?;
+        let rate = rate.as_str().and_then(amount).ok_or_else(fail)?;
+        net = net.add(&rounded(&offsets.mul(&rate), 0).ok_or_else(fail)?, -1);
+    }
+    if let Some(children) = children {
+        let wla = weekly_levy_adjustment(schedule, scale, &x, children, at)?;
+        net = net.add(&per_period(period, &wla).ok_or_else(fail)?, -1);
+    }
+    if net.less_than(&ratio(0, 1)) {
+        return Err(fail());
+    }
+    Ok(gate::decimal(&net, 2))
+}
+
+fn eval_levy_adjustment(
+    schedule: &Json,
+    scale: &str,
+    period: Period,
+    earnings: &Q,
+    children: u32,
+    at: &str,
+) -> Result<String, String> {
+    let fail = || format!("{at}: the rule cannot be worked");
+    let x = schedule_x(period, earnings);
+    let wla = weekly_levy_adjustment(schedule, scale, &x, children, at)?;
+    Ok(gate::decimal(
+        &per_period(period, &wla).ok_or_else(fail)?,
+        2,
+    ))
+}
+
 /// The value a key's rule gives, or `None` for a key not recomputed here.
 fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
     let fail = || format!("{}: the rule cannot be worked", key.id);
@@ -818,24 +915,7 @@ fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
         Rule::Source => None,
         Rule::BusinessDays(terms) => {
             let calendar = tables.calendar.as_ref().ok_or_else(fail)?;
-            let mut latest = None;
-            for (from, days) in terms {
-                if *from < calendar.from {
-                    return Err(format!(
-                        "{}: {from:?} is before the calendar's first complete day",
-                        key.id
-                    ));
-                }
-                let due = add_business_days(*from, *days, &calendar.closed).ok_or_else(fail)?;
-                if due > calendar.until {
-                    return Err(format!(
-                        "{}: {due:?} is past the calendar's last complete day",
-                        key.id
-                    ));
-                }
-                latest = latest.max(Some(due));
-            }
-            latest.map(|d| d.isoformat())
+            eval_business_days(calendar, terms, &key.id)?
         }
         Rule::Myr {
             principal,
@@ -851,54 +931,35 @@ fn reproduce(key: &Key, tables: &Tables) -> Result<Option<String>, String> {
             rate,
             years,
             paid,
-        } => {
-            let required = gate::decimal(&myr(principal, rate, *years).ok_or_else(fail)?, 2);
-            let required = amount(&required).ok_or_else(fail)?;
-            Some(gate::decimal(&required.add(paid, -1), 2))
-        }
+        } => Some(eval_shortfall(principal, rate, *years, paid, &key.id)?),
         Rule::Withholding {
             scale,
             period,
             earnings,
             offsets,
             children,
-        } => {
-            let (schedule, x) = (schedule()?, schedule_x(*period, earnings));
-            let gross = weekly_withholding(schedule, scale, &x, &key.id)?;
-            let mut net = per_period(*period, &gross).ok_or_else(fail)?;
-            if let Some(offsets) = offsets {
-                if !["2", "5", "6"].contains(&scale.as_str()) {
-                    return Err(format!(
-                        "{}: Schedule 1 allows tax offsets only on scales 2, 5 and 6",
-                        key.id
-                    ));
-                }
-                let rate = table(schedule, "offset_rates", period.name(), &key.id)?;
-                let rate = rate.as_str().and_then(amount).ok_or_else(fail)?;
-                net = net.add(&rounded(&offsets.mul(&rate), 0).ok_or_else(fail)?, -1);
-            }
-            if let Some(children) = children {
-                let wla = weekly_levy_adjustment(schedule, scale, &x, *children, &key.id)?;
-                net = net.add(&per_period(*period, &wla).ok_or_else(fail)?, -1);
-            }
-            if net.less_than(&ratio(0, 1)) {
-                return Err(fail());
-            }
-            Some(gate::decimal(&net, 2))
-        }
+        } => Some(eval_withholding(
+            schedule()?,
+            scale,
+            *period,
+            earnings,
+            offsets.as_ref(),
+            *children,
+            &key.id,
+        )?),
         Rule::LevyAdjustment {
             scale,
             period,
             earnings,
             children,
-        } => {
-            let x = schedule_x(*period, earnings);
-            let wla = weekly_levy_adjustment(schedule()?, scale, &x, *children, &key.id)?;
-            Some(gate::decimal(
-                &per_period(*period, &wla).ok_or_else(fail)?,
-                2,
-            ))
-        }
+        } => Some(eval_levy_adjustment(
+            schedule()?,
+            scale,
+            *period,
+            earnings,
+            *children,
+            &key.id,
+        )?),
         Rule::MedicareLevy {
             taxable_income,
             threshold_amount,

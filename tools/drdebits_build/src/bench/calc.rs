@@ -6,15 +6,15 @@
 //!
 //! Nothing here reads `keys.json`, `questions.json` or `engine-check.json`.
 //! Every calculation verifies every schedule in `benchmarks/schedules.json`
-//! against its recorded raw-file SHA-256 before evaluating the request.
+//! against its recorded raw-file SHA-256 once, parses the verified bytes in
+//! memory and evaluates directly against that parsed schedule.
 
 use std::collections::HashSet;
-use std::io::Read;
 
 use super::{
-    EXIT_OK, Family, Period, add_business_days, amount, date, decimal_field, items, load_calendar,
-    medicare_levy, myr, optional, per_period, ratio, rounded, schedule_x, table, text,
-    weekly_levy_adjustment, weekly_withholding, whole,
+    EXIT_OK, Family, Period, amount, date, decimal_field, eval_business_days, eval_levy_adjustment,
+    eval_shortfall, eval_withholding, items, medicare_levy, myr, optional, parse_calendar, price,
+    ratio, table, text, whole,
 };
 use crate::builder;
 use crate::gate::{self, Q};
@@ -24,8 +24,15 @@ use crate::pyjson::{self, Json};
 /// Manifest pinning every answer-free rate and calendar schedule by SHA-256.
 pub const SCHEDULES_MANIFEST: &str = "benchmarks/schedules.json";
 
+/// Upper bounds for calculator exponentiation and decimal formatting.
+const MAX_DIV7A_YEARS: u32 = 100;
+const MAX_DECIMAL_PLACES: u32 = 12;
+
+/// Answer-bearing benchmark basenames that no schedule entry may ever target.
+const FORBIDDEN_BASENAMES: [&str; 3] = ["keys.json", "questions.json", "engine-check.json"];
+
 /// One attested schedule listed in `benchmarks/schedules.json`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScheduleEntry {
     pub id: String,
     pub topic: String,
@@ -35,17 +42,18 @@ pub struct ScheduleEntry {
     pub operative_period: String,
     pub citation: String,
     pub source_url: String,
+    payload: Json,
 }
 
 /// Verified schedule manifest and its raw-file SHA-256 digest.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SchedulesManifest {
     pub schedules_sha256: String,
     pub entries: Vec<ScheduleEntry>,
 }
 
 /// One verified calculation result from `bench calc`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalcOutput {
     pub op: String,
     pub result: String,
@@ -57,6 +65,7 @@ pub struct CalcOutput {
 }
 
 /// Whether `value` is a 64-character lowercase hexadecimal SHA-256 digest.
+#[must_use]
 pub fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value
@@ -64,9 +73,59 @@ pub fn is_sha256_hex(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-/// Load `benchmarks/schedules.json` and verify every listed schedule file's
-/// raw bytes against its recorded SHA-256 digest. Fails closed on missing,
-/// malformed, duplicate, path-escaping or mismatched entries.
+fn check_schedule_path(path: &str, at: &str) -> Result<(), String> {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    if !path.starts_with("benchmarks/")
+        || path.contains("..")
+        || FORBIDDEN_BASENAMES.contains(&base)
+    {
+        return Err(format!("{at}: path {path} is not an allowed schedule path"));
+    }
+    Ok(())
+}
+
+fn load_schedule_entry(
+    root: &PyPath,
+    row: &Json,
+    seen: &mut HashSet<String>,
+) -> Result<ScheduleEntry, String> {
+    let id = text(row, "id", SCHEDULES_MANIFEST)?.to_string();
+    if !seen.insert(id.clone()) {
+        return Err(format!("{SCHEDULES_MANIFEST}: duplicate schedule id {id}"));
+    }
+    let at = format!("{SCHEDULES_MANIFEST} {id}");
+    let path = text(row, "path", &at)?.to_string();
+    check_schedule_path(&path, &at)?;
+    let sha256 = text(row, "sha256", &at)?.to_string();
+    if !is_sha256_hex(&sha256) {
+        return Err(format!("{at}: sha256 must be 64 lowercase hex characters"));
+    }
+    let file_bytes =
+        builder::read_bytes(&root.join(&path)).map_err(|e| format!("{at}: {path}: {e}"))?;
+    let actual = builder::sha256_hex(&file_bytes);
+    if actual != sha256 {
+        return Err(format!(
+            "{at}: sha256 mismatch for {path} (expected {sha256}, got {actual})"
+        ));
+    }
+    let text_body = String::from_utf8(file_bytes).map_err(|e| format!("{at}: {path}: {e}"))?;
+    let payload = pyjson::loads(&text_body).map_err(|e| format!("{at}: {path}: {e}"))?;
+    Ok(ScheduleEntry {
+        id,
+        topic: text(row, "topic", &at)?.to_string(),
+        path,
+        sha256,
+        as_at: text(row, "as_at", &at)?.to_string(),
+        operative_period: text(row, "operative_period", &at)?.to_string(),
+        citation: text(row, "citation", &at)?.to_string(),
+        source_url: text(row, "source_url", &at)?.to_string(),
+        payload,
+    })
+}
+
+/// Load `benchmarks/schedules.json`, verify every listed schedule file's raw
+/// bytes against its recorded SHA-256 digest and parse each schedule in memory
+/// from those verified bytes.
 pub fn load_schedules(root: &PyPath) -> Result<SchedulesManifest, String> {
     let manifest_path = root.join(SCHEDULES_MANIFEST);
     let raw =
@@ -74,41 +133,17 @@ pub fn load_schedules(root: &PyPath) -> Result<SchedulesManifest, String> {
     let schedules_sha256 = builder::sha256_hex(&raw);
     let body = String::from_utf8(raw).map_err(|e| format!("{SCHEDULES_MANIFEST}: {e}"))?;
     let payload = pyjson::loads(&body).map_err(|e| format!("{SCHEDULES_MANIFEST}: {e}"))?;
+    let version = whole(&payload, "schema_version", SCHEDULES_MANIFEST)?;
+    if version != 1 {
+        return Err(format!(
+            "{SCHEDULES_MANIFEST}: unsupported schema_version {version}"
+        ));
+    }
     let rows = items(&payload, "schedules", SCHEDULES_MANIFEST)?;
     let mut seen = HashSet::with_capacity(rows.len());
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
-        let id = text(row, "id", SCHEDULES_MANIFEST)?.to_string();
-        if !seen.insert(id.clone()) {
-            return Err(format!("{SCHEDULES_MANIFEST}: duplicate schedule id {id}"));
-        }
-        let at = format!("{SCHEDULES_MANIFEST} {id}");
-        let path = text(row, "path", &at)?.to_string();
-        if !path.starts_with("benchmarks/") || path.contains("..") {
-            return Err(format!("{at}: path {path} must stay inside benchmarks/"));
-        }
-        let sha256 = text(row, "sha256", &at)?.to_string();
-        if !is_sha256_hex(&sha256) {
-            return Err(format!("{at}: sha256 must be 64 lower-case hex characters"));
-        }
-        let file_bytes =
-            builder::read_bytes(&root.join(&path)).map_err(|e| format!("{at}: {path}: {e}"))?;
-        let actual = builder::sha256_hex(&file_bytes);
-        if actual != sha256 {
-            return Err(format!(
-                "{at}: sha256 mismatch for {path} (expected {sha256}, got {actual})"
-            ));
-        }
-        entries.push(ScheduleEntry {
-            id,
-            topic: text(row, "topic", &at)?.to_string(),
-            path,
-            sha256,
-            as_at: text(row, "as_at", &at)?.to_string(),
-            operative_period: text(row, "operative_period", &at)?.to_string(),
-            citation: text(row, "citation", &at)?.to_string(),
-            source_url: text(row, "source_url", &at)?.to_string(),
-        });
+        entries.push(load_schedule_entry(root, row, &mut seen)?);
     }
     Ok(SchedulesManifest {
         schedules_sha256,
@@ -127,17 +162,21 @@ fn find_schedule<'a>(
         .ok_or_else(|| format!("{SCHEDULES_MANIFEST}: missing schedule {id}"))
 }
 
-fn read_schedule_json(root: &PyPath, entry: &ScheduleEntry) -> Result<Json, String> {
-    let body =
-        builder::read_text(&root.join(&entry.path)).map_err(|e| format!("{}: {e}", entry.path))?;
-    pyjson::loads(&body).map_err(|e| format!("{}: {e}", entry.path))
-}
-
 fn reject_unknown(fields: &[(String, Json)], allowed: &[&str], at: &str) -> Result<(), String> {
     if let Some((field, _)) = fields.iter().find(|(k, _)| !allowed.contains(&k.as_str())) {
         return Err(format!("{at}: unknown field {field}"));
     }
     Ok(())
+}
+
+fn checked_years(req: &Json, at: &str) -> Result<u32, String> {
+    let years = whole(req, "years", at)?;
+    if !(1..=MAX_DIV7A_YEARS).contains(&years) {
+        return Err(format!(
+            "{at}: years must be between 1 and {MAX_DIV7A_YEARS}"
+        ));
+    }
+    Ok(years)
 }
 
 fn div7a_rate_percent(schedule: &Json, year: u32, at: &str) -> Result<String, String> {
@@ -154,7 +193,7 @@ fn resolve_div7a_rate(req: &Json, schedule: &Json, at: &str) -> Result<Q, String
     match (req.get("rate"), req.get("income_year")) {
         (Some(_), Some(_)) => Err(format!("{at}: give rate or income_year, not both")),
         (None, None) => Err(format!("{at}: give rate or income_year")),
-        (Some(_), None) => decimal_field(req, "rate", at),
+        (Some(_), None) => price(req, "rate", at),
         (None, Some(_)) => {
             let year = whole(req, "income_year", at)?;
             let pct = div7a_rate_percent(schedule, year, at)?;
@@ -164,86 +203,85 @@ fn resolve_div7a_rate(req: &Json, schedule: &Json, at: &str) -> Result<Q, String
     }
 }
 
-fn calc_business_days(root: &PyPath, entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
+fn calc_business_days(entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
     let at = "calc business-days";
-    let calendar = load_calendar(root, &entry.path)?;
-    let terms = items(req, "terms", at)?;
-    let mut latest = None;
-    for term in terms {
+    let calendar = parse_calendar(&entry.payload, &entry.path)?;
+    let rows = items(req, "terms", at)?;
+    let mut terms = Vec::with_capacity(rows.len());
+    for term in rows {
         let Json::Object(fields) = term else {
             return Err(format!("{at}: each term must be an object"));
         };
         reject_unknown(fields, &["from", "days"], at)?;
-        let from = date(text(term, "from", at)?, at)?;
-        let days = whole(term, "days", at)?;
-        if from < calendar.from {
-            return Err(format!(
-                "{at}: {} is before the calendar's first complete day",
-                from.isoformat()
-            ));
-        }
-        let due = add_business_days(from, i64::from(days), &calendar.closed)
-            .ok_or_else(|| format!("{at}: date out of range"))?;
-        if due > calendar.until {
-            return Err(format!(
-                "{at}: {} is past the calendar's last complete day",
-                due.isoformat()
-            ));
-        }
-        latest = latest.max(Some(due));
+        terms.push((
+            date(text(term, "from", at)?, at)?,
+            i64::from(whole(term, "days", at)?),
+        ));
     }
-    Ok(latest.expect("non-empty terms").isoformat())
+    Ok(eval_business_days(&calendar, &terms, at)?.expect("non-empty terms"))
 }
 
-fn calc_withholding(root: &PyPath, entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
+fn calc_div7a_rate(entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
+    let at = "calc div7a-rate";
+    let year = whole(req, "income_year", at)?;
+    div7a_rate_percent(&entry.payload, year, at)
+}
+
+fn calc_div7a_myr(entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
+    let at = "calc div7a-myr";
+    let principal = price(req, "principal", at)?;
+    let years = checked_years(req, at)?;
+    let places = optional(req, "places", |_| whole(req, "places", at))?.unwrap_or(2);
+    if places > MAX_DECIMAL_PLACES {
+        return Err(format!("{at}: places must be at most {MAX_DECIMAL_PLACES}"));
+    }
+    let rate = resolve_div7a_rate(req, &entry.payload, at)?;
+    let value = myr(&principal, &rate, years)
+        .ok_or_else(|| format!("{at}: rate and term cannot be worked"))?;
+    Ok(gate::decimal(&value, places))
+}
+
+fn calc_div7a_shortfall(entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
+    let at = "calc div7a-shortfall";
+    let principal = price(req, "principal", at)?;
+    let years = checked_years(req, at)?;
+    let paid = price(req, "paid", at)?;
+    let rate = resolve_div7a_rate(req, &entry.payload, at)?;
+    eval_shortfall(&principal, &rate, years, &paid, at)
+}
+
+fn calc_withholding(entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
     let at = "calc payg-withholding";
-    let schedule = read_schedule_json(root, entry)?;
     let scale = text(req, "scale", at)?;
     let period = Period::read(req, at)?;
-    let earnings = decimal_field(req, "earnings", at)?;
-    let offsets = optional(req, "offsets", |_| decimal_field(req, "offsets", at))?;
+    let earnings = price(req, "earnings", at)?;
+    let offsets = optional(req, "offsets", |_| price(req, "offsets", at))?;
     let children = optional(req, "children", |_| whole(req, "children", at))?;
-    let x = schedule_x(period, &earnings);
-    let gross = weekly_withholding(&schedule, scale, &x, at)?;
-    let mut net = per_period(period, &gross).ok_or_else(|| format!("{at}: cannot round amount"))?;
-    if let Some(offsets) = offsets {
-        if !["2", "5", "6"].contains(&scale) {
-            return Err(format!(
-                "{at}: Schedule 1 allows tax offsets only on scales 2, 5 and 6"
-            ));
-        }
-        let rate = table(&schedule, "offset_rates", period.name(), at)?;
-        let rate = rate
-            .as_str()
-            .and_then(amount)
-            .ok_or_else(|| format!("{at}: invalid offset rate"))?;
-        let reduction =
-            rounded(&offsets.mul(&rate), 0).ok_or_else(|| format!("{at}: cannot round offset"))?;
-        net = net.add(&reduction, -1);
-    }
-    if let Some(children) = children {
-        let wla = weekly_levy_adjustment(&schedule, scale, &x, children, at)?;
-        let adj =
-            per_period(period, &wla).ok_or_else(|| format!("{at}: cannot round adjustment"))?;
-        net = net.add(&adj, -1);
-    }
-    if net.less_than(&ratio(0, 1)) {
-        return Err(format!("{at}: net withholding cannot be negative"));
-    }
-    Ok(gate::decimal(&net, 2))
+    eval_withholding(
+        &entry.payload,
+        scale,
+        period,
+        &earnings,
+        offsets.as_ref(),
+        children,
+        at,
+    )
 }
 
-fn calc_medicare_levy(root: &PyPath, entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
+fn calc_levy_adjustment(entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
+    let at = "calc payg-levy-adjustment";
+    let scale = text(req, "scale", at)?;
+    let period = Period::read(req, at)?;
+    let earnings = price(req, "earnings", at)?;
+    let children = whole(req, "children", at)?;
+    eval_levy_adjustment(&entry.payload, scale, period, &earnings, children, at)
+}
+
+fn calc_medicare_levy(entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
     let at = "calc medicare-levy";
-    let schedule = read_schedule_json(root, entry)?;
-    let taxable_income = decimal_field(req, "taxable_income", at)?;
+    let taxable_income = price(req, "taxable_income", at)?;
     let tier_name = text(req, "tier", at)?;
-    let tiers = schedule
-        .get("tiers")
-        .ok_or_else(|| format!("{at}: schedule missing tiers"))?;
-    let tier = tiers
-        .get(tier_name)
-        .ok_or_else(|| format!("{at}: unknown tier {tier_name}"))?;
+    let tier = table(&entry.payload, "tiers", tier_name, at)?;
     let threshold = decimal_field(tier, "threshold_amount", at)?;
     let phase_in = decimal_field(tier, "phase_in_limit", at)?;
     let family = optional(req, "spouse", |spouse| {
@@ -251,14 +289,17 @@ fn calc_medicare_levy(root: &PyPath, entry: &ScheduleEntry, req: &Json) -> Resul
             return Err(format!("{at}: spouse must be an object"));
         };
         reject_unknown(fields, &["taxable_income", "tier"], at)?;
+        if tier.get("family_income_threshold").is_none() {
+            return Err(format!(
+                "{at}: tier {tier_name} has no family threshold in the attested schedule"
+            ));
+        }
         let family_threshold = decimal_field(tier, "family_income_threshold", at)?;
         let spouse_tier_name = text(spouse, "tier", at)?;
-        let spouse_tier = tiers
-            .get(spouse_tier_name)
-            .ok_or_else(|| format!("{at}: unknown spouse tier {spouse_tier_name}"))?;
+        let spouse_tier = table(&entry.payload, "tiers", spouse_tier_name, at)?;
         Ok(Family {
             threshold: family_threshold,
-            spouse_income: decimal_field(spouse, "taxable_income", at)?,
+            spouse_income: price(spouse, "taxable_income", at)?,
             spouse_threshold: decimal_field(spouse_tier, "threshold_amount", at)?,
         })
     })?;
@@ -267,113 +308,58 @@ fn calc_medicare_levy(root: &PyPath, entry: &ScheduleEntry, req: &Json) -> Resul
     Ok(gate::decimal(&levy, 2))
 }
 
-fn calc_div7a_rate(root: &PyPath, entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
-    let at = "calc div7a-rate";
-    let schedule = read_schedule_json(root, entry)?;
-    let year = whole(req, "income_year", at)?;
-    div7a_rate_percent(&schedule, year, at)
+type CalcHandler = fn(&ScheduleEntry, &Json) -> Result<String, String>;
+
+struct OpSpec {
+    name: &'static str,
+    schedule_id: &'static str,
+    allowed: &'static [&'static str],
+    handler: CalcHandler,
 }
 
-fn calc_div7a_myr(root: &PyPath, entry: &ScheduleEntry, req: &Json) -> Result<String, String> {
-    let at = "calc div7a-myr";
-    let schedule = read_schedule_json(root, entry)?;
-    let principal = decimal_field(req, "principal", at)?;
-    let years = whole(req, "years", at)?;
-    if years == 0 {
-        return Err(format!("{at}: years must be at least 1"));
-    }
-    let places = optional(req, "places", |_| whole(req, "places", at))?.unwrap_or(2);
-    let rate = resolve_div7a_rate(req, &schedule, at)?;
-    let value = myr(&principal, &rate, years)
-        .ok_or_else(|| format!("{at}: rate and term cannot be worked"))?;
-    Ok(gate::decimal(&value, places))
-}
-
-fn calc_div7a_shortfall(
-    root: &PyPath,
-    entry: &ScheduleEntry,
-    req: &Json,
-) -> Result<String, String> {
-    let at = "calc div7a-shortfall";
-    let schedule = read_schedule_json(root, entry)?;
-    let principal = decimal_field(req, "principal", at)?;
-    let years = whole(req, "years", at)?;
-    if years == 0 {
-        return Err(format!("{at}: years must be at least 1"));
-    }
-    let paid = decimal_field(req, "paid", at)?;
-    let rate = resolve_div7a_rate(req, &schedule, at)?;
-    let required = gate::decimal(
-        &myr(&principal, &rate, years)
-            .ok_or_else(|| format!("{at}: rate and term cannot be worked"))?,
-        2,
-    );
-    let required = amount(&required).expect("formatted decimal");
-    Ok(gate::decimal(&required.add(&paid, -1), 2))
-}
-
-fn calc_levy_adjustment(
-    root: &PyPath,
-    entry: &ScheduleEntry,
-    req: &Json,
-) -> Result<String, String> {
-    let at = "calc payg-levy-adjustment";
-    let schedule = read_schedule_json(root, entry)?;
-    let scale = text(req, "scale", at)?;
-    let period = Period::read(req, at)?;
-    let earnings = decimal_field(req, "earnings", at)?;
-    let children = whole(req, "children", at)?;
-    let x = schedule_x(period, &earnings);
-    let wla = weekly_levy_adjustment(&schedule, scale, &x, children, at)?;
-    let value = per_period(period, &wla).ok_or_else(|| format!("{at}: cannot round"))?;
-    Ok(gate::decimal(&value, 2))
-}
-
-type CalcHandler = fn(&PyPath, &ScheduleEntry, &Json) -> Result<String, String>;
-
-const OPS: &[(&str, &str, &[&str], CalcHandler)] = &[
-    (
-        "business-days",
-        "payday-business-days",
-        &["op", "terms"],
-        calc_business_days,
-    ),
-    (
-        "div7a-rate",
-        "div7a-benchmark-rates",
-        &["op", "income_year"],
-        calc_div7a_rate,
-    ),
-    (
-        "div7a-myr",
-        "div7a-benchmark-rates",
-        &["op", "principal", "years", "places", "rate", "income_year"],
-        calc_div7a_myr,
-    ),
-    (
-        "div7a-shortfall",
-        "div7a-benchmark-rates",
-        &["op", "principal", "years", "paid", "rate", "income_year"],
-        calc_div7a_shortfall,
-    ),
-    (
-        "payg-withholding",
-        "payg-schedule-1-2026",
-        &["op", "scale", "period", "earnings", "offsets", "children"],
-        calc_withholding,
-    ),
-    (
-        "payg-levy-adjustment",
-        "payg-schedule-1-2026",
-        &["op", "scale", "period", "earnings", "children"],
-        calc_levy_adjustment,
-    ),
-    (
-        "medicare-levy",
-        "medicare-levy-2025-26",
-        &["op", "taxable_income", "tier", "spouse"],
-        calc_medicare_levy,
-    ),
+const OPS: &[OpSpec] = &[
+    OpSpec {
+        name: "business-days",
+        schedule_id: "payday-business-days",
+        allowed: &["op", "terms"],
+        handler: calc_business_days,
+    },
+    OpSpec {
+        name: "div7a-rate",
+        schedule_id: "div7a-benchmark-rates",
+        allowed: &["op", "income_year"],
+        handler: calc_div7a_rate,
+    },
+    OpSpec {
+        name: "div7a-myr",
+        schedule_id: "div7a-benchmark-rates",
+        allowed: &["op", "principal", "years", "places", "rate", "income_year"],
+        handler: calc_div7a_myr,
+    },
+    OpSpec {
+        name: "div7a-shortfall",
+        schedule_id: "div7a-benchmark-rates",
+        allowed: &["op", "principal", "years", "paid", "rate", "income_year"],
+        handler: calc_div7a_shortfall,
+    },
+    OpSpec {
+        name: "payg-withholding",
+        schedule_id: "payg-schedule-1-2026",
+        allowed: &["op", "scale", "period", "earnings", "offsets", "children"],
+        handler: calc_withholding,
+    },
+    OpSpec {
+        name: "payg-levy-adjustment",
+        schedule_id: "payg-schedule-1-2026",
+        allowed: &["op", "scale", "period", "earnings", "children"],
+        handler: calc_levy_adjustment,
+    },
+    OpSpec {
+        name: "medicare-levy",
+        schedule_id: "medicare-levy-2025-26",
+        allowed: &["op", "taxable_income", "tier", "spouse"],
+        handler: calc_medicare_levy,
+    },
 ];
 
 /// Evaluate one closed-schema calculator request against SHA-256 attested
@@ -385,13 +371,13 @@ pub fn eval_calc(root: &PyPath, request_body: &str) -> Result<CalcOutput, String
         return Err("calc request: top level must be an object".into());
     };
     let op = text(&req, "op", "calc request")?.to_string();
-    let &(_, schedule_id, allowed, handler) = OPS
+    let spec = OPS
         .iter()
-        .find(|&&(name, _, _, _)| name == op)
+        .find(|s| s.name == op)
         .ok_or_else(|| format!("calc request: unknown op {op}"))?;
-    reject_unknown(fields, allowed, &format!("calc {op}"))?;
-    let entry = find_schedule(&manifest, schedule_id)?;
-    let result = handler(root, entry, &req)?;
+    reject_unknown(fields, spec.allowed, &format!("calc {op}"))?;
+    let entry = find_schedule(&manifest, spec.schedule_id)?;
+    let result = (spec.handler)(entry, &req)?;
     Ok(CalcOutput {
         op,
         result,
@@ -453,6 +439,8 @@ pub(super) fn run_schedules(root: &PyPath, json: bool) -> Result<u8, String> {
 }
 
 pub(super) fn run_calc(root: &PyPath, request: &str, json: bool) -> Result<u8, String> {
+    use std::io::Read as _;
+
     let body = if request == "-" {
         let mut buf = String::new();
         std::io::stdin()
