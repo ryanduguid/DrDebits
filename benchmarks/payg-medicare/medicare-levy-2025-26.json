@@ -1,0 +1,22 @@
+{
+  "note": "2025-26 Medicare levy low-income thresholds and rates under ss 3(1), 6, 7 and 8 of the Medicare Levy Act 1986 as compiled on 1 July 2026. Answer-free statutory parameter schedule for the calculator-assisted evaluation arm.",
+  "source_title": "Medicare Levy Act 1986, as compiled on 1 July 2026",
+  "source_url": "https://www.legislation.gov.au/C2004A03367/latest/text",
+  "authority": "s 3(1), s 6, s 7 and s 8 of the Medicare Levy Act 1986",
+  "income_year": "2025-26",
+  "read_on": "2026-11-15",
+  "standard_rate": "0.02",
+  "shade_in_rate": "0.10",
+  "family_shade_out_rate": "0.08",
+  "tiers": {
+    "individual": {
+      "threshold_amount": "28011",
+      "phase_in_limit": "35013"
+    },
+    "sapto": {
+      "threshold_amount": "44268",
+      "phase_in_limit": "55335",
+      "family_income_threshold": "61623"
+    }
+  }
+}

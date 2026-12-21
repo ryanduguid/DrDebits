@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "note": "Answer-free, SHA-256 attested rate and calendar schedules for the guide-plus-calculator benchmark arm. Every schedule is verified by raw-file SHA-256 before any calculation runs.",
+  "schedules": [
+    {
+      "id": "payday-business-days",
+      "topic": "payday-div7a",
+      "path": "benchmarks/payday-div7a/business-days.json",
+      "sha256": "5631192627bf77b995177fb787d3243795b15e03fda83c352b96433be13caebb",
+      "as_at": "2026-08-15",
+      "operative_period": "2026-07-01 to 2027-08-31",
+      "citation": "s 6(1) of the Superannuation Guarantee (Administration) Act 1992",
+      "source_url": "https://www.legislation.gov.au/C2004A04402/2026-07-01/text"
+    },
+    {
+      "id": "div7a-benchmark-rates",
+      "topic": "payday-div7a",
+      "path": "benchmarks/payday-div7a/div7a-rates.json",
+      "sha256": "37a76e8c607e1404991636cb97d16003483d5cf56192e90fceba1fed96cbe864",
+      "as_at": "2026-11-06",
+      "operative_period": "Income years 2022-23, 2023-24, 2025-26 and 2026-27",
+      "citation": "s 109N(2) of the Income Tax Assessment Act 1936",
+      "source_url": "https://www.ato.gov.au/tax-rates-and-codes/division-7a-benchmark-interest-rate"
+    },
+    {
+      "id": "payg-schedule-1-2026",
+      "topic": "payg-medicare",
+      "path": "benchmarks/payg-medicare/schedule-1.json",
+      "sha256": "7ee4005b979ef5a7f343b1c389eddb9ebc67d0ae412ca0f91f3225b7dca3287b",
+      "as_at": "2026-11-15",
+      "operative_period": "Payments from 2026-07-01",
+      "citation": "Taxation Administration (Withholding Schedules) Instrument 2026 (F2026L00716), Schedule 1",
+      "source_url": "https://www.legislation.gov.au/F2026L00716/asmade/text"
+    },
+    {
+      "id": "medicare-levy-2025-26",
+      "topic": "payg-medicare",
+      "path": "benchmarks/payg-medicare/medicare-levy-2025-26.json",
+      "sha256": "61993733494063b344ddeb024e7d20291ccc8730fed1b282d407b38b862ed68d",
+      "as_at": "2026-11-15",
+      "operative_period": "2025-26 income year",
+      "citation": "ss 3(1), 6, 7 and 8 of the Medicare Levy Act 1986",
+      "source_url": "https://www.legislation.gov.au/C2004A03367/latest/text"
+    }
+  ]
+}

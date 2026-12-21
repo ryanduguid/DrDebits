@@ -34,11 +34,15 @@ use crate::py::{Date, PyPath};
 use crate::pyjson::{self, Json};
 use crate::templates::BENCHMARK_CANARY;
 
+mod calc;
 mod runs;
 mod selftest;
 mod usage;
+pub use calc::{
+    CalcOutput, SCHEDULES_MANIFEST, ScheduleEntry, SchedulesManifest, eval_calc, load_schedules,
+};
 pub use runs::{
-    Condition, MAX_CONSECUTIVE_ERRORS, NO_FAMILY, RunRecord, RunsReport, Saturation, Slice,
+    Arm, Condition, MAX_CONSECUTIVE_ERRORS, NO_FAMILY, RunRecord, RunsReport, Saturation, Slice,
     Unstable, criteria, difficulties, families, read_run, share, strict, summarise,
 };
 pub use selftest::{SelftestReport, StrategyCounts, StrategyResult, TopicSelftest, selftest};
@@ -1326,6 +1330,8 @@ pub struct EraSummary {
     pub era: Era,
     pub cases: usize,
     pub value_correct: usize,
+    pub value_wrong: usize,
+    pub unanswered: usize,
     pub correct_value_right_authority: usize,
 }
 
@@ -1341,6 +1347,14 @@ pub fn era_slices(scored: &[Scored]) -> Vec<EraSummary> {
                 value_correct: scored
                     .iter()
                     .filter(|s| s.era == era && s.value == Value::Correct)
+                    .count(),
+                value_wrong: scored
+                    .iter()
+                    .filter(|s| s.era == era && s.value == Value::Wrong)
+                    .count(),
+                unanswered: scored
+                    .iter()
+                    .filter(|s| s.era == era && s.value == Value::Unanswered)
                     .count(),
                 correct_value_right_authority: scored
                     .iter()
@@ -2050,6 +2064,23 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Verify and list every SHA-256 attested rate and calendar schedule in
+    /// `benchmarks/schedules.json` for the `guide-plus-calculator` arm.
+    Schedules {
+        /// Print the verified schedule manifest as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate one answer-free calculation against the SHA-256 attested
+    /// schedules in `benchmarks/schedules.json`. Reads a JSON request file or
+    /// `-` for standard input; never reads `keys.json` or `questions.json`.
+    Calc {
+        /// Path to the JSON request file, or `-` to read from standard input.
+        request: String,
+        /// Print the verified calculation output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn run_keys(root: &PyPath, topic: &str) -> Result<u8, String> {
@@ -2136,6 +2167,9 @@ fn slice_json(label_key: &str, slices: &[Slice]) -> Json {
                     ("answers".into(), int(s.answers)),
                     ("strict_passed".into(), int(s.strict_passed)),
                     ("criteria_met".into(), int(s.criteria_met)),
+                    ("value_correct".into(), int(s.value_correct)),
+                    ("value_wrong".into(), int(s.value_wrong)),
+                    ("unanswered".into(), int(s.unanswered)),
                 ])
             })
             .collect(),
@@ -2217,6 +2251,8 @@ fn score_json(
                 Json::Object(vec![
                     ("cases".into(), int(slice.cases)),
                     ("value_correct".into(), int(slice.value_correct)),
+                    ("value_wrong".into(), int(slice.value_wrong)),
+                    ("unanswered".into(), int(slice.unanswered)),
                     (
                         "correct_value_right_authority".into(),
                         int(slice.correct_value_right_authority),
@@ -2359,9 +2395,13 @@ fn run_score(
         }
         for slice in era_slices(scored) {
             outln!(
-                "era {}: {}/{} value correct, {}/{} correct value and authority",
+                "era {}: {}/{} value correct, {}/{} value wrong, {}/{} unanswered, {}/{} correct value and authority",
                 slice.era.as_str(),
                 slice.value_correct,
+                slice.cases,
+                slice.value_wrong,
+                slice.cases,
+                slice.unanswered,
                 slice.cases,
                 slice.correct_value_right_authority,
                 slice.cases,
@@ -2662,6 +2702,8 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
             Command::Estimate(est) => run_estimate(&root, &args.topic, &est),
             Command::Runs { answers, json } => runs::run_runs(&root, &args.topic, &answers, json),
             Command::Selftest { json } => selftest::run_selftest(&root, json),
+            Command::Schedules { json } => calc::run_schedules(&root, json),
+            Command::Calc { request, json } => calc::run_calc(&root, &request, json),
         });
     result.unwrap_or_else(|e| {
         errln!("bench: {e}");

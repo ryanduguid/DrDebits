@@ -174,6 +174,9 @@ fn slices_follow_each_question_topic_and_name_a_question_without_one() {
                 answers: 15,
                 strict_passed: 1,
                 criteria_met: 2,
+                value_correct: 1,
+                value_wrong: 0,
+                unanswered: 14,
             },
             Slice {
                 name: "Division 7A".into(),
@@ -181,6 +184,9 @@ fn slices_follow_each_question_topic_and_name_a_question_without_one() {
                 answers: 16,
                 strict_passed: 1,
                 criteria_met: 2,
+                value_correct: 1,
+                value_wrong: 0,
+                unanswered: 15,
             },
         ]
     );

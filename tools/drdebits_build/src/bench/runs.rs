@@ -18,8 +18,9 @@
 use num_bigint::BigInt;
 
 use super::{
-    Cited, Difficulty, EXIT_OK, Key, Scored, Value, difficulty_json, family_json, load_keys,
-    once_each, percent, price, rate_lines, rates_json, ratio, read_answers, score, text,
+    Cited, Difficulty, EXIT_OK, Key, Scored, Value, calc::is_sha256_hex, difficulty_json,
+    family_json, load_keys, once_each, percent, price, rate_lines, rates_json, ratio, read_answers,
+    score, text,
 };
 use crate::evals::json_int;
 use crate::gate::{self, Q};
@@ -30,9 +31,41 @@ use crate::pyjson::{self, Json};
 /// incomplete and refused for paired comparison.
 pub const MAX_CONSECUTIVE_ERRORS: u64 = 3;
 
-const RUN_FIELDS: [&str; 10] = [
+/// Evaluation arm recorded on `run.arm`, separating closed-book runs from the
+/// SHA-256 attested calculator-assisted arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arm {
+    Bare,
+    GuideOnly,
+    GuidePlusCalculator,
+}
+
+impl Arm {
+    pub fn parse(value: &str) -> Result<Arm, String> {
+        match value {
+            "bare" => Ok(Arm::Bare),
+            "guide-only" => Ok(Arm::GuideOnly),
+            "guide-plus-calculator" => Ok(Arm::GuidePlusCalculator),
+            other => Err(format!(
+                "unknown arm {other}; expected bare, guide-only or guide-plus-calculator"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Arm::Bare => "bare",
+            Arm::GuideOnly => "guide-only",
+            Arm::GuidePlusCalculator => "guide-plus-calculator",
+        }
+    }
+}
+
+const RUN_FIELDS: [&str; 12] = [
     "model",
     "topic",
+    "arm",
+    "schedules_sha256",
     "input_tokens",
     "output_tokens",
     "input_per_million",
@@ -54,6 +87,8 @@ pub const NO_FAMILY: &str = "(no topic)";
 #[derive(Debug, Default)]
 pub struct RunRecord {
     pub model: Option<String>,
+    pub arm: Option<Arm>,
+    pub schedules_sha256: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     cost: Option<Q>,
@@ -110,6 +145,22 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
             name => Some(name.to_string()),
         },
     };
+    let arm = match run.get("arm") {
+        None => None,
+        Some(_) => Some(Arm::parse(text(run, "arm", at)?).map_err(|e| format!("{at}: {e}"))?),
+    };
+    let schedules_sha256 = match run.get("schedules_sha256") {
+        None => None,
+        Some(_) => {
+            let digest = text(run, "schedules_sha256", at)?;
+            if !is_sha256_hex(digest) {
+                return Err(format!(
+                    "{at}: schedules_sha256 must be 64 lower-case hex characters"
+                ));
+            }
+            Some(digest.to_string())
+        }
+    };
     let tokens = |field: &str| {
         run.get(field)
             .map(|v| {
@@ -164,6 +215,8 @@ pub fn read_run(answers: &Json) -> Result<Option<RunRecord>, String> {
     let consecutive_errors = tokens("consecutive_errors")?;
     Ok(Some(RunRecord {
         model,
+        arm,
+        schedules_sha256,
         input_tokens,
         output_tokens,
         cost,
@@ -200,6 +253,9 @@ pub struct Slice {
     pub answers: usize,
     pub strict_passed: usize,
     pub criteria_met: usize,
+    pub value_correct: usize,
+    pub value_wrong: usize,
+    pub unanswered: usize,
 }
 
 /// Slice repeats of one condition by each question's `topic`, in the order
@@ -217,6 +273,9 @@ pub fn families(keys: &[Key], runs: &[&[Scored]]) -> Vec<Slice> {
                     answers: 0,
                     strict_passed: 0,
                     criteria_met: 0,
+                    value_correct: 0,
+                    value_wrong: 0,
+                    unanswered: 0,
                 });
                 found.len() - 1
             }
@@ -226,6 +285,12 @@ pub fn families(keys: &[Key], runs: &[&[Scored]]) -> Vec<Slice> {
         family.answers += runs.len();
         family.strict_passed += runs.iter().filter(|r| strict(&r[q])).count();
         family.criteria_met += runs.iter().map(|r| criteria(&r[q])).sum::<usize>();
+        family.value_correct += runs.iter().filter(|r| r[q].value == Value::Correct).count();
+        family.value_wrong += runs.iter().filter(|r| r[q].value == Value::Wrong).count();
+        family.unanswered += runs
+            .iter()
+            .filter(|r| r[q].value == Value::Unanswered)
+            .count();
     }
     found
 }
@@ -247,6 +312,12 @@ pub fn difficulties(keys: &[Key], runs: &[&[Scored]]) -> Vec<Slice> {
             if indices.is_empty() {
                 return None;
             }
+            let count_value = |target: Value| -> usize {
+                indices
+                    .iter()
+                    .map(|&q| runs.iter().filter(|r| r[q].value == target).count())
+                    .sum()
+            };
             let strict_passed = indices
                 .iter()
                 .map(|&q| runs.iter().filter(|r| strict(&r[q])).count())
@@ -261,6 +332,9 @@ pub fn difficulties(keys: &[Key], runs: &[&[Scored]]) -> Vec<Slice> {
                 answers: indices.len() * runs.len(),
                 strict_passed,
                 criteria_met,
+                value_correct: count_value(Value::Correct),
+                value_wrong: count_value(Value::Wrong),
+                unanswered: count_value(Value::Unanswered),
             })
         })
         .collect()
@@ -274,11 +348,13 @@ pub struct Unstable {
     pub repeats: usize,
 }
 
-/// One condition: the answers files sharing a `run.model` label, or one
-/// unlabelled file.
+/// One condition: the answers files sharing a `run.model` (and optional
+/// `run.arm`) label, or one unlabelled file.
 #[derive(Debug, PartialEq)]
 pub struct Condition {
     pub label: String,
+    pub arm: Option<Arm>,
+    pub schedules_sha256: Option<String>,
     pub files: Vec<String>,
     pub questions: usize,
     pub strict_per_repeat: Vec<usize>,
@@ -286,6 +362,9 @@ pub struct Condition {
     pub strict_rate: String,
     pub criteria_met: usize,
     pub partial_credit: String,
+    pub value_correct: usize,
+    pub value_wrong: usize,
+    pub unanswered: usize,
     pub families: Vec<Slice>,
     pub difficulties: Vec<Slice>,
     pub unstable: Vec<Unstable>,
@@ -324,6 +403,7 @@ pub struct RunsReport {
 
 struct Group<'a> {
     label: String,
+    arm: Option<Arm>,
     by_model: bool,
     files: Vec<&'a str>,
     scored: Vec<Vec<Scored>>,
@@ -340,6 +420,12 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
         .collect();
     let strict_passed: usize = strict_per_repeat.iter().sum();
     let criteria_met: usize = g.scored.iter().flatten().map(criteria).sum();
+    let count_val = |v: Value| g.scored.iter().flatten().filter(|s| s.value == v).count();
+    let (value_correct, value_wrong, unanswered) = (
+        count_val(Value::Correct),
+        count_val(Value::Wrong),
+        count_val(Value::Unanswered),
+    );
     let unstable = keys
         .iter()
         .enumerate()
@@ -353,6 +439,18 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
         })
         .collect();
     let records: Vec<&RunRecord> = g.records.iter().flatten().collect();
+    let schedules_sha256 = if records.len() == n {
+        let first = records.first().and_then(|r| r.schedules_sha256.as_deref());
+        first
+            .filter(|h| {
+                records
+                    .iter()
+                    .all(|r| r.schedules_sha256.as_deref() == Some(*h))
+            })
+            .map(str::to_string)
+    } else {
+        None
+    };
     let tokens = if records.len() == n {
         records.iter().try_fold((0u64, 0u64), |(i, o), r| {
             Some((
@@ -376,6 +474,8 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
     (
         Condition {
             label: g.label.clone(),
+            arm: g.arm,
+            schedules_sha256,
             files: g.files.iter().map(|f| f.to_string()).collect(),
             questions: keys.len(),
             strict_rate: share(strict_passed, answers),
@@ -383,6 +483,9 @@ fn condition(keys: &[Key], g: &Group<'_>) -> (Condition, Option<(Q, Q)>) {
             strict_passed,
             partial_credit: share(criteria_met, 2 * answers),
             criteria_met,
+            value_correct,
+            value_wrong,
+            unanswered,
             families: families(keys, &run_slices),
             difficulties: difficulties(keys, &run_slices),
             unstable,
@@ -440,13 +543,19 @@ pub fn summarise(keys: &[Key], files: &[(String, Json)]) -> Result<RunsReport, S
         let scored = score(keys, answers).map_err(|e| format!("{e} ({path})"))?;
         let record = read_run(answers).map_err(|e| format!("{e} ({path})"))?;
         let model = record.as_ref().and_then(|r| r.model.clone());
+        let arm = record.as_ref().and_then(|r| r.arm);
         // Only a recorded model merges files: a path-labelled file stays its
         // own condition even when another file's model has the same text.
+        // Files with distinct `run.arm` values stay separate conditions.
         let by_model = model.is_some();
-        let label = model.unwrap_or_else(|| path.clone());
+        let label = match (model, arm) {
+            (Some(m), Some(a)) => format!("{m} [{}]", a.as_str()),
+            (Some(m), None) => m,
+            (None, _) => path.clone(),
+        };
         match groups
             .iter_mut()
-            .find(|g| by_model && g.by_model && g.label == label)
+            .find(|g| by_model && g.by_model && g.arm == arm && g.label == label)
         {
             Some(g) => {
                 g.files.push(path.as_str());
@@ -455,6 +564,7 @@ pub fn summarise(keys: &[Key], files: &[(String, Json)]) -> Result<RunsReport, S
             }
             None => groups.push(Group {
                 label,
+                arm,
                 by_model,
                 files: vec![path.as_str()],
                 scored: vec![scored],
@@ -518,10 +628,18 @@ fn runs_json(report: &RunsReport) -> Json {
         let per_repeat = c.strict_per_repeat.iter().map(|&n| int(n)).collect();
         let mut fields: Vec<(String, Json)> = vec![
             ("label".into(), Json::str_obj(&c.label)),
+            (
+                "arm".into(),
+                c.arm.map_or(Json::Null, |a| Json::str_obj(a.as_str())),
+            ),
+            ("schedules_sha256".into(), opt_str(&c.schedules_sha256)),
             ("files".into(), ids(&c.files)),
             ("repeats".into(), int(c.files.len())),
             ("questions".into(), int(c.questions)),
             ("strict_per_repeat".into(), Json::Array(per_repeat)),
+            ("value_correct".into(), int(c.value_correct)),
+            ("value_wrong".into(), int(c.value_wrong)),
+            ("unanswered".into(), int(c.unanswered)),
         ];
         fields.extend(rates_json(
             c.questions * c.files.len(),
@@ -591,13 +709,21 @@ fn listed(items: &[String]) -> String {
 
 fn condition_lines(c: &Condition) {
     let repeats = c.files.len();
+    let answers = c.questions * repeats;
     outln!("condition {}: {repeats} answers file(s)", c.label);
     outln!("files: {}", c.files.join(", "));
-    rate_lines(
-        c.questions * repeats,
-        c.strict_passed,
-        c.criteria_met,
-        &c.families,
+    if let Some(arm) = c.arm {
+        outln!("arm: {}", arm.as_str());
+    }
+    if let Some(digest) = &c.schedules_sha256 {
+        outln!("schedules_sha256: {digest}");
+    }
+    rate_lines(answers, c.strict_passed, c.criteria_met, &c.families);
+    outln!(
+        "values: {}/{answers} correct, {}/{answers} wrong, {}/{answers} unanswered",
+        c.value_correct,
+        c.value_wrong,
+        c.unanswered,
     );
     for d in &c.difficulties {
         outln!(

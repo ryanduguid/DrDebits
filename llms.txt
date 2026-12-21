@@ -32,4 +32,8 @@ The guide instructs models to remain within the professional boundary: a model a
 - [APES 110 reference map](https://github.com/ryanduguid/DrDebits/blob/main/reference/apes-110-map.md)
 - [AI tool and vendor assurance checklist](https://github.com/ryanduguid/DrDebits/blob/main/reference/ai-vendor-assurance.md)
 - [Evaluation notes](https://github.com/ryanduguid/DrDebits/blob/main/EVALUATION-NOTES.md)
+- [Manual evaluation results](https://github.com/ryanduguid/DrDebits/blob/main/evals/RESULTS.md)
+- [Payday Super and Division 7A benchmark](https://github.com/ryanduguid/DrDebits/blob/main/benchmarks/payday-div7a/README.md) (including [14 November 2026 closed-book results](https://github.com/ryanduguid/DrDebits/blob/main/benchmarks/payday-div7a/results-2026-11-14.md) and the SHA-256 attested calculator-assisted arm)
+- [PAYG withholding and Medicare levy benchmark](https://github.com/ryanduguid/DrDebits/blob/main/benchmarks/payg-medicare/README.md)
+- [State revenue and employment benchmark](https://github.com/ryanduguid/DrDebits/blob/main/benchmarks/state-revenue-employment/README.md)
 - [Author's site](https://duguid.com.au/): Ryan Duguid's website.
