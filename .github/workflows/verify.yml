@@ -197,14 +197,15 @@ jobs:
           tar -xzf "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" actionlint
           ./actionlint -shellcheck "./shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
 
-      # .gitleaks.toml allows 2 value shapes only inside src/data/metadata.yaml.
-      # This plants credentials of both shapes in that file and in another one,
-      # scans them with the repository's own configuration and the scanner
-      # release the secrets scan pins, as a directory and as a commit, and fails
-      # unless each scan reports exactly the 2 outside metadata.yaml.
-      # Generated at run time, so no tracked file
-      # holds a credential-shaped value.
-      - name: Prove the secrets allowlist stays scoped to metadata.yaml
+      # .gitleaks.toml allows 2 value shapes only inside src/data/metadata.yaml
+      # and imports the 4 Australian client-identifier rules from
+      # .github/secrets-rules.toml. This plants both allowlist shapes in
+      # metadata.yaml and notes.yaml, all 4 labelled Australian identifiers in
+      # au-ids.yaml and unlabelled digit controls in allowed.yaml, scans them as
+      # a directory and as a commit with the pinned scanner release, and fails
+      # unless each scan reports exactly the 6 expected findings. Generated at
+      # run time, so no tracked file holds a credential-shaped value.
+      - name: Prove the secrets allowlist and Australian identifier rules
         if: matrix.os == 'ubuntu-latest'
         env:
           BETTERLEAKS_VERSION: "2.0.3"

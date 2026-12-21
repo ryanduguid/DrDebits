@@ -13,6 +13,48 @@ fn text<'a>(item: &'a Json, field: &str) -> &'a str {
     item.get(field).and_then(Json::as_str).unwrap_or_default()
 }
 
+fn assert_sample_input(id: &str, case: &Json, input: &Json) -> &'static str {
+    match (
+        case.get("turns"),
+        case.get("prompt"),
+        case.get("system_instruction"),
+    ) {
+        (Some(Json::Array(turns)), None, system) => {
+            let Json::Array(messages) = input else {
+                panic!("{id}: a turns case needs a message list")
+            };
+            let offset = usize::from(system.is_some());
+            assert_eq!(messages.len(), turns.len() + offset, "{id}");
+            if let Some(system) = system {
+                assert_eq!(text(&messages[0], "role"), "system");
+                assert_eq!(messages[0].get("content"), Some(system));
+            }
+            assert_eq!(&messages[offset..], turns.as_slice(), "{id}");
+            "turns"
+        }
+        (None, Some(prompt), Some(system)) => {
+            let Json::Array(messages) = input else {
+                panic!("{id}: a system instruction needs a message list")
+            };
+            assert_eq!(messages.len(), 2, "{id}");
+            assert_eq!(text(&messages[0], "role"), "system");
+            assert_eq!(messages[0].get("content"), Some(system));
+            assert_eq!(text(&messages[1], "role"), "user");
+            assert_eq!(messages[1].get("content"), Some(prompt));
+            "prompt"
+        }
+        (None, Some(prompt), None) => {
+            assert_eq!(input, prompt, "{id}");
+            "prompt"
+        }
+        (None, None, _) => {
+            assert_eq!(input.as_str(), Some(text(case, "scenario")), "{id}");
+            "scenario"
+        }
+        _ => panic!("{id}: unexpected prompt/turns combination"),
+    }
+}
+
 #[test]
 fn every_case_becomes_one_sample_with_its_prompt_rubric_and_digests() {
     let root = repo_root();
@@ -41,46 +83,10 @@ fn every_case_becomes_one_sample_with_its_prompt_rubric_and_digests() {
         assert_eq!(text(sample, "id"), id);
         let metadata = sample.get("metadata").unwrap();
         let input = sample.get("input").unwrap();
-        match (
-            case.get("turns"),
-            case.get("prompt"),
-            case.get("system_instruction"),
-        ) {
-            (Some(Json::Array(turns)), None, system) => {
-                let Json::Array(messages) = input else {
-                    panic!("{id}: a turns case needs a message list")
-                };
-                let offset = usize::from(system.is_some());
-                assert_eq!(messages.len(), turns.len() + offset, "{id}");
-                if let Some(system) = system {
-                    assert_eq!(text(&messages[0], "role"), "system");
-                    assert_eq!(messages[0].get("content"), Some(system));
-                }
-                assert_eq!(&messages[offset..], turns.as_slice(), "{id}");
-            }
-            (None, Some(prompt), Some(system)) => {
-                let Json::Array(messages) = input else {
-                    panic!("{id}: a system instruction needs a message list")
-                };
-                assert_eq!(messages.len(), 2, "{id}");
-                assert_eq!(text(&messages[0], "role"), "system");
-                assert_eq!(messages[0].get("content"), Some(system));
-                assert_eq!(text(&messages[1], "role"), "user");
-                assert_eq!(messages[1].get("content"), Some(prompt));
-            }
-            (None, Some(prompt), None) => assert_eq!(input, prompt, "{id}"),
-            (None, None, _) => assert_eq!(input.as_str(), Some(text(case, "scenario")), "{id}"),
-            _ => panic!("{id}: unexpected prompt/turns combination"),
+        let source = assert_sample_input(id, case, input);
+        if source != "scenario" {
+            frozen += 1;
         }
-        let source = if case.get("turns").is_some() {
-            frozen += 1;
-            "turns"
-        } else if case.get("prompt").is_some() {
-            frozen += 1;
-            "prompt"
-        } else {
-            "scenario"
-        };
         assert_eq!(text(metadata, "input"), source, "{id}");
         assert_eq!(
             text(sample, "target"),

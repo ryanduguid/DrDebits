@@ -667,9 +667,14 @@ fn close(a: &Q, b: &Q, places: u32, percent: bool) -> bool {
     difference * scale * 2 <= &a.d * &b.d
 }
 
-/// Whether `a` and `b` represent the exact same rational number.
-fn exact_eq(a: &Q, b: &Q) -> bool {
-    &a.n * &b.d == &b.n * &a.d
+/// Largest number of decimal places written on any numeric literal in `link`.
+fn max_places(link: &str) -> u32 {
+    NUMBER
+        .find_iter(link)
+        .filter_map(|m| number(m.as_str()))
+        .map(|(_, p, _)| p)
+        .max()
+        .unwrap_or(0)
 }
 
 pub(crate) fn decimal(q: &Q, places: u32) -> String {
@@ -1171,7 +1176,7 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
                     .find(links[i + 1])
                     .and_then(|m| number(m.as_str()))
                     .map_or((false, false), |(q, p, pc)| {
-                        (close(&lexed[i].1.0, &q, p, pc), exact_eq(&lexed[i].1.0, &q))
+                        (close(&lexed[i].1.0, &q, p, pc), lexed[i].1.0.equals(&q))
                     })
             })
             .collect();
@@ -1181,12 +1186,7 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
             }
             // The whole next expression, to the finer of its own written
             // precision and the final result's.
-            let written = NUMBER
-                .find_iter(links[i + 1])
-                .filter_map(|m| number(m.as_str()))
-                .map(|(_, p, _)| p)
-                .max()
-                .unwrap_or(0);
+            let written = max_places(links[i + 1]);
             !running_exact[i].0
                 && !close(
                     &lexed[i].1.0,
@@ -1198,20 +1198,15 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
         let is_exact = failed.is_none()
             && (0..=last).all(|i| {
                 if i == last {
-                    exact_eq(&lexed[i].1.0, &claimed)
+                    lexed[i].1.0.equals(&claimed)
                 } else if running_exact[i].0 {
                     running_exact[i].1
                 } else {
-                    exact_eq(&lexed[i].1.0, &lexed[i + 1].1.0)
+                    lexed[i].1.0.equals(&lexed[i + 1].1.0)
                 }
             });
         let shown = failed.unwrap_or(last);
-        let operand_places = NUMBER
-            .find_iter(links[shown])
-            .filter_map(|m| number(m.as_str()))
-            .map(|(_, p, _)| p)
-            .max()
-            .unwrap_or(0);
+        let operand_places = max_places(links[shown]);
         let percent = percent && shown == last;
         let value = if percent {
             lexed[shown]
