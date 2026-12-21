@@ -77,6 +77,7 @@ fn check_schedule_path(path: &str, at: &str) -> Result<(), String> {
     let base = path.rsplit('/').next().unwrap_or(path);
     if !path.starts_with("benchmarks/")
         || path.contains("..")
+        || path.contains('\\')
         || FORBIDDEN_BASENAMES.contains(&base)
     {
         return Err(format!("{at}: path {path} is not an allowed schedule path"));

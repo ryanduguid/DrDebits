@@ -898,13 +898,10 @@ fn eval_levy_adjustment(
     children: u32,
     at: &str,
 ) -> Result<String, String> {
-    let fail = || format!("{at}: the rule cannot be worked");
     let x = schedule_x(period, earnings);
     let wla = weekly_levy_adjustment(schedule, scale, &x, children, at)?;
-    Ok(gate::decimal(
-        &per_period(period, &wla).ok_or_else(fail)?,
-        2,
-    ))
+    let value = per_period(period, &wla).expect("valid schedule rational");
+    Ok(gate::decimal(&value, 2))
 }
 
 /// The value a key's rule gives, or `None` for a key not recomputed here.

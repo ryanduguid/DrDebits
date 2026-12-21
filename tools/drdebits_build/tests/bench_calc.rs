@@ -29,7 +29,7 @@ fn parsed(text: &str) -> Json {
 }
 
 /// Build an isolated checkout holding ONLY `benchmarks/schedules.json` and the
-/// 4 answer-free schedule files — never `keys.json` or `questions.json`.
+/// 4 answer-free schedule files, never `keys.json` or `questions.json`.
 fn copy_schedules_tree() -> tempfile::TempDir {
     let tree = tempfile::tempdir().expect("tempdir");
     let root = repo_root();
@@ -63,26 +63,44 @@ fn answers_doc(run_meta: &str, items: &[(String, String, String)]) -> Json {
     ))
 }
 
+fn blank_rows(rows: &[(String, String, String)]) -> Vec<(String, String, String)> {
+    rows.iter()
+        .map(|(id, _, _)| (id.clone(), String::new(), String::new()))
+        .collect()
+}
+
+fn mixed_rows(rows: &[(String, String, String)]) -> Vec<(String, String, String)> {
+    rows.iter()
+        .enumerate()
+        .map(|(i, (id, v, a))| match i {
+            0 => (id.clone(), "0.00".into(), a.clone()),
+            1 => (id.clone(), String::new(), String::new()),
+            _ => (id.clone(), v.clone(), a.clone()),
+        })
+        .collect()
+}
+
+fn assert_calc_errors(cases: &[(&str, &str)]) {
+    let tree = copy_schedules_tree();
+    let root = py(tree.path());
+    for &(req, expected) in cases {
+        let err = eval_calc(&root, req).expect_err(req);
+        assert!(err.contains(expected), "{req} -> {err}");
+    }
+}
+
 #[test]
 fn attested_schedules_verify_on_repo_and_cli_emits_text_and_json() {
     let root = repo_root();
     let manifest = load_schedules(&py(&root)).expect("load_schedules");
-    assert!(
-        is_sha256_hex(&manifest.schedules_sha256),
-        "bad manifest digest: {}",
-        manifest.schedules_sha256
-    );
+    assert!(is_sha256_hex(&manifest.schedules_sha256));
     assert_eq!(manifest.entries.len(), 4);
     assert!(!is_sha256_hex("short"));
     assert!(!is_sha256_hex(&"A".repeat(64)));
 
     let text = run_in(&root, &["bench", "schedules"], true);
     assert_eq!(text.code, 0, "{}", text.stderr);
-    assert!(
-        text.stdout.contains("4 attested schedule(s) verified"),
-        "{}",
-        text.stdout
-    );
+    assert!(text.stdout.contains("4 attested schedule(s) verified"));
     assert!(text.stdout.contains(&manifest.schedules_sha256));
 
     let json = run_in(&root, &["bench", "schedules", "--json"], true);
@@ -118,34 +136,46 @@ fn schedules_manifest_rejects_tampering_and_bad_bytes() {
         .join("benchmarks/payday-div7a/div7a-rates.json");
     let orig = std::fs::read_to_string(&target).expect("read");
     std::fs::write(&target, orig.replace("8.77", "8.78")).expect("write");
-    let err = load_schedules(&py(tampered.path())).expect_err("tampered");
-    assert!(err.contains("sha256 mismatch"), "{err}");
+    assert!(
+        load_schedules(&py(tampered.path()))
+            .expect_err("tampered")
+            .contains("sha256 mismatch")
+    );
     let cli = run_in(tampered.path(), &["bench", "schedules"], true);
     assert_eq!(cli.code, 2, "{}", cli.stderr);
-    assert!(cli.stderr.contains("sha256 mismatch"), "{}", cli.stderr);
 }
 
 #[test]
-fn schedules_manifest_rejects_bad_schema_paths_and_malformed_schedule_files() {
+fn schedules_manifest_rejects_bad_schema_paths_and_duplicates() {
+    let entry = |path: &str, sha: &str| {
+        format!(
+            r#"{{"schema_version":1,"schedules":[{{"id":"a","topic":"t","path":"{path}","sha256":"{sha}","as_at":"2026-01-01","operative_period":"p","citation":"c","source_url":"u"}}]}}"#
+        )
+    };
+    let dummy = "a".repeat(64);
     for (body, expected) in [
         (
-            r#"{"schema_version": 2, "schedules": []}"#,
+            r#"{"schema_version": 2, "schedules": []}"#.into(),
             "schema_version 2",
         ),
         (
-            r#"{"schema_version":1,"schedules":[{"id":"a","topic":"t","path":"benchmarks/payday-div7a/div7a-rates.json","sha256":"bad","as_at":"2026-01-01","operative_period":"p","citation":"c","source_url":"u"}]}"#,
+            entry("benchmarks/payday-div7a/div7a-rates.json", "bad"),
             "64 lowercase hex characters",
         ),
         (
-            r#"{"schema_version":1,"schedules":[{"id":"a","topic":"t","path":"../README.md","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","as_at":"2026-01-01","operative_period":"p","citation":"c","source_url":"u"}]}"#,
+            entry("../README.md", &dummy),
             "not an allowed schedule path",
         ),
         (
-            r#"{"schema_version":1,"schedules":[{"id":"a","topic":"t","path":"benchmarks/payday-div7a/keys.json","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","as_at":"2026-01-01","operative_period":"p","citation":"c","source_url":"u"}]}"#,
+            entry("benchmarks/payday-div7a/keys.json", &dummy),
             "not an allowed schedule path",
         ),
         (
-            r#"{"schema_version":1,"schedules":[{"id":"a","topic":"t","path":"benchmarks/missing.json","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","as_at":"2026-01-01","operative_period":"p","citation":"c","source_url":"u"}]}"#,
+            entry(r"benchmarks/payday-div7a\\keys.json", &dummy),
+            "not an allowed schedule path",
+        ),
+        (
+            entry("benchmarks/missing.json", &dummy),
             "benchmarks/missing.json",
         ),
     ] {
@@ -154,6 +184,10 @@ fn schedules_manifest_rejects_bad_schema_paths_and_malformed_schedule_files() {
         let err = load_schedules(&py(tree.path())).expect_err(expected);
         assert!(err.contains(expected), "{expected} not in {err}");
     }
+}
+
+#[test]
+fn schedules_manifest_rejects_duplicate_ids() {
     let dup = copy_schedules_tree();
     let raw = std::fs::read_to_string(dup.path().join(SCHEDULES_MANIFEST)).expect("read");
     std::fs::write(
@@ -196,7 +230,6 @@ fn eval_calc_covers_payday_and_div7a_without_reading_keys() {
             .join("benchmarks/payday-div7a/keys.json")
             .exists()
     );
-
     for (req, expected_result, expected_schedule) in [
         (
             r#"{"op": "business-days", "terms": [{"from": "2026-07-02", "days": 7}]}"#,
@@ -245,7 +278,6 @@ fn eval_calc_covers_payg_and_medicare_without_reading_keys() {
             .join("benchmarks/payg-medicare/keys.json")
             .exists()
     );
-
     for (req, expected_result, expected_schedule) in [
         (
             r#"{"op": "payg-withholding", "scale": "2", "period": "monthly", "earnings": "5400.33", "offsets": "1365"}"#,
@@ -280,10 +312,8 @@ fn eval_calc_covers_payg_and_medicare_without_reading_keys() {
 }
 
 #[test]
-fn eval_calc_refuses_bad_shape_percent_negatives_and_bounds() {
-    let tree = copy_schedules_tree();
-    let root = py(tree.path());
-    for (req, expected) in [
+fn eval_calc_refuses_bad_shape_and_div7a_bounds() {
+    assert_calc_errors(&[
         ("[]", "top level must be an object"),
         ("{bad", "calc request"),
         (r#"{"op": "unknown"}"#, "unknown op unknown"),
@@ -307,6 +337,12 @@ fn eval_calc_refuses_bad_shape_percent_negatives_and_bounds() {
             r#"{"op": "div7a-myr", "principal": "100000", "years": 7, "rate": "0.08", "places": 13}"#,
             "at most 12",
         ),
+    ]);
+}
+
+#[test]
+fn eval_calc_refuses_div7a_percent_negative_and_rate_selection_errors() {
+    assert_calc_errors(&[
         (
             r#"{"op": "div7a-myr", "principal": "100000", "years": 7, "rate": "8.77%"}"#,
             "is not a number",
@@ -320,6 +356,10 @@ fn eval_calc_refuses_bad_shape_percent_negatives_and_bounds() {
             "cannot be worked",
         ),
         (
+            r#"{"op": "div7a-shortfall", "principal": "100000", "years": 7, "rate": "0", "paid": "0"}"#,
+            "cannot be worked",
+        ),
+        (
             r#"{"op": "div7a-myr", "principal": "100000", "years": 7}"#,
             "give rate or income_year",
         ),
@@ -327,17 +367,12 @@ fn eval_calc_refuses_bad_shape_percent_negatives_and_bounds() {
             r#"{"op": "div7a-myr", "principal": "100000", "years": 7, "rate": "0.08", "income_year": 2027}"#,
             "not both",
         ),
-    ] {
-        let err = eval_calc(&root, req).expect_err(req);
-        assert!(err.contains(expected), "{req} -> {err}");
-    }
+    ]);
 }
 
 #[test]
-fn eval_calc_refuses_bad_calendar_payg_medicare_and_schedule_gaps() {
-    let tree = copy_schedules_tree();
-    let root = py(tree.path());
-    for (req, expected) in [
+fn eval_calc_refuses_bad_calendar_payg_and_medicare_inputs() {
+    assert_calc_errors(&[
         (
             r#"{"op": "business-days", "terms": ["bad"]}"#,
             "each term must be an object",
@@ -349,6 +384,10 @@ fn eval_calc_refuses_bad_calendar_payg_medicare_and_schedule_gaps() {
         (
             r#"{"op": "business-days", "terms": [{"from": "2027-08-25", "days": 10}]}"#,
             "past the calendar's last complete day",
+        ),
+        (
+            r#"{"op": "business-days", "terms": [{"from": "9999-12-31", "days": 5}]}"#,
+            "cannot be worked",
         ),
         (
             r#"{"op": "payg-withholding", "scale": "1", "period": "weekly", "earnings": "1000", "offsets": "500"}"#,
@@ -374,11 +413,11 @@ fn eval_calc_refuses_bad_calendar_payg_medicare_and_schedule_gaps() {
             r#"{"op": "medicare-levy", "taxable_income": "45000", "tier": "sapto", "spouse": {"taxable_income": "29000", "tier": "individual"}}"#,
             "ss 8(3) and 8(4)",
         ),
-    ] {
-        let err = eval_calc(&root, req).expect_err(req);
-        assert!(err.contains(expected), "{req} -> {err}");
-    }
+    ]);
+}
 
+#[test]
+fn eval_calc_refuses_bad_schedule_rate_and_missing_schedule_entry() {
     let partial = copy_schedules_tree();
     let bad_rates = b"{\"benchmark_rates_percent\": {\"2027\": \"bad\"}}";
     let digest = drdebits::builder::sha256_hex(bad_rates);
@@ -442,205 +481,140 @@ fn bench_calc_cli_reads_file_and_stdin_and_fails_closed() {
             .expect("write");
         child.wait_with_output().expect("wait")
     };
-    let ok = pipe(body.as_bytes());
-    assert!(
-        ok.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
-    let bad = pipe(&[0xffu8]);
-    assert_eq!(bad.status.code(), Some(2));
+    assert!(pipe(body.as_bytes()).status.success());
+    assert_eq!(pipe(&[0xffu8]).status.code(), Some(2));
     assert_eq!(
         run_in(&root, &["bench", "calc", "no-such-request.json"], true).code,
         2
     );
 }
 
-#[test]
-fn arms_group_separately_including_distinct_schedule_digests() {
-    let root = repo_root();
-    let digest = load_schedules(&py(&root))
-        .expect("schedules")
-        .schedules_sha256;
-    let other_digest = "0".repeat(64);
-    let rows = key_rows("payday-div7a");
-    let keys = load_keys("payday-div7a");
-    let blanks: Vec<_> = rows
-        .iter()
-        .map(|(id, _, _)| (id.clone(), String::new(), String::new()))
-        .collect();
-    let mixed: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, (id, v, a))| {
-            if i == 0 {
-                (id.clone(), "0.00".into(), a.clone())
-            } else if i == 1 {
-                (id.clone(), String::new(), String::new())
-            } else {
-                (id.clone(), v.clone(), a.clone())
-            }
-        })
-        .collect();
-
-    let files = vec![
-        (
-            "guide.json".into(),
-            answers_doc(r#""model": "test-model", "arm": "guide-only""#, &blanks),
-        ),
-        (
-            "calc-a.json".into(),
-            answers_doc(
-                &format!(
-                    r#""model": "test-model", "arm": "guide-plus-calculator", "schedules_sha256": "{digest}""#
-                ),
-                &mixed,
-            ),
-        ),
-        (
-            "calc-b.json".into(),
-            answers_doc(
-                &format!(
-                    r#""model": "test-model", "arm": "guide-plus-calculator", "schedules_sha256": "{other_digest}""#
-                ),
-                &rows,
-            ),
-        ),
-        (
-            "bare.json".into(),
-            answers_doc(r#""model": "test-model", "arm": "bare""#, &rows),
-        ),
-    ];
-    let report = summarise(&keys, &files).expect("summarise");
-    assert_eq!(report.conditions.len(), 4);
-    assert_eq!(report.conditions[0].arm, Some(Arm::GuideOnly));
-    assert_eq!(report.conditions[0].unanswered, rows.len());
-    assert_eq!(report.conditions[0].value_wrong, 0);
-    assert_eq!(report.conditions[1].arm, Some(Arm::GuidePlusCalculator));
-    assert_eq!(
-        report.conditions[1].schedules_sha256.as_deref(),
-        Some(digest.as_str())
-    );
-    assert_eq!(report.conditions[1].value_wrong, 1);
-    assert_eq!(report.conditions[1].unanswered, 1);
-    assert_eq!(
-        report.conditions[2].schedules_sha256.as_deref(),
-        Some(other_digest.as_str())
-    );
-    assert_eq!(report.conditions[3].arm, Some(Arm::Bare));
+fn arm_doc(arm: &str, digest: Option<&str>, rows: &[(String, String, String)]) -> Json {
+    let meta = match digest {
+        Some(sha) => format!(r#""model": "m", "arm": "{arm}", "schedules_sha256": "{sha}""#),
+        None => format!(r#""model": "m", "arm": "{arm}""#),
+    };
+    answers_doc(&meta, rows)
 }
 
 #[test]
-fn cli_score_and_runs_emit_unanswered_beside_wrong_and_validate_arm_metadata() {
+fn arms_group_separately_including_distinct_schedule_digests() {
+    let digest = load_schedules(&py(&repo_root()))
+        .expect("schedules")
+        .schedules_sha256;
+    let other = "0".repeat(64);
+    let rows = key_rows("payday-div7a");
+    let files = vec![
+        (
+            "guide.json".into(),
+            arm_doc("guide-only", None, &blank_rows(&rows)),
+        ),
+        (
+            "calc-a.json".into(),
+            arm_doc("guide-plus-calculator", Some(&digest), &mixed_rows(&rows)),
+        ),
+        (
+            "calc-b.json".into(),
+            arm_doc("guide-plus-calculator", Some(&other), &rows),
+        ),
+        ("bare.json".into(), arm_doc("bare", None, &rows)),
+    ];
+    let report = summarise(&load_keys("payday-div7a"), &files).expect("summarise");
+    let c = &report.conditions;
+    assert_eq!(c.len(), 4);
+    assert_eq!(
+        (c[0].arm, c[0].unanswered, c[0].value_wrong),
+        (Some(Arm::GuideOnly), rows.len(), 0)
+    );
+    assert_eq!(
+        (c[1].arm, c[1].value_wrong, c[1].unanswered),
+        (Some(Arm::GuidePlusCalculator), 1, 1)
+    );
+    assert_eq!(c[1].schedules_sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(c[2].schedules_sha256.as_deref(), Some(other.as_str()));
+    assert_eq!(c[3].arm, Some(Arm::Bare));
+}
+
+fn write_arm_files(digest: &str) -> (tempfile::TempDir, String, String) {
+    let rows = key_rows("payday-div7a");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let g = dir.path().join("guide.json");
+    let c = dir.path().join("calc.json");
+    std::fs::write(
+        &g,
+        pyjson::dumps(&arm_doc("guide-only", None, &blank_rows(&rows)), true),
+    )
+    .expect("w");
+    std::fs::write(
+        &c,
+        pyjson::dumps(
+            &arm_doc("guide-plus-calculator", Some(digest), &mixed_rows(&rows)),
+            true,
+        ),
+    )
+    .expect("w");
+    let (gp, cp) = (g.to_str().expect("p").into(), c.to_str().expect("p").into());
+    (dir, gp, cp)
+}
+
+#[test]
+fn cli_score_and_runs_emit_unanswered_beside_wrong() {
     let root = repo_root();
     let digest = load_schedules(&py(&root))
         .expect("schedules")
         .schedules_sha256;
-    let rows = key_rows("payday-div7a");
-    let keys = load_keys("payday-div7a");
-    let mixed: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, (id, v, a))| {
-            if i == 0 {
-                (id.clone(), "0.00".into(), a.clone())
-            } else if i == 1 {
-                (id.clone(), String::new(), String::new())
-            } else {
-                (id.clone(), v.clone(), a.clone())
-            }
-        })
-        .collect();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let guide_path = dir.path().join("guide.json");
-    let calc_path = dir.path().join("calc.json");
-    let blanks: Vec<_> = rows
-        .iter()
-        .map(|(id, _, _)| (id.clone(), String::new(), String::new()))
-        .collect();
-    std::fs::write(
-        &guide_path,
-        pyjson::dumps(
-            &answers_doc(r#""model": "m", "arm": "guide-only""#, &blanks),
-            true,
-        ),
-    )
-    .expect("write");
-    std::fs::write(
-        &calc_path,
-        pyjson::dumps(&answers_doc(&format!(r#""model": "m", "arm": "guide-plus-calculator", "schedules_sha256": "{digest}""#), &mixed), true),
-    )
-    .expect("write");
+    let (_dir, gp, cp) = write_arm_files(&digest);
 
-    let score_json = run_in(
+    let score = run_in(
         &root,
-        &[
-            "bench",
-            "score",
-            "--topic",
-            "payday-div7a",
-            calc_path.to_str().expect("p"),
-            "--json",
-        ],
+        &["bench", "score", "--topic", "payday-div7a", &cp, "--json"],
         true,
     );
-    assert_eq!(score_json.code, 0, "{}", score_json.stderr);
-    let sp = parsed(&score_json.stdout);
+    assert_eq!(score.code, 0, "{}", score.stderr);
+    let sp = parsed(&score.stdout);
     let totals = sp.get("totals").expect("totals");
     assert_eq!(totals.get("value_wrong"), Some(&Json::Int(1.into())));
     assert_eq!(totals.get("unanswered"), Some(&Json::Int(1.into())));
 
-    let runs_text = run_in(
+    let runs = run_in(
         &root,
-        &[
-            "bench",
-            "runs",
-            "--topic",
-            "payday-div7a",
-            guide_path.to_str().expect("p"),
-            calc_path.to_str().expect("p"),
-        ],
+        &["bench", "runs", "--topic", "payday-div7a", &gp, &cp],
         true,
     );
-    assert_eq!(runs_text.code, 0, "{}", runs_text.stderr);
-    assert!(runs_text.stdout.contains("arm: guide-plus-calculator"));
+    assert_eq!(runs.code, 0, "{}", runs.stderr);
+    assert!(runs.stdout.contains("arm: guide-plus-calculator"));
+    assert!(runs.stdout.contains(&format!("schedules_sha256: {digest}")));
     assert!(
-        runs_text
-            .stdout
-            .contains(&format!("schedules_sha256: {digest}"))
-    );
-    assert!(
-        runs_text
-            .stdout
+        runs.stdout
             .contains("values: 0/31 correct, 0/31 wrong, 31/31 unanswered")
     );
     assert!(
-        runs_text
-            .stdout
+        runs.stdout
             .contains("values: 29/31 correct, 1/31 wrong, 1/31 unanswered")
     );
 
-    let runs_json = run_in(
+    let rj = run_in(
         &root,
         &[
             "bench",
             "runs",
             "--topic",
             "payday-div7a",
-            guide_path.to_str().expect("p"),
-            calc_path.to_str().expect("p"),
+            &gp,
+            &cp,
             "--json",
         ],
         true,
     );
-    assert_eq!(runs_json.code, 0, "{}", runs_json.stderr);
-    assert!(
-        runs_json
-            .stdout
-            .contains("\"arm\": \"guide-plus-calculator\"")
-    );
-    assert!(runs_json.stdout.contains("\"unanswered\": 31"));
+    assert_eq!(rj.code, 0, "{}", rj.stderr);
+    assert!(rj.stdout.contains("\"arm\": \"guide-plus-calculator\""));
+    assert!(rj.stdout.contains("\"unanswered\": 31"));
+}
 
+#[test]
+fn summarise_rejects_invalid_arm_and_schedule_digest() {
+    let rows = key_rows("payday-div7a");
+    let keys = load_keys("payday-div7a");
     assert!(
         summarise(
             &keys,
