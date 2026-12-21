@@ -9979,3 +9979,79 @@ fn the_facts_from_check_only_adds_its_own_findings() {
         report
     });
 }
+
+#[test]
+fn sub_cent_and_whole_dollar_truncations_block_and_exact_flag_separates_rounding() {
+    let cases = [
+        ("$100.00 + $0.009 = $100.00", false, false, "100.009"),
+        ("$100.00 + $0.006 = $100.00", false, false, "100.006"),
+        ("-$100.00 - $0.009 = -$100.00", false, false, "-100.009"),
+        ("$100 + $0.99 = $100", false, false, "100.99"),
+        ("$500 / 3 = $166.66", false, false, "166.67"),
+        ("$500 / 3 = $166.67", true, false, "166.67"),
+        ("2 / 3 = 66.6%", false, false, "66.67%"),
+        ("2 / 3 = 66.7%", true, false, "66.67%"),
+        ("$100.00 + $0.005 = $100.00", true, false, "100.005"),
+        ("$100.00 + $0.005 = $100.01", true, false, "100.005"),
+        ("$100.00 + $0.004 = $100.00", true, false, "100.004"),
+        ("$120,000 x 12% = $14,400", true, true, "14400.00"),
+        ("100 / 3 = 33.33 + 0 = 33", true, false, "33.33"),
+        ("100 / 3 = 10 + 23.33 = 33.33", true, false, "33.33"),
+        (
+            "$100.00 + $0.009 = $100.00 + $10.00 = $110.00",
+            false,
+            false,
+            "100.009",
+        ),
+        ("2 + 3 = 1 + 4 = 5", true, true, "5.00"),
+    ];
+    for (text, matches, exact, computed) in cases {
+        let found = calculations(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].matches, matches, "{text}: {}", found[0].computed);
+        assert_eq!(found[0].exact, exact, "{text}");
+        assert_eq!(found[0].computed, computed, "{text}");
+    }
+}
+
+#[test]
+fn gate_json_emits_exact_flag_and_blocks_truncated_facts_laundering() {
+    let facts = r#"{"facts": {"base": "$100.00", "adj": "$0.009"}}"#;
+    let report = with_facts("$100.00 + $0.009 = $100.00\nTotal $100.00.", facts);
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert!(
+        report
+            .blocks
+            .iter()
+            .any(|b| b.contains("computes to 100.009")),
+        "{:?}",
+        report.blocks
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir for gate --json fixture");
+    let draft = DRAFT.replace(
+        "- None identified.",
+        "- Exact: $100 + $50 = $150.\n- Rounded: 100 / 3 = 33.33.",
+    );
+    let draft_path = dir.path().join("draft.md");
+    std::fs::write(&draft_path, draft).expect("write draft fixture");
+    let draft_str = draft_path
+        .to_str()
+        .expect("draft fixture path is valid UTF-8");
+    let res = run_in(&repo_root(), &["gate", "--json", draft_str], false);
+    assert_eq!(res.code, i32::from(EXIT_PASS), "{}", res.stderr);
+    let parsed = pyjson::loads(&res.stdout).expect("gate --json emits valid JSON");
+    let Some(pyjson::Json::Array(calcs)) = parsed.get("calculations") else {
+        panic!(
+            "expected calculations array, got {:?}",
+            parsed.get("calculations")
+        );
+    };
+    assert_eq!(calcs.len(), 3);
+    assert_eq!(calcs[0].get("matches"), Some(&pyjson::Json::Bool(true)));
+    assert_eq!(calcs[0].get("exact"), Some(&pyjson::Json::Bool(true)));
+    assert_eq!(calcs[1].get("matches"), Some(&pyjson::Json::Bool(true)));
+    assert_eq!(calcs[1].get("exact"), Some(&pyjson::Json::Bool(true)));
+    assert_eq!(calcs[2].get("matches"), Some(&pyjson::Json::Bool(true)));
+    assert_eq!(calcs[2].get("exact"), Some(&pyjson::Json::Bool(false)));
+}
