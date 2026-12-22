@@ -2182,7 +2182,7 @@ fn a_supplied_fact_and_a_shown_calculation_pass_the_facts_check() {
         report.reviews
     );
     assert_eq!(report.notes, [NAMED, CAVEAT]);
-    // Without --facts the gate adds no facts-check note.
+    // The command decides whether to run the optional facts check.
     assert!(check(DRAFT, &conclusions()).notes.is_empty());
 }
 
@@ -2432,6 +2432,8 @@ fn a_malformed_facts_file_is_refused() {
     }
 }
 
+const NO_FACTS: &str = "No facts supplied. Dollar amounts and percentages were not traced. Use --facts or --facts-from.";
+
 #[test]
 fn the_command_reads_a_facts_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -2450,7 +2452,17 @@ fn the_command_reads_a_facts_file() {
         all.extend(args);
         run_in(dir.path(), &all, false)
     };
+    let plain = gate(&["invented.md"]);
+    assert_eq!(plain.code, i32::from(EXIT_PASS));
+    assert!(plain.stdout.contains(&format!("  note: {NO_FACTS}\n")));
+    let json = gate(&["--json", "invented.md"]);
+    assert_eq!(json.code, plain.code);
+    assert_eq!(
+        pyjson::loads(&json.stdout).unwrap().get("notes"),
+        Some(&pyjson::Json::Array(vec![pyjson::Json::str_obj(NO_FACTS)]))
+    );
     let out = gate(&["--facts", "facts.json", "draft.md"]);
+    assert!(!out.stdout.contains(NO_FACTS));
     assert_eq!(
         out.code,
         i32::from(EXIT_PASS),
@@ -2469,6 +2481,7 @@ fn the_command_reads_a_facts_file() {
         out.stdout
     );
     let out = gate(&["--facts", "facts.json", "--json", "invented.md"]);
+    assert!(!out.stdout.contains(NO_FACTS));
     assert_eq!(
         out.code,
         i32::from(EXIT_REVIEW),
@@ -9546,6 +9559,7 @@ fn the_command_harvests_facts_from_claude_and_codex_transcripts() {
     std::fs::write(dir.path().join("claude.jsonl"), claude).unwrap();
     std::fs::write(dir.path().join("draft.md"), DRAFT).unwrap();
     let pass = gate(&["--facts-from", "claude.jsonl", "draft.md"]);
+    assert!(!pass.stdout.contains(NO_FACTS));
     assert_eq!(
         pass.code,
         i32::from(EXIT_PASS),
