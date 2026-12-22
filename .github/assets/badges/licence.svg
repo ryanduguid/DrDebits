@@ -1,1 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="119" height="20" role="img" aria-label="licence: Apache-2.0"><title>licence: Apache-2.0</title><filter id="blur"><feGaussianBlur stdDeviation="16"/></filter><linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><clipPath id="r"><rect width="119" height="20" rx="3"/></clipPath><g clip-path="url(#r)"><rect width="47" height="20" fill="#000000"/><rect x="47" width="72" height="20" fill="#66023c"/><rect width="119" height="20" fill="url(#s)"/></g><g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110"><g transform="scale(.1)"><g aria-hidden="true" fill="#010101"><text x="245" y="150" fill-opacity=".8" filter="url(#blur)" textLength="370">licence</text><text x="245" y="150" fill-opacity=".3" textLength="370">licence</text></g><text x="245" y="140" textLength="370">licence</text></g><g transform="scale(.1)"><g aria-hidden="true" fill="#010101"><text x="840" y="150" fill-opacity=".8" filter="url(#blur)" textLength="620">Apache-2.0</text><text x="840" y="150" fill-opacity=".3" textLength="620">Apache-2.0</text></g><text x="840" y="140" textLength="620">Apache-2.0</text></g></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="138" height="22" viewBox="0 0 138 22" role="img" aria-label="licence: Apache-2.0">
+  <title>licence: Apache-2.0</title>
+  <clipPath id="b"><rect width="138" height="22" rx="4"/></clipPath>
+  <g clip-path="url(#b)">
+    <rect width="57" height="22" fill="#000000"/>
+    <rect x="57" width="81" height="22" fill="#66023C"/>
+    <rect x=".5" y=".5" width="137" height="21" rx="3.5" stroke="#E5E4E2" fill="none"/>
+  </g>
+  <g font-family="Verdana,DejaVu Sans,sans-serif" font-size="11" text-anchor="middle">
+    <text x="28.5" y="15" fill="#E5E4E2" textLength="42" lengthAdjust="spacingAndGlyphs">licence</text>
+    <text x="97.5" y="15" fill="#E5E4E2" textLength="66" lengthAdjust="spacingAndGlyphs">Apache-2.0</text>
+  </g>
+</svg>
