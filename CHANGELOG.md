@@ -8,6 +8,16 @@ release.
 
 ## [Unreleased]
 
+## [v0.13.0] - 2026-12-22
+
+### Release scope and source currency
+
+Verify saved receipts with the build and guide that issued them. The expanded
+preservation report changes the digest even if the verdict stays the same.
+This release records APESB's December guidance for forensic accounting and
+valuation services and checks the cited controls in ASD's December manual.
+The guide-wide source check and review due dates remain unchanged.
+
 ### Added
 
 - `gate --verify-receipt <PATH>` (mutually exclusive with `--receipt`) to verify a saved unsigned SHA-256 integrity receipt's envelope, `receipt_sha256` self-hash and bound guide, policy, response, input-manifest, report and verdict fields against a recomputed gate run (plain text or `--json`; exits 0 on match, 1 on tampering or drift, 2 on unreadable or malformed files).
