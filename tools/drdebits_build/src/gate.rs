@@ -4421,6 +4421,11 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
     );
     if let Some(facts) = &facts {
         check_facts(&response.text, facts, &mut report);
+    } else {
+        report.notes.push(
+            "No facts supplied. Dollar amounts and percentages were not traced. Use --facts or --facts-from."
+                .into(),
+        );
     }
     if let Some(authorities) = &authorities {
         check_authorities(&response.text, authorities, &mut report);
