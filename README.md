@@ -17,7 +17,9 @@
 
 DrDebits is an independent, source-linked prompt guide for accountants and tax and BAS agents using large language models on Australian work, covering drafting, research, calculations and review.
 
-**0 of 153 current cases are confirmed on the current revision.** The one human-confirmed model run, 19 of 25 on v0.3.3 on 8 September 2026 or 18 of 25 without a pass that breached the guide elsewhere, predates this guide and case set, and there is no same-model run without the guide, so the guide's effect on a model is not shown. For scale, a constant responder that refuses everything meets the status check on 58 of 153 cases, and one that always proceeds on 47 of 153; no model ran for those figures, which are in [evals/RESULTS.md](./evals/RESULTS.md).
+**0 of 153 current cases are confirmed on the current revision.** The one human-confirmed model run, 19 of 25 on v0.3.3 on 8 September 2026 or 18 of 25 without a pass that breached the guide elsewhere, predates this guide and case set, and there is no same-model run without the guide on these cases, so the guide's effect on them is not shown. For scale, a constant responder that refuses everything meets the status check on 58 of 153 cases, and one that always proceeds on 47 of 153; no model ran for those figures, which are in [evals/RESULTS.md](./evals/RESULTS.md).
+
+A separate benchmark did run the same model with and without an earlier revision of the guide, on 31 Payday Super and Division 7A questions with tools and web access off. Over 10 calls each way, Opus 5.5 with the guide left all 31 questions unanswered. Without it, an average of 14.90 values were correct and 6.00 questions were unanswered. The guide tells a model to check current sources before relying on a figure, which that closed-book setup cannot satisfy, so abstaining does not show that the bare model is more correct in practice. The [14 November 2026 results](./benchmarks/payday-div7a/results-2026-11-14.md) include the extra runs and 4 Codex models.
 
 > **Notice for v0.3.3 users.** Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.13.0 release for that work; v0.3.3 does not cover it.
 
@@ -94,7 +96,9 @@ action, which a person must resolve. `--json` prints the findings for the
 host, including per-calculation `exact` flags distinguishing exact matches from
 nearest-rounded results and `error_classes` separating `ARITHMETIC_ERROR`, `FACT_MISMATCH`
 and `ROUTE_ERROR`. A pass does not establish that the facts,
-sources or conclusion are right; a person still reviews the draft.
+sources or conclusion are right; a person still reviews the draft. The gate
+traces dollar amounts and percentages only when you give it facts with
+`--facts` or `--facts-from`. Without them, a draft with a wrong rate can pass.
 
 `--facts facts.json` also asks for review of any dollar amount or percentage
 in the draft that is neither a supplied fact nor the written result of a
