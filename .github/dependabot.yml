@@ -32,6 +32,7 @@ updates:
     directories:
       - /tools/drdebits_build
       - /tools/drdebits_build/fuzz
+      - /.github/mutation-score
     schedule:
       interval: weekly
     cooldown:
