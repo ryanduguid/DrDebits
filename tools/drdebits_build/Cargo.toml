@@ -1,7 +1,7 @@
 [package]
 name = "drdebits-build"
 version = "1.0.0"
-description = "Deterministic build and verification tooling for the DrDebits guide"
+description = "Guardrails CLI and verification tooling for AI in Australian tax, compliance and advisory work (APES 110, TPB Code, AML/CTF)"
 license = "Apache-2.0 AND MIT"
 edition = "2024"
 rust-version = "1.99"

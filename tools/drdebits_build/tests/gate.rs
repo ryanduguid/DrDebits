@@ -4035,7 +4035,7 @@ fn preserved(original: &str, rewrite: &str) -> gate::Report {
 
 const ORIGINAL: &str = "Deduct $1,100 (10% of it is GST) under s 8-1 of the Income Tax Assessment Act 1997 and TR 2006/10; a $1.2 million cap.";
 
-const PRESERVE_NOTE: &str = "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun";
+const PRESERVE_NOTE: &str = "preserve check: it compares each word with a digit as written, with any unit word after it, each Act section, ruling id, Division, Part and Schedule, and closed-set polarity/negation terms, by how often each appears; not other words before a figure, figures in words or which figure belongs to which noun";
 
 #[test]
 fn a_rewrite_that_keeps_every_figure_and_citation_passes() {
@@ -4656,9 +4656,7 @@ fn the_preserve_check_does_not_read_words_or_position() {
             "The rate is fifteen per cent.",
             "The rate is twenty per cent.",
         ),
-        ("A loss of $250.", "A profit of $250."),
         ("Pay AUD 1,000.", "Pay USD 1,000."),
-        ("You may deduct $500.", "You may not deduct $500."),
         ("See SMSFR 2008/1.", "See SMSFD 2008/1."),
         ("Lodge by October 31.", "Lodge by March 31."),
         ("Interest is 4.5% p.a.", "Interest is 4.5% p.m."),
@@ -5577,7 +5575,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     ("Due 30 June 2025.", "Due 30 June 2026.", 1),
     ("The rate is 45%.", "The rate is 45 %.", 1),
     ("Pay $20,000.", "Pay $20 000.", 1),
-    ("You may deduct $500.", "You may not deduct $500.", 0),
+    ("You may deduct $500.", "You may not deduct $500.", 3),
     (
         "See ss 8(3) and 8(4) of the Medicare Levy Act 1986.",
         "See ss 8(3) and 8(5) of the Medicare Levy Act 1986.",
@@ -5674,7 +5672,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
         "A pays $500 and B pays 500.00 dollars.",
         1,
     ),
-    ("A loss of $250.", "A gain of $250.", 0),
+    ("A loss of $250.", "A gain of $250.", 3),
     ("A loss of ($250).", "A gain of $250.", 1),
     (
         "See paragraph (a) of subsection 9-5(1) of the A New Tax System (Goods and Services Tax) Act 1999.",
@@ -7624,7 +7622,7 @@ const PRESERVE_CASES: &[(&str, &str, i32)] = &[
     (
         "The balance is $500 credit.",
         "The balance is $500 debit.",
-        0,
+        3,
     ), // C17
     (
         "@@| Account | Debit | Credit |\n|---|---|---|\n| Cash | 500 | |\n| Loan | | 700 |",

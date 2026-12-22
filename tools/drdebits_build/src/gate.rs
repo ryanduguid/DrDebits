@@ -3607,7 +3607,7 @@ fn not_stated<'a, T, K: std::hash::Hash + Eq>(
 /// 1997` keeps `s 8-1` of that Act but `s 8-1(1)` does not.
 pub fn check_preserved(response: &str, original: &str, report: &mut Report) {
     report.notes.push(
-        "preserve check: it compares each word with a digit as written, with any unit word after it, and each Act section, ruling id, Division, Part and Schedule, by how often each appears; not words before a figure, figures in words or which figure belongs to which noun"
+        "preserve check: it compares each word with a digit as written, with any unit word after it, each Act section, ruling id, Division, Part and Schedule, and closed-set polarity/negation terms, by how often each appears; not other words before a figure, figures in words or which figure belongs to which noun"
             .into(),
     );
     let lf = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
@@ -3641,8 +3641,8 @@ fn compare<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>, report: &mut Rep
             .replace_all(&ANY_DASH.replace_all(text, "-"), "${1}${2}${3}")
             .into_owned()
     };
-    let (mut dropped, mut added, mut named, mut unread) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut dropped, mut added, mut named, mut unread, mut polarity) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (original, response) in pairs {
         let (was, now) = (figures(&soft(original)), figures(&soft(response)));
         let (mut cited, mut recited) = (stated_citations(original), stated_citations(response));
@@ -3669,6 +3669,11 @@ fn compare<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>, report: &mut Rep
                 .into_iter()
                 .map(|(w, _)| w.clone()),
         );
+        for term in crate::gate_polarity::changed_terms(original, response) {
+            if !polarity.contains(&term) {
+                polarity.push(term);
+            }
+        }
     }
     let mut seen = std::collections::HashSet::new();
     unread.retain(|w| seen.insert(w.clone()));
@@ -3690,7 +3695,13 @@ fn compare<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>, report: &mut Rep
             named.join(", ")
         ));
     }
-    if !dropped.is_empty() || !added.is_empty() || !named.is_empty() {
+    if !polarity.is_empty() {
+        report.reviews.push(format!(
+            "preserve check: polarity or negation wording changed ({}); a person must verify meaning was not reversed",
+            polarity.join(", ")
+        ));
+    }
+    if !dropped.is_empty() || !added.is_empty() || !named.is_empty() || !polarity.is_empty() {
         report.record_error(ErrorClass::FactMismatch);
     }
     if !unread.is_empty() {
@@ -3800,8 +3811,18 @@ pub struct Args {
     /// response, any supplied input file or any loaded repository source file.
     /// Marks `signed: false` and `integrity_kind: "unsigned_sha256_digest"`;
     /// provides deterministic integrity checking, not a digital signature.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with = "verify_receipt")]
     receipt: Option<String>,
+    /// Verify a saved unsigned SHA-256 integrity receipt at PATH against the
+    /// supplied response, inputs, guide and freshly recomputed report. Exits 0
+    /// on match, 1 on digest/field mismatch or tampering, and 2 if an input or
+    /// receipt file cannot be read or parsed.
+    #[arg(
+        long = "verify-receipt",
+        value_name = "PATH",
+        conflicts_with = "receipt"
+    )]
+    verify_receipt: Option<String>,
 }
 
 const RECEIPT_DOMAIN: &[u8] = b"drdebits.gate.receipt.v1\0";
@@ -4101,7 +4122,7 @@ pub fn receipt_self_hash(fields: &[(String, Json)]) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_receipt(
+fn receipt_fields(
     sources: &crate::builder::Sources,
     response_sha256: &str,
     inputs_sha256: &str,
@@ -4109,7 +4130,7 @@ fn build_receipt(
     report_val: &Json,
     verdict: &str,
     code: u8,
-) -> String {
+) -> Vec<(String, Json)> {
     let guide_sha256 = builder::build_digests(sources)
         .into_iter()
         .find(|(k, _)| *k == "guide_sha256")
@@ -4118,7 +4139,7 @@ fn build_receipt(
     let policy_hash = policy_sha256(&sources.whole_response.prohibited_conclusions);
     let canonical_report = pyjson::dumps(report_val, true);
     let report_sha256 = builder::sha256_hex(canonical_report.as_bytes());
-    let mut fields = vec![
+    vec![
         ("schema_version".into(), Json::Int(BigInt::from(1))),
         (
             "tool_version".into(),
@@ -4140,7 +4161,28 @@ fn build_receipt(
         ("response_sha256".into(), Json::str_obj(response_sha256)),
         ("inputs_sha256".into(), Json::str_obj(inputs_sha256)),
         ("report_sha256".into(), Json::Str(report_sha256)),
-    ];
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_receipt(
+    sources: &crate::builder::Sources,
+    response_sha256: &str,
+    inputs_sha256: &str,
+    report: &Report,
+    report_val: &Json,
+    verdict: &str,
+    code: u8,
+) -> String {
+    let mut fields = receipt_fields(
+        sources,
+        response_sha256,
+        inputs_sha256,
+        report,
+        report_val,
+        verdict,
+        code,
+    );
     let receipt_sha256 = receipt_self_hash(&fields);
     fields.push(("receipt_sha256".into(), Json::Str(receipt_sha256)));
     format!("{}\n", pyjson::dumps(&Json::Object(fields), true))
@@ -4394,6 +4436,18 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
     }
     let (verdict, code) = report.verdict();
     let report_val = report_json(&report);
+    if let Some(verify_path) = &args.verify_receipt {
+        let expected = receipt_fields(
+            &sources,
+            &response.raw_sha256,
+            &inputs_sha256,
+            &report,
+            &report_val,
+            verdict,
+            code,
+        );
+        return crate::gate_receipt::run_verify_receipt(verify_path, &expected, args.json);
+    }
     if let Some(receipt_path) = &args.receipt {
         let receipt_body = build_receipt(
             &sources,

@@ -1065,3 +1065,359 @@ fn py_read_text_covers_ok_os_and_decode_errors() {
         Err(drdebits::py::ReadError::Decode(_))
     ));
 }
+
+fn preserve_flip(orig: &str, rewr: &str) -> drdebits::gate::Report {
+    let mut r = drdebits::gate::Report::default();
+    drdebits::gate::check_preserved(rewr, orig, &mut r);
+    r
+}
+
+#[test]
+fn preserve_from_flags_all_polarity_terms_and_unicode_dash_bypass() {
+    for (orig, rewr, terms) in [
+        (
+            "A loss of $250.",
+            "A profit of $250.",
+            &["loss", "profit"][..],
+        ),
+        ("A gain of $250.", "A loss of $250.", &["loss", "gain"][..]),
+        (
+            "You may deduct $500.",
+            "You may not deduct $500.",
+            &["not"][..],
+        ),
+        ("Always claim $500.", "Never claim $500.", &["never"][..]),
+        (
+            "Either $100 or $200.",
+            "Neither $100 nor $200.",
+            &["neither", "nor"][..],
+        ),
+        (
+            "The $500 item is deductible.",
+            "The $500 item is non-deductible.",
+            &["deductible", "non-deductible"][..],
+        ),
+        (
+            "The $500 item is assessable.",
+            "The $500 item is non-assessable.",
+            &["assessable", "non-assessable"][..],
+        ),
+        (
+            "The $200 supply is taxable.",
+            "The $200 supply is exempt.",
+            &["exempt", "taxable"][..],
+        ),
+        (
+            "The $300 sum is payable.",
+            "The $300 sum is refundable.",
+            &["payable", "refundable"][..],
+        ),
+        (
+            "No $100 credit applies.",
+            "A $100 debit applies.",
+            &["no", "credit", "debit"][..],
+        ),
+        (
+            "This $50 fee is permitted.",
+            "This $50 fee is prohibited.",
+            &["prohibited", "permitted"][..],
+        ),
+    ] {
+        let report = preserve_flip(orig, rewr);
+        assert_eq!(report.verdict(), ("REVIEW", 3), "{orig} -> {rewr}");
+        for term in terms {
+            assert!(
+                report
+                    .reviews
+                    .iter()
+                    .any(|m| m.contains("polarity or negation") && m.contains(term)),
+                "{orig} -> {rewr} missing {term}: {:?}",
+                report.reviews
+            );
+        }
+        assert!(
+            report
+                .error_classes
+                .contains(&drdebits::gate::ErrorClass::FactMismatch)
+        );
+    }
+    for unicode_rewr in [
+        "The $500 supply is non\u{2011}taxable.",
+        "The $500 item is non\u{00AD}deductible.",
+        "The $500 item is NON\u{2013}DEDUCTIBLE.",
+    ] {
+        assert_eq!(
+            preserve_flip("The $500 item is deductible.", unicode_rewr).verdict(),
+            ("BLOCK", 1)
+        );
+    }
+    for (orig, rewr, expected) in [
+        (
+            "The $500 supply is taxable.",
+            "The $500 supply is non\u{2011}taxable.",
+            vec!["taxable"],
+        ),
+        (
+            "The $500 item is deductible.",
+            "The $500 item is non\u{00AD}deductible.",
+            vec!["deductible"],
+        ),
+        (
+            "The $500 item is deductible.",
+            "The $500 item is NON\u{2013}DEDUCTIBLE.",
+            vec!["deductible", "non-deductible"],
+        ),
+        (
+            "The $500 item is non-assessable.",
+            "The $500 item is NON\u{2212}ASSESSABLE.",
+            vec![],
+        ),
+    ] {
+        assert_eq!(
+            drdebits::gate_polarity::changed_terms(orig, rewr),
+            expected,
+            "{orig} -> {rewr}"
+        );
+    }
+    let kept = preserve_flip(
+        "The $500 outgoing is --non-deductible-- and non-assessable.",
+        "It is NON-ASSESSABLE; the $500 outgoing stays non-deductible.",
+    );
+    assert_eq!(kept.verdict(), ("PASS", 0));
+    assert!(kept.reviews.is_empty());
+}
+
+fn write_receipt_fixture(
+    dir: &std::path::Path,
+    root: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let draft = dir.join("draft.md");
+    let other = dir.join("other.md");
+    let receipt = dir.join("receipt.json");
+    std::fs::write(&draft, pass_response()).expect("write draft");
+    std::fs::write(&other, block_response()).expect("write other");
+    let emit = run_in(
+        root,
+        &[
+            "gate",
+            "--receipt",
+            receipt.to_str().unwrap(),
+            draft.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(emit.code, 0);
+    (draft, other, receipt)
+}
+
+#[test]
+fn verify_receipt_accepts_matching_pass_and_block_receipts() {
+    let root = repo_root();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (draft, other, receipt) = write_receipt_fixture(dir.path(), &root);
+    let r = receipt.to_str().unwrap();
+    let d = draft.to_str().unwrap();
+    let ok_plain = run_in(&root, &["gate", "--verify-receipt", r, d], true);
+    assert_eq!(ok_plain.code, 0, "{}", ok_plain.stderr);
+    assert!(ok_plain.stdout.contains("receipt verified"));
+    let ok_json = run_in(&root, &["gate", "--json", "--verify-receipt", r, d], true);
+    assert_eq!(ok_json.code, 0);
+    let parsed = pyjson::loads(&ok_json.stdout).expect("json");
+    assert_eq!(parsed.get("verified"), Some(&Json::Bool(true)));
+    assert_eq!(parsed.get("signed"), Some(&Json::Bool(false)));
+    assert_eq!(
+        parsed.get("integrity_kind").and_then(Json::as_str),
+        Some("unsigned_sha256_digest")
+    );
+    assert_eq!(parsed.get("mismatches"), Some(&Json::Array(vec![])));
+    let block_rcpt = dir.path().join("block.json");
+    assert_eq!(
+        run_in(
+            &root,
+            &[
+                "gate",
+                "--receipt",
+                block_rcpt.to_str().unwrap(),
+                other.to_str().unwrap()
+            ],
+            true
+        )
+        .code,
+        1
+    );
+    assert_eq!(
+        run_in(
+            &root,
+            &[
+                "gate",
+                "--verify-receipt",
+                block_rcpt.to_str().unwrap(),
+                other.to_str().unwrap()
+            ],
+            true
+        )
+        .code,
+        0
+    );
+}
+
+#[test]
+fn verify_receipt_rejects_tampering_drift_parse_errors_and_flag_conflict() {
+    let root = repo_root();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (draft, other, receipt) = write_receipt_fixture(dir.path(), &root);
+    let tampered = dir.path().join("tampered.json");
+    let bad_json = dir.path().join("bad.json");
+    let non_obj = dir.path().join("array.json");
+    let raw = std::fs::read_to_string(&receipt).expect("read receipt");
+    std::fs::write(
+        &tampered,
+        raw.replace("\"signed\": false", "\"signed\": true"),
+    )
+    .expect("tampered");
+    std::fs::write(&bad_json, "{not valid json").expect("bad json");
+    std::fs::write(&non_obj, "[]").expect("array json");
+    let d = draft.to_str().unwrap();
+    let bad_sig = run_in(
+        &root,
+        &["gate", "--verify-receipt", tampered.to_str().unwrap(), d],
+        true,
+    );
+    assert_eq!(bad_sig.code, 1);
+    assert!(bad_sig.stdout.contains("signed must be false"));
+    assert!(bad_sig.stdout.contains("receipt_sha256 mismatch"));
+    let drift = run_in(
+        &root,
+        &[
+            "gate",
+            "--json",
+            "--verify-receipt",
+            receipt.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(drift.code, 1);
+    assert_eq!(
+        pyjson::loads(&drift.stdout).expect("json").get("verified"),
+        Some(&Json::Bool(false))
+    );
+    for bad in [bad_json, non_obj, dir.path().join("missing.json")] {
+        assert_eq!(
+            run_in(
+                &root,
+                &["gate", "--verify-receipt", bad.to_str().unwrap(), d],
+                true
+            )
+            .code,
+            2
+        );
+    }
+    let conflict = run_in(
+        &root,
+        &[
+            "gate",
+            "--receipt",
+            receipt.to_str().unwrap(),
+            "--verify-receipt",
+            receipt.to_str().unwrap(),
+            d,
+        ],
+        true,
+    );
+    assert_eq!(conflict.code, 2);
+}
+
+#[test]
+fn verify_receipt_text_rejects_duplicates_injected_fields_and_per_field_tampering() {
+    let expected: Vec<(String, Json)> = vec![
+        (
+            "schema_version".into(),
+            Json::Int(num_bigint::BigInt::from(1)),
+        ),
+        ("tool_version".into(), Json::str_obj("0.12.0")),
+        ("signed".into(), Json::Bool(false)),
+        (
+            "integrity_kind".into(),
+            Json::str_obj("unsigned_sha256_digest"),
+        ),
+        ("verdict".into(), Json::str_obj("PASS")),
+        ("exit_code".into(), Json::Int(num_bigint::BigInt::from(0))),
+        ("status".into(), Json::str_obj("DRAFT")),
+        ("guide_sha256".into(), Json::str_obj(&"a".repeat(64))),
+        ("policy_sha256".into(), Json::str_obj(&"b".repeat(64))),
+        ("response_sha256".into(), Json::str_obj(&"c".repeat(64))),
+        ("inputs_sha256".into(), Json::str_obj(&"d".repeat(64))),
+        ("report_sha256".into(), Json::str_obj(&"e".repeat(64))),
+    ];
+    let make_valid = |fields: Vec<(String, Json)>| -> String {
+        let h = drdebits::gate::receipt_self_hash(&fields);
+        let mut all = fields;
+        all.push(("receipt_sha256".into(), Json::Str(h)));
+        pyjson::dumps(&Json::Object(all), false)
+    };
+    assert!(
+        drdebits::gate_receipt::verify_receipt_text(&make_valid(expected.clone()), &expected)
+            .unwrap()
+            .is_empty()
+    );
+    let dup = r#"{"schema_version":1,"schema_version":1}"#;
+    assert!(
+        drdebits::gate_receipt::verify_receipt_text(dup, &expected)
+            .unwrap_err()
+            .contains("duplicate key")
+    );
+    let mut injected = expected.clone();
+    injected.push(("signature".into(), Json::str_obj("valid")));
+    let m_inj =
+        drdebits::gate_receipt::verify_receipt_text(&make_valid(injected), &expected).unwrap();
+    assert!(
+        m_inj
+            .iter()
+            .any(|s| s.contains("unexpected receipt field: signature"))
+    );
+    for key in [
+        "tool_version",
+        "verdict",
+        "exit_code",
+        "status",
+        "guide_sha256",
+        "policy_sha256",
+        "response_sha256",
+        "inputs_sha256",
+        "report_sha256",
+    ] {
+        let mut altered = expected.clone();
+        let slot = altered.iter_mut().find(|(k, _)| k == key).unwrap();
+        slot.1 = Json::str_obj("tampered");
+        let m =
+            drdebits::gate_receipt::verify_receipt_text(&make_valid(altered), &expected).unwrap();
+        assert!(
+            m.iter()
+                .any(|s| s.contains(key) && s.contains("recomputed")),
+            "key={key} m={m:?}"
+        );
+    }
+    let bad_env = drdebits::gate_receipt::verify_receipt_text(
+        r#"{"schema_version":2,"signed":false,"integrity_kind":"other"}"#,
+        &expected,
+    )
+    .unwrap();
+    assert!(bad_env.iter().any(|s| s.contains("schema_version")));
+    assert!(bad_env.iter().any(|s| s.contains("integrity_kind")));
+    assert!(
+        bad_env
+            .iter()
+            .any(|s| s.contains("receipt_sha256 is missing"))
+    );
+    for bad_hex in ["BADHEX".to_string(), "A".repeat(64), "g".repeat(64)] {
+        let json_str = format!(
+            r#"{{"schema_version":1,"signed":false,"integrity_kind":"unsigned_sha256_digest","receipt_sha256":"{bad_hex}"}}"#
+        );
+        let m = drdebits::gate_receipt::verify_receipt_text(&json_str, &expected).unwrap();
+        assert!(
+            m.iter().any(|s| s.contains("64 lowercase hex")),
+            "{bad_hex}"
+        );
+    }
+}

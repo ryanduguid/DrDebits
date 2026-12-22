@@ -44,6 +44,8 @@ pub mod error;
 pub mod evals;
 pub mod fuzz;
 pub mod gate;
+pub mod gate_polarity;
+pub mod gate_receipt;
 pub mod harness;
 pub mod linkcheck;
 pub mod model;

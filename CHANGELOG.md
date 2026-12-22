@@ -8,6 +8,16 @@ release.
 
 ## [Unreleased]
 
+### Added
+
+- `gate --verify-receipt <PATH>` (mutually exclusive with `--receipt`) to verify a saved unsigned SHA-256 integrity receipt's envelope, `receipt_sha256` self-hash and bound guide, policy, response, input-manifest, report and verdict fields against a recomputed gate run (plain text or `--json`; exits 0 on match, 1 on tampering or drift, 2 on unreadable or malformed files).
+- Closed-set polarity and negation term comparison (20 terms including `not`, `never`, `no`, `exempt`, `taxable`, `deductible`, `non-deductible`, `loss`, `gain`, `profit`, `payable`, `refundable`, `credit`, `debit`, `prohibited`, `permitted`) in `gate --preserve-from`, flagging count deltas as `REVIEW` (`exit 3`, `FACT_MISMATCH`).
+- Prebuilt 6-target Sigstore-attested `drdebits_build` quick-start in `README.md`, aligned `Cargo.toml` crate description and expanded CLI/control-plane/audience index in `llms.txt`.
+
+### Fixed
+
+- Marked `gate --receipt` outputs explicitly as unsigned SHA-256 digests (`"signed": false`, `"integrity_kind": "unsigned_sha256_digest"`) inside the hashed payload and documented signed GitHub release verification (`gh release verify` and `gh attestation verify`) (#410).
+
 ## [v0.12.0] - 2026-12-22
 
 Tooling, calculation-gate precision, multi-turn behaviour test and attested benchmark-schedule release merged since `v0.11.0` (19 December 2026).
