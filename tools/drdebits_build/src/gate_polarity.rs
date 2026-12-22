@@ -42,7 +42,7 @@ fn normalise_dashes(text: &str) -> String {
 }
 
 fn count_terms(text: &str) -> [usize; POLARITY_TERMS.len()] {
-    let cleaned = normalise_dashes(text);
+    let cleaned = normalise_dashes(text).replace("--", " ");
     let mut counts = [0usize; POLARITY_TERMS.len()];
     for token in cleaned.split(|c: char| !c.is_ascii_alphabetic() && c != '-') {
         let word = token.trim_matches('-');

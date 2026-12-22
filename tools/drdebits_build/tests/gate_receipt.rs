@@ -260,6 +260,19 @@ fn receipt_attests_pass_block_and_review_and_verifies_canonical_digests() {
         true,
     );
     assert_eq!(review_out.code, 3, "{}", review_out.stderr);
+    let verified = run_in(
+        &root,
+        &[
+            "gate",
+            "--verify-receipt",
+            r_review.to_str().unwrap(),
+            review_file.to_str().unwrap(),
+            "--facts",
+            facts_file.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(verified.code, 0, "{}", verified.stderr);
     let review_rec = verify_receipt_self_hash(&std::fs::read_to_string(&r_review).unwrap());
     assert_eq!(
         review_rec.get("verdict").and_then(Json::as_str),
@@ -1070,6 +1083,38 @@ fn preserve_flip(orig: &str, rewr: &str) -> drdebits::gate::Report {
     let mut r = drdebits::gate::Report::default();
     drdebits::gate::check_preserved(rewr, orig, &mut r);
     r
+}
+
+#[test]
+fn preserve_mismatch_distinguishes_each_change_from_unchanged_text() {
+    use drdebits::gate::ErrorClass::FactMismatch;
+
+    let same = preserve_flip("Claim $500.", "Claim $500.");
+    assert!(same.error_classes.is_empty());
+    for (original, rewrite) in [
+        ("Claim $500.", "Claim it."),
+        ("Claim it.", "Claim $500."),
+        ("Claim it.", "Do not claim it."),
+        ("See 2006/10.", "See TR 2006/10."),
+    ] {
+        let report = preserve_flip(original, rewrite);
+        assert_eq!(
+            report.error_classes,
+            [FactMismatch],
+            "{original} -> {rewrite}"
+        );
+    }
+}
+
+#[test]
+fn double_hyphens_separate_negation_from_an_aside() {
+    let original = "You may not--for this item--claim $500.";
+    let rewrite = "You may now--for this item--claim $500.";
+    assert_eq!(
+        drdebits::gate_polarity::changed_terms(original, rewrite),
+        ["not"]
+    );
+    assert_eq!(preserve_flip(original, rewrite).verdict(), ("REVIEW", 3));
 }
 
 #[test]

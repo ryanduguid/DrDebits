@@ -286,6 +286,10 @@ the gate with exit 2.
 
 `--verify-receipt PATH` (mutually exclusive with `--receipt`) reads a saved receipt JSON file, rejects duplicate or unexpected keys, verifies its envelope (`schema_version: 1`, `signed: false`, `integrity_kind: "unsigned_sha256_digest"`), recomputes `receipt_sha256` under `drdebits.gate.receipt.v1\0` and checks every bound field (`tool_version`, `verdict`, `exit_code`, `status`, `guide_sha256`, `policy_sha256`, `response_sha256`, `inputs_sha256`, `report_sha256`) against the recomputed run, exiting 0 when the saved receipt matches (including a matching `REVIEW` or `BLOCK` receipt), 1 on tampering or drift and 2 if the receipt or an input cannot be read or parsed.
 
+Verify a receipt with the same build and guide that produced it. A change to
+the report text, including the expanded `--preserve-from` note in this version,
+changes the report digest even if the inputs and verdict stay the same.
+
 #### Write-time `PreToolUse` hook
 
 Prompt instructions alone cannot keep ungrounded figures or broken arithmetic
