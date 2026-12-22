@@ -62,10 +62,21 @@ approvals and human review in the host before client work.
 ### Gate each high-impact draft
 
 Prompt wording cannot make a model meet the output contract either. Have the
-host run the builder's `gate` command on each high-impact draft before anyone
-relies on it:
+host run the `drdebits_build` executable's `gate` command on each high-impact
+draft before anyone relies on it. For Australian CFOs, finance teams and
+registered practices moving finance AI from pilots into controlled production,
+`drdebits_build gate` (`--facts`, `--preserve-from` and `--verify-receipt`) and
+`audit-checklist` (`app-1-7-adm`, `apes-110-confidentiality` and
+`tpb-gs55-disclosure`) supply runnable, offline write-time governance
+controls.
+
+Prebuilt, Sigstore-attested standalone binaries ship on every [GitHub Release](https://github.com/ryanduguid/DrDebits/releases/latest) for 6 targets (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`), verified with `gh release verify` and `gh attestation verify` against `drdebits_build-<tag>-SHA256SUMS` (see [Integrity](#integrity)).
 
 ```bash
+# Using a verified prebuilt release binary:
+drdebits_build gate draft.md
+
+# Or building from a verified source checkout (Rust 1.99+):
 cargo run --manifest-path tools/drdebits_build/Cargo.toml --locked --release -- gate draft.md
 ```
 
@@ -200,16 +211,24 @@ character references or Markdown line triggers may change, whilst every other
 paragraph stays byte-for-byte identical in place. Across plain and frozen
 stretches, every word holding a digit (as written, with any listed unit word
 and matching brackets) and every Act section, ruling id, Division, Part and
-Schedule must keep its count, and the rewrite may add none. Dropped, altered or
-added figures, or altered citations, block (exit 1); an added citation, unread
-citation-like text or unknown figure character asks for review (exit 3); an
-unreadable original stops the gate (exit 2). See `gate --help` and the scanner
-rustdoc in `tools/drdebits_build/src/gate.rs` for the full lexical rules and
-unit lists. The check does not read figures in words (`fifteen per cent`); a word or sign before a
-figure, so not sign or negating words (`loss` to `profit`, `may` to `may not`),
-currency codes (`AUD 1,000` to `USD 1,000`), a month before the day (`October
-31`) or a ruling series or court the authorities check does not read (`SMSFR
-2008/1` to `SMSFD 2008/1`, `(2019) 266 CLR 1` to `(2019) 266 FCR 1`); a unit
+Schedule must keep its count, and the rewrite may add none. Across each
+plain-prose paragraph pair, a closed set of 20 polarity and negation terms
+(`not`, `never`, `no`, `neither`, `nor`, `exempt`, `taxable`, `deductible`,
+`non-deductible`, `assessable`, `non-assessable`, `loss`, `gain`, `profit`,
+`payable`, `refundable`, `credit`, `debit`, `prohibited`, `permitted`) is also
+compared by count so flips such as `loss` to `profit`, `may` to `may not` or
+`deductible` to `non-deductible` ask for review (`REVIEW`, exit 3,
+`FACT_MISMATCH`).
+Dropped, altered or added figures, or altered citations, block (exit 1); an
+added citation, polarity or negation count change, unread citation-like text or
+unknown figure character asks for review (exit 3); an unreadable original stops
+the gate (exit 2). See `gate --help` and the scanner rustdoc in
+`tools/drdebits_build/src/gate.rs` for the full lexical rules and unit lists.
+The check does not read figures in words (`fifteen per cent`); signs or words
+outside the closed polarity list, currency codes (`AUD
+1,000` to `USD 1,000`), a month before the day (`October 31`) or a ruling series
+or court the authorities check does not read (`SMSFR 2008/1` to `SMSFD 2008/1`,
+`(2019) 266 CLR 1` to `(2019) 266 FCR 1`); a unit
 that is not the very next word, as after another word (`90 business days`, `$5
 full percentage points`) or after sentence punctuation (`$5, million`); a word
 after a figure or unit outside the lists (`$300 per person`, `$5
@@ -264,6 +283,12 @@ is not confined to `--root`; a missing, unreadable or malformed JSONL file stops
 the gate with exit 2.
 
 `--receipt PATH` writes a deterministic unsigned SHA-256 integrity receipt JSON file (`"signed": false`, `"integrity_kind": "unsigned_sha256_digest"`) binding the guide, policy, response, input manifest and report digests under domain `drdebits.gate.receipt.v1\0` before emitting the report and returning exit 0, 1 or 3. It refuses to overwrite the response, any supplied input file or any loaded repository source file (exit 2). A local receipt is an unsigned integrity digest for audit trails, not a digital signature or cryptographic attestation.
+
+`--verify-receipt PATH` (mutually exclusive with `--receipt`) reads a saved receipt JSON file, rejects duplicate or unexpected keys, verifies its envelope (`schema_version: 1`, `signed: false`, `integrity_kind: "unsigned_sha256_digest"`), recomputes `receipt_sha256` under `drdebits.gate.receipt.v1\0` and checks every bound field (`tool_version`, `verdict`, `exit_code`, `status`, `guide_sha256`, `policy_sha256`, `response_sha256`, `inputs_sha256`, `report_sha256`) against the recomputed run, exiting 0 when the saved receipt matches (including a matching `REVIEW` or `BLOCK` receipt), 1 on tampering or drift and 2 if the receipt or an input cannot be read or parsed.
+
+Verify a receipt with the same build and guide that produced it. A change to
+the report text, including the expanded `--preserve-from` note in this version,
+changes the report digest even if the inputs and verdict stay the same.
 
 #### Write-time `PreToolUse` hook
 

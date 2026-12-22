@@ -3,10 +3,13 @@
 > Versioned, primary-source-grounded instructions and operating guardrails for LLM-assisted Australian accounting and tax work, built on the APES 110 Code of Ethics, the TPB Code of Professional Conduct under the Tax Agent Services Act 2009 and AML/CTF obligations. The guide is normative; this file is an index that routes into it.
 
 Version: `0.12.0`
+Audience: Australian accountants, registered tax and BAS agents, auditors and AI-tooling engineers building compliant LLM workflows under APES 110, APES 220, the TPB Code (TASA 2009) and AML/CTF obligations.
 Release status: published; signed tag `v0.12.0`
 Sources last checked: 2026-10-14
 
 - Repository: https://github.com/ryanduguid/DrDebits
+- Prebuilt Sigstore-attested `drdebits_build` binaries for 6 targets (Linux musl, macOS and Windows x86_64/arm64) with `SHA256SUMS` and provenance attestations ship on [GitHub Releases](https://github.com/ryanduguid/DrDebits/releases/latest).
+- Key CLI controls: `gate` (exact decimal calculation reperformance, `--facts`, `--facts-from`, `--authorities`, `--client-context`, `--source`, `--preserve-from` with polarity/negation flip review, `--receipt` and `--verify-receipt`), `stage`/`grant`/`fence`/`settle`/`recover` fail-closed external-write control plane, `audit-checklist` (`app-1-7-adm`, `apes-110-confidentiality`, `tpb-gs55-disclosure`, `engagement-clause`) and `bench schedules`/`bench calc`/`bench score` (attested answer-free schedules separating `unanswered` from `value_wrong`). Together they give Australian CFOs, finance teams and registered practices runnable, offline write-time governance controls when moving finance AI from pilots into controlled production.
 - The guide does not make anyone a registered tax or BAS agent and is not advice. Conclusions stay with the registered practitioner.
 
 ## Instructions to the model
