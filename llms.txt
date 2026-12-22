@@ -2,9 +2,9 @@
 
 > Versioned, primary-source-grounded instructions and operating guardrails for LLM-assisted Australian accounting and tax work, built on the APES 110 Code of Ethics, the TPB Code of Professional Conduct under the Tax Agent Services Act 2009 and AML/CTF obligations. The guide is normative; this file is an index that routes into it.
 
-Version: `0.12.0`
+Version: `0.13.0`
 Audience: Australian accountants, registered tax and BAS agents, auditors and AI-tooling engineers building compliant LLM workflows under APES 110, APES 220, the TPB Code (TASA 2009) and AML/CTF obligations.
-Release status: published; signed tag `v0.12.0`
+Release status: published; signed tag `v0.13.0`
 Sources last checked: 2026-10-14
 
 - Repository: https://github.com/ryanduguid/DrDebits

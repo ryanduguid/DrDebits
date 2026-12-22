@@ -1058,7 +1058,11 @@ fn the_ai_source_watch_keeps_its_dates_and_release_checks() {
         ),
         (
             "APESB AI guidance for APES 215 and APES 225 (locate via APESB)",
-            &["25 November 2026", "Not issued when checked on 2026-11-28"],
+            &[
+                "December 2026",
+                "Published guidance checked on 2026-12-22",
+                "DrDebits does not cover forensic accounting or valuation services",
+            ],
         ),
         (
             "IESBA technology focus page",
@@ -1067,7 +1071,8 @@ fn the_ai_source_watch_keeps_its_dates_and_release_checks() {
         (
             "ASD Information security manual",
             &[
-                "September 2026 release",
+                "December 2026 release",
+                "Listed controls checked on 2026-12-22",
                 "ISM-2113",
                 "ISM-2133 to ISM-2135",
                 "ISM-2156 to ISM-2159",

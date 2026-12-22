@@ -1,4 +1,8 @@
 entries:
+  - version: "0.13.0"
+    date: "2026-12-22"
+    status: "Published"
+    change: "Adds verification of unsigned gate receipts and flags changes to polarity and negation in rewrites. Records the December 2026 APESB guidance and ASD manual without changing the guide-wide source review dates."
   - version: "0.12.0"
     date: "2026-12-22"
     status: "Published"
