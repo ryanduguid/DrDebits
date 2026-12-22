@@ -1185,6 +1185,23 @@ fn preserve_from_flags_all_polarity_terms_and_unicode_dash_bypass() {
     );
     assert_eq!(kept.verdict(), ("PASS", 0));
     assert!(kept.reviews.is_empty());
+
+    let dup = preserve_flip(
+        "# Section 1\n\nA loss of $250.\n\n# Section 2\n\nAnother loss of $300.",
+        "# Section 1\n\nA profit of $250.\n\n# Section 2\n\nAnother profit of $300.",
+    );
+    assert_eq!(dup.verdict(), ("REVIEW", 3));
+    let polarity_notes: Vec<&String> = dup
+        .reviews
+        .iter()
+        .filter(|m| m.contains("polarity or negation"))
+        .collect();
+    assert_eq!(polarity_notes.len(), 1, "{:?}", dup.reviews);
+    assert!(
+        polarity_notes[0].contains("(loss, profit)"),
+        "{}",
+        polarity_notes[0]
+    );
 }
 
 fn write_receipt_fixture(
