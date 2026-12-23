@@ -8,6 +8,10 @@ release.
 
 ## [Unreleased]
 
+### Changed
+
+- **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*, ss 12-405 and 12A-110 in Schedule 1):** pinned `C2026C00516` (Compilation No 228) does not include `C2026A00112`, Schedule 4 items 98 to 101, which commenced on 1 January 2027. The source-status section now records the amendments as in force and the income years they apply to. No guide control relies on those sections, and the pin is unchanged.
+
 ## [v0.13.0] - 2026-12-22
 
 ### Release scope and source currency
