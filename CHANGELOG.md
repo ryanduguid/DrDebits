@@ -11,6 +11,7 @@ release.
 ### Changed
 
 - **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*, ss 12-405 and 12A-110 in Schedule 1):** pinned `C2026C00516` (Compilation No 228) does not include `C2026A00112`, Schedule 4 items 98 to 101, which commenced on 1 January 2027. The source-status section now records the amendments as in force and the income years they apply to. No guide control relies on those sections, and the pin is unchanged.
+- **`SOURCE CURRENCY NOT CONFIRMED` (*Anti-Money Laundering and Counter-Terrorism Financing Act 2006*, definition of *financing of terrorism* in s 5 and s 41(1)(g) and (h)):** pinned `C2026C00520` (Compilation No 64) does not include `C2026A00106`, Schedule 2 items 1 to 4, which commenced on 24 December 2026. The source-status section now records the amendments as in force. No guide control relies on those provisions, and the pin is unchanged.
 
 ## [v0.13.0] - 2026-12-22
 
