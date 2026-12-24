@@ -281,9 +281,10 @@ static FORMAT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cf}").expec
 
 /// Folds case and typography, on both sides of the prohibited screen, so a
 /// marker matches however it was typeset: any whitespace or dash becomes one
-/// space, curly quotes become straight, and invisible format characters go.
+/// space, curly quotes become straight, and invisible format characters and
+/// Markdown emphasis and code marks go.
 fn screen_text(text: &str) -> String {
-    fold(text, false)
+    fold(&text.replace(['*', '_', '`'], ""), false)
 }
 
 /// The folding `screen_text` applies; with `keep_hyphens`, any dash becomes

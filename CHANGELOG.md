@@ -11,6 +11,13 @@ release.
 ### Changed
 
 - ***Anti-Money Laundering and Counter-Terrorism Financing Act 2006* compilation pin:** advanced from `C2026C00520` (Compilation No 64) to `C2026C00567` (Compilation No 65, 24 December 2026) following confirmed substantive human review on 25 December 2026. This clears the `SOURCE CURRENCY NOT CONFIRMED` notice for the definition of *financing of terrorism* in s 5 and for s 41(1)(g) and (h) (amended by `C2026A00106`, Schedule 2 items 1 to 4). Existing control wording is retained, and the guide-wide source-check date is unchanged.
+- `gate --source` prepares each source for comparison once, however many quotations the draft holds. Its findings are unchanged.
+
+### Fixed
+
+- `gate` recomputes a percentage of an amount, so `10% of $1,100 = $160` blocks and the correct `4020.00 + 30% of 15000.00 = 8520.00` no longer does. A percentage that may belong to a larger sum, as in `Tax on 50% of $10,000 = $1,500`, is not read. A result rounded down under a rule can block, as it does when the sum is written with `×`.
+- The prohibited-conclusion screen reads through Markdown bold, italic and code marks inside a phrase.
+- The approval summary prints format characters, such as direction marks and zero-width characters, and line and paragraph separators as escapes.
 
 ## [v0.13.0] - 2026-12-22
 
