@@ -27,6 +27,11 @@ updates:
       # unapproved SHA to the portfolio audit without changing the workflow,
       # so re-pin by hand instead.
       - dependency-name: "ryanduguid/release-policy/.github/workflows/*"
+      # The secrets scan fails when .github/secrets-rules.toml differs from the
+      # action's own rules. Pull requests are scanned with the base's pin, so an
+      # update that changes the rules passes, then fails every pull request after
+      # it. Move this pin by hand, then copy the new rules.
+      - dependency-name: "ryanduguid/release-policy/.github/actions/*"
 
   - package-ecosystem: cargo
     directories:
