@@ -1736,29 +1736,34 @@ pub fn load_facts(text: &str) -> Result<Vec<Fact>, String> {
         .collect()
 }
 
-fn known_amounts(facts: &[Fact], calculations: &[Calculation]) -> Vec<Amount> {
-    let mut known: Vec<Amount> = facts.iter().map(|f| f.amount.clone()).collect();
-    let is_known = |known: &[Amount], a: &Amount| known.iter().any(|k| k.same(a));
+type AmountKey = (BigInt, BigInt, bool);
+
+fn known_amounts(
+    facts: &[Fact],
+    calculations: &[Calculation],
+) -> std::collections::HashSet<AmountKey> {
+    let mut known: std::collections::HashSet<AmountKey> =
+        facts.iter().map(|f| amount_key(&f.amount)).collect();
     for c in calculations.iter().filter(|c| c.matches) {
         // Plain numbers such as `11` or `12` months are not amounts.
         let inputs_known = c
             .operands
             .iter()
             .filter(|t| t.contains('$') || t.ends_with('%'))
-            .all(|t| Amount::read(t).is_some_and(|a| is_known(&known, &a)));
+            .all(|t| Amount::read(t).is_some_and(|a| known.contains(&amount_key(&a))));
         if inputs_known {
             known.extend(
                 c.results
                     .iter()
                     .filter(|t| t.contains('$') || t.ends_with('%'))
-                    .filter_map(|t| Amount::read(t)),
+                    .filter_map(|t| Amount::read(t).map(|a| amount_key(&a))),
             );
         }
     }
     known
 }
 
-fn amount_key(a: &Amount) -> (BigInt, BigInt, bool) {
+fn amount_key(a: &Amount) -> AmountKey {
     let (mut x, mut y) = (a.value.n.clone(), a.value.d.clone());
     while !y.is_zero() {
         let r = &x % &y;
@@ -2144,9 +2149,16 @@ pub fn merge_facts(
 /// and notes only, never a block: it finds amounts it cannot trace, and
 /// cannot show that a traced amount is right or came from the fact it equals.
 pub fn check_facts(response: &str, facts: &[Fact], report: &mut Report) {
+    let mut fact_names: std::collections::HashMap<AmountKey, Vec<String>> =
+        std::collections::HashMap::new();
+    for f in facts {
+        fact_names
+            .entry(amount_key(&f.amount))
+            .or_default()
+            .push(py::repr_str(&f.name));
+    }
     let known = known_amounts(facts, &report.calculations);
-    let is_known = |list: &[Amount], a: &Amount| list.iter().any(|k| k.same(a));
-    let failed_results: Vec<Amount> = report
+    let failed_results: std::collections::HashSet<AmountKey> = report
         .calculations
         .iter()
         .filter(|c| !c.matches)
@@ -2157,13 +2169,14 @@ pub fn check_facts(response: &str, facts: &[Fact], report: &mut Report) {
                 .filter(|t| t.contains('$') || t.ends_with('%'))
                 .peekable();
             monetary.peek().is_some()
-                && monetary.all(|t| Amount::read(t).is_some_and(|a| is_known(&known, &a)))
+                && monetary
+                    .all(|t| Amount::read(t).is_some_and(|a| known.contains(&amount_key(&a))))
         })
         .flat_map(|c| {
             c.results
                 .iter()
                 .filter(|t| t.contains('$') || t.ends_with('%'))
-                .filter_map(|t| Amount::read(t))
+                .filter_map(|t| Amount::read(t).map(|a| amount_key(&a)))
         })
         .collect();
     let mut untraced: Vec<String> = Vec::new();
@@ -2174,28 +2187,24 @@ pub fn check_facts(response: &str, facts: &[Fact], report: &mut Report) {
         let (list, item) = match Amount::read(written) {
             None => (&mut unread, written.to_string()),
             Some(a) => {
-                let names: Vec<String> = facts
-                    .iter()
-                    .filter(|f| f.amount.same(&a))
-                    .map(|f| py::repr_str(&f.name))
-                    .collect();
-                match names.as_slice() {
-                    [] if is_known(&known, &a) => return,
-                    [] => {
-                        if !is_known(&failed_results, &a) {
+                let key = amount_key(&a);
+                match fact_names.get(&key).map(Vec::as_slice) {
+                    None | Some([]) if known.contains(&key) => return,
+                    None | Some([]) => {
+                        if !failed_results.contains(&key) {
                             fact_mismatch = true;
                         }
                         (&mut untraced, written.to_string())
                     }
-                    [name] => (
+                    Some([name]) => (
                         &mut equal,
                         format!("{written} is equal in amount to fact {name}"),
                     ),
-                    [others @ .., last] => (
+                    Some([others @ .., last]) => (
                         &mut equal,
                         format!(
                             "{written} is equal in amount to {} facts, {} and {last}; ambiguous, so the gate does not pick one",
-                            names.len(),
+                            others.len() + 1,
                             others.join(", ")
                         ),
                     ),
@@ -2470,7 +2479,7 @@ pub fn check_client_context(
                 return;
             }
             let joined = matched.join(", ");
-            if known.iter().any(|k| k.same(&a)) {
+            if known.contains(&amount_key(&a)) {
                 let note = format!(
                     "client-context check: {written} also matches {joined} as well as current-client facts; confirm the figure belongs to this client"
                 );
@@ -4874,5 +4883,103 @@ mod tests {
             }
         }
         assert!(read_stream(FailingReader).is_err());
+    }
+
+    #[test]
+    fn amount_key_matches_same_across_edge_cases() {
+        let big: BigInt = "12345678901234567890123456789012345678901234567890"
+            .parse()
+            .expect("big int");
+        let scale: BigInt = BigInt::from(10).pow(20);
+        let samples = [
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(1)), false),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(100)), false),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(-7)), false),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(1)), true),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(100)), true),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(2)), false),
+            Amount::new(Q::new(BigInt::from(2), BigInt::from(4)), false),
+            Amount::new(Q::new(BigInt::from(-50), BigInt::from(100)), false),
+            Amount::new(Q::new(BigInt::from(2), BigInt::from(-4)), false),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(2)), true),
+            Amount::new(Q::new(BigInt::from(50), BigInt::from(100)), true),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(10)), false),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(10)), true),
+            Amount::new(Q::new(BigInt::from(10), BigInt::from(100)), true),
+            Amount::new(Q::new(BigInt::from(100), BigInt::from(1)), false),
+            Amount::new(Q::new(BigInt::from(-10000), BigInt::from(100)), false),
+            Amount::new(Q::new(big.clone(), scale.clone()), false),
+            Amount::new(Q::new(&big * 3, &scale * 3), false),
+            Amount::new(Q::new(&big + 1, scale), false),
+        ];
+        let text_samples = [
+            "$0", "$0.00", "-$0.00", "0%", "0.00%", "$100", "100.00", "-$100", "−$100", "10%",
+            "10.00%", "$0.10", "0.1",
+        ];
+        let by_text: Vec<Amount> = text_samples.into_iter().filter_map(Amount::read).collect();
+        let all: Vec<&Amount> = samples.iter().chain(by_text.iter()).collect();
+        for a in &all {
+            let ka = amount_key(a);
+            for b in &all {
+                let kb = amount_key(b);
+                assert_eq!(ka == kb, a.same(b), "key mismatch for {ka:?} vs {kb:?}");
+            }
+        }
+        let subset: Vec<&Amount> = all.iter().step_by(2).copied().collect();
+        let set: std::collections::HashSet<AmountKey> =
+            subset.iter().map(|a| amount_key(a)).collect();
+        for a in &all {
+            assert_eq!(
+                set.contains(&amount_key(a)),
+                subset.iter().any(|k| k.same(a))
+            );
+        }
+    }
+
+    #[test]
+    fn check_facts_hash_index_handles_duplicates_derived_and_failed_calcs() {
+        let big = "12345678901234567890123456789012345678901234567890";
+        let json = format!(
+            r#"{{"facts": {{"a": "$100", "b": "$100.00", "c": "-$100.00",
+                "gst": "10.00%", "nil": "$0.00", "big": "${big}.50"}}}}"#
+        );
+        let facts = load_facts(&json).expect("valid facts");
+        let text = format!(
+            "$100 + $0 = $100\n\
+             $100 × 10% = $10.00\n\
+             $100 × 10% = $12.00\n\
+             0% and ${big}.5\n\
+             ${big}.51\n",
+        );
+        let mut report = Report {
+            calculations: calculations(&text),
+            ..Report::default()
+        };
+        check_facts(&text, &facts, &mut report);
+        let big_note = format!("${big}.5 is equal in amount to fact 'big'");
+        assert!(report.notes.iter().any(|n| {
+            n.contains("$100 is equal in amount to 3 facts, 'a', 'b' and 'c'; ambiguous")
+        }));
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("10% is equal in amount to fact 'gst'"))
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("$0 is equal in amount to fact 'nil'"))
+        );
+        assert!(report.notes.iter().any(|n| n.contains(&big_note)));
+        let joined_reviews = report.reviews.join("\n");
+        assert!(!joined_reviews.contains("$10.00"), "{joined_reviews}");
+        assert!(joined_reviews.contains("$12.00"), "{joined_reviews}");
+        assert!(joined_reviews.contains("0%"), "{joined_reviews}");
+        assert!(
+            joined_reviews.contains(&format!("{big}.51")),
+            "{joined_reviews}"
+        );
     }
 }
