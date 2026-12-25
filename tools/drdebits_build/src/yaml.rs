@@ -481,6 +481,71 @@ impl Value {
     }
 }
 
+/// Canonical mapping key matching `Value::py_eq` for O(1) duplicate detection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum YamlKey {
+    None,
+    Int(BigInt),
+    Float(u64),
+    NaN(usize),
+    Str(String),
+    Bytes(Vec<u8>),
+    Date(Date),
+    DateTimeNaive {
+        date: Date,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        microsecond: u32,
+    },
+    DateTimeAware(i128),
+    Tuple(Vec<YamlKey>),
+}
+
+impl YamlKey {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::None => Some(Self::None),
+            Value::Bool(b) => Some(Self::Int(BigInt::from(u8::from(*b)))),
+            Value::Int(i) => Some(Self::Int(i.clone())),
+            Value::Float(f, node_id) => {
+                if f.is_nan() {
+                    Some(Self::NaN(*node_id))
+                } else if f.is_finite()
+                    && f.fract() == 0.0
+                    && let Some(i) = <BigInt as num_traits::FromPrimitive>::from_f64(*f)
+                {
+                    Some(Self::Int(i))
+                } else {
+                    Some(Self::Float(f.to_bits()))
+                }
+            }
+            Value::Str(s) => Some(Self::Str(s.clone())),
+            Value::Bytes(b) => Some(Self::Bytes(b.clone())),
+            Value::Date(d) => Some(Self::Date(*d)),
+            Value::DateTime(dt) => {
+                if dt.tz.is_some() {
+                    Some(Self::DateTimeAware(dt.utc_micros()))
+                } else {
+                    Some(Self::DateTimeNaive {
+                        date: dt.date,
+                        hour: dt.hour,
+                        minute: dt.minute,
+                        second: dt.second,
+                        microsecond: dt.microsecond,
+                    })
+                }
+            }
+            Value::Tuple(items) => items
+                .iter()
+                .map(Self::from_value)
+                .collect::<Option<Vec<_>>>()
+                .map(Self::Tuple),
+            Value::List(_) | Value::Dict(_) | Value::Set(_) => None,
+        }
+    }
+}
+
 /// The deepest nesting the Python builder composed before its recursion limit.
 pub const MAX_DEPTH: usize = 490;
 
@@ -3042,18 +3107,19 @@ impl Loader {
                 Some(self.nodes[node].start),
             ));
         };
-        let mut mapping: Vec<(Value, Value)> = Vec::new();
+        let mut mapping: Vec<(Value, Value)> = Vec::with_capacity(pairs.len());
+        let mut seen: HashSet<YamlKey> = HashSet::with_capacity(pairs.len());
         for (key_node, value_node) in pairs {
             let key = self.construct_object(key_node)?;
-            if !key.hashable() {
+            let Some(canonical) = YamlKey::from_value(&key) else {
                 return Err(self.marked(
                     Some("while constructing a mapping"),
                     Some(self.nodes[node].start),
                     Some("found unhashable key".into()),
                     Some(self.nodes[key_node].start),
                 ));
-            }
-            if mapping.iter().any(|(k, _)| k.py_eq(&key)) {
+            };
+            if !seen.insert(canonical) {
                 let shown = key
                     .repr()
                     .map_err(|e| Error::Internal(format!("ValueError: {e}")))?;
@@ -3470,5 +3536,139 @@ mod tests {
             load("|\n  \n \n  x\n").unwrap().repr().unwrap(),
             "'\\n\\nx\\n'"
         );
+    }
+
+    #[test]
+    fn yaml_key_matches_py_eq_and_hashing_across_all_variants() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let digest = |key: &YamlKey| {
+            let mut hasher = DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish()
+        };
+        let d1 = Date::fromisoformat("2026-01-01").unwrap();
+        let d2 = Date::fromisoformat("2026-01-02").unwrap();
+        let make_dt = |date, hour, tz| DateTime {
+            date,
+            hour,
+            minute: 0,
+            second: 0,
+            microsecond: 0,
+            tz,
+        };
+        let exact_1e30 = <BigInt as num_traits::FromPrimitive>::from_f64(1.0e30).unwrap();
+        let pow_10_20 = BigInt::from(10u64).pow(20);
+        let pow_10_30 = BigInt::from(10u64).pow(30);
+        let neg_2_pow_100 = -(BigInt::from(1u64) << 100u32);
+        let values = vec![
+            Value::None,
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Int(0.into()),
+            Value::Int(1.into()),
+            Value::Int((-1).into()),
+            Value::Int(pow_10_20),
+            Value::Int(pow_10_30),
+            Value::Int(exact_1e30),
+            Value::Int(neg_2_pow_100),
+            Value::Float(0.0, 1),
+            Value::Float(-0.0, 2),
+            Value::Float(1.0, 3),
+            Value::Float(1.0, 4),
+            Value::Float(-1.0, 5),
+            Value::Float(1.5, 6),
+            Value::Float(1.5, 7),
+            Value::Float(1.0e20, 8),
+            Value::Float(1.0e30, 9),
+            Value::Float(-(2.0f64.powi(100)), 10),
+            Value::Float(f64::NAN, 11),
+            Value::Float(f64::NAN, 12),
+            Value::Float(f64::INFINITY, 13),
+            Value::Float(f64::INFINITY, 14),
+            Value::Float(f64::NEG_INFINITY, 15),
+            Value::Str("1".into()),
+            Value::Str("a".into()),
+            Value::Bytes(b"a".to_vec()),
+            Value::Bytes(b"b".to_vec()),
+            Value::Date(d1),
+            Value::Date(d2),
+            Value::DateTime(make_dt(d1, 10, None)),
+            Value::DateTime(make_dt(d1, 11, None)),
+            Value::DateTime(make_dt(d1, 10, Some(Tz::Utc))),
+            Value::DateTime(make_dt(d1, 10, Some(Tz::Offset(0)))),
+            Value::DateTime(make_dt(d1, 11, Some(Tz::Offset(3600)))),
+            Value::DateTime(make_dt(d1, 12, Some(Tz::Offset(3600)))),
+            Value::Tuple(vec![Value::Bool(true), Value::Float(0.0, 20)]),
+            Value::Tuple(vec![Value::Int(1.into()), Value::Float(-0.0, 21)]),
+            Value::Tuple(vec![Value::Float(f64::NAN, 11)]),
+            Value::Tuple(vec![Value::Float(f64::NAN, 12)]),
+            Value::Tuple(vec![Value::Str("x".into())]),
+        ];
+        for (i, a) in values.iter().enumerate() {
+            let ka = YamlKey::from_value(a).expect("hashable value");
+            for (j, b) in values.iter().enumerate() {
+                let kb = YamlKey::from_value(b).expect("hashable value");
+                let eq_key = ka == kb;
+                let eq_val = a.py_eq(b);
+                assert_eq!(eq_key, eq_val, "pair ({i}, {j}): {a:?} vs {b:?}");
+                if eq_key {
+                    assert_eq!(digest(&ka), digest(&kb), "hash ({i}, {j}): {a:?} vs {b:?}");
+                }
+            }
+        }
+        let empty_list = || Value::List(Rc::new(RefCell::new(Vec::new())));
+        assert!(YamlKey::from_value(&empty_list()).is_none());
+        assert!(YamlKey::from_value(&Value::Dict(Rc::new(RefCell::new(Vec::new())))).is_none());
+        assert!(YamlKey::from_value(&Value::Set(Rc::new(RefCell::new(Vec::new())))).is_none());
+        assert!(YamlKey::from_value(&Value::Tuple(vec![empty_list()])).is_none());
+    }
+
+    #[test]
+    fn unique_mapping_handles_tricky_keys_and_large_mappings() {
+        // Equivalent numeric/boolean/zero keys are rejected.
+        for (doc, needle) in [
+            ("1: a\n1.0: b\n", "found duplicate key 1.0"),
+            ("1.0: a\n1.00: b\n", "found duplicate key 1.0"),
+            ("1: a\ntrue: b\n", "found duplicate key True"),
+            ("false: a\n0: b\n", "found duplicate key 0"),
+            ("false: a\n-0.0: b\n", "found duplicate key -0.0"),
+            ("0.0: a\n-0.0: b\n", "found duplicate key -0.0"),
+            (
+                "1.0e+30: a\n1000000000000000019884624838656: b\n",
+                "found duplicate key 1000000000000000019884624838656",
+            ),
+            (".nan: 1\n.nan: 2\n", "found duplicate key nan"),
+            (
+                "? &n !!float nan\n: 1\n? *n\n: 2\n",
+                "found duplicate key nan",
+            ),
+            (".inf: 1\n.inf: 2\n", "found duplicate key inf"),
+            (
+                "? 2026-01-01T10:00:00Z\n: 1\n? 2026-01-01T11:00:00+01:00\n: 2\n",
+                "found duplicate key datetime.datetime(2026, 1, 1, 11, 0",
+            ),
+            ("? [a]\n: 1\n", "found unhashable key"),
+        ] {
+            assert!(
+                refused_with(doc, needle),
+                "{doc:?} did not contain {needle:?}"
+            );
+        }
+        // Distinct keys: separate `!!float nan` nodes, ±inf, 1e30 vs 10^30, naive vs aware.
+        assert!(load("!!float nan: 1\n!!float nan: 2\n").is_ok());
+        assert!(load(".inf: 1\n-.inf: 2\n").is_ok());
+        assert!(load("1.0e+30: a\n1000000000000000000000000000000: b\n").is_ok());
+        assert!(load("? 2026-01-01T10:00:00\n: 1\n? 2026-01-01T10:00:00Z\n: 2\n").is_ok());
+        // Binary and date keys stay distinct from strings and datetimes.
+        assert!(
+            load("!!binary \"YQ==\": 1\na: 2\n2026-01-01: 3\n? 2026-01-01T00:00:00\n: 4\n").is_ok()
+        );
+        // 5,000 unique keys load cleanly; duplicating the first key at the end is refused.
+        let unique: String = (0..5_000).map(|i| format!("k{i}: {i}\n")).collect();
+        assert!(matches!(load(&unique), Ok(Value::Dict(pairs)) if pairs.borrow().len() == 5_000));
+        let dup = format!("{unique}k0: 5000\n");
+        assert!(refused_with(&dup, "found duplicate key 'k0'"));
     }
 }
