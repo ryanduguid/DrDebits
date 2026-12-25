@@ -1248,7 +1248,7 @@ impl Loader {
         Ok(DirectiveValue::Tag(handle, prefix))
     }
 
-    fn scan_directive_ignored_line(&mut self, start: Mark) -> Result<()> {
+    fn scan_ignored_line(&mut self, start: Mark, block_scalar: bool) -> Result<()> {
         while self.peek(0) == ' ' {
             self.forward(1);
         }
@@ -1259,13 +1259,24 @@ impl Loader {
         }
         let ch = self.peek(0);
         if !BREAKS_Z.contains(ch) {
-            return Err(self.directive_error(
-                start,
-                format!("expected a comment or a line break, but found {}", r(ch)),
-            ));
+            let problem = format!("expected a comment or a line break, but found {}", r(ch));
+            return Err(if block_scalar {
+                self.marked(
+                    Some("while scanning a block scalar"),
+                    Some(start),
+                    Some(problem),
+                    Some(self.get_mark()),
+                )
+            } else {
+                self.directive_error(start, problem)
+            });
         }
         self.scan_line_break();
         Ok(())
+    }
+
+    fn scan_directive_ignored_line(&mut self, start: Mark) -> Result<()> {
+        self.scan_ignored_line(start, false)
     }
 
     fn scan_anchor(&mut self, kind: Kind) -> Result<Token> {
@@ -1488,28 +1499,7 @@ impl Loader {
     }
 
     fn scan_block_scalar_ignored_line(&mut self, start: Mark) -> Result<()> {
-        while self.peek(0) == ' ' {
-            self.forward(1);
-        }
-        if self.peek(0) == '#' {
-            while !BREAKS_Z.contains(self.peek(0)) {
-                self.forward(1);
-            }
-        }
-        let ch = self.peek(0);
-        if !BREAKS_Z.contains(ch) {
-            return Err(self.marked(
-                Some("while scanning a block scalar"),
-                Some(start),
-                Some(format!(
-                    "expected a comment or a line break, but found {}",
-                    r(ch)
-                )),
-                Some(self.get_mark()),
-            ));
-        }
-        self.scan_line_break();
-        Ok(())
+        self.scan_ignored_line(start, true)
     }
 
     fn scan_block_scalar_indentation(&mut self) -> (Vec<String>, usize, Mark) {
