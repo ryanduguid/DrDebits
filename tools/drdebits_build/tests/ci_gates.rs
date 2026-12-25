@@ -86,12 +86,8 @@ fn both_native_gates_enforce_the_actual_workflow_contracts() {
             "changes, verify",
         ),
         (
-            &[
-                ".github/workflows/codeql.yml",
-                "codeql-gates",
-                "--no-results",
-            ][..],
-            r#"{"changes":{"result":"success"},"analyze":{"result":"skipped"}}"#,
+            &[".github/workflows/codeql.yml", "codeql-gates"][..],
+            r#"{"changes":{"result":"success"},"analyze":{"result":"success"}}"#,
             "analyze, changes",
         ),
     ] {
