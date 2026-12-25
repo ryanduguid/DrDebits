@@ -211,7 +211,7 @@ impl ApprovalPrompt for TerminalApproval {
 fn confirm_tty_or_with<R: BufRead, W: io::Write>(
     tty_ok: bool,
     reader: R,
-    writer: W,
+    mut writer: W,
     summary: &str,
     expected_phrase: &str,
 ) -> Result<bool, Fail> {
@@ -220,15 +220,6 @@ fn confirm_tty_or_with<R: BufRead, W: io::Write>(
             "grant requires an interactive terminal on stdin and stderr".into(),
         ));
     }
-    confirm_with_io(reader, writer, summary, expected_phrase)
-}
-
-fn confirm_with_io<R: BufRead, W: io::Write>(
-    reader: R,
-    mut writer: W,
-    summary: &str,
-    expected_phrase: &str,
-) -> Result<bool, Fail> {
     ctx_io(
         writeln!(
             writer,

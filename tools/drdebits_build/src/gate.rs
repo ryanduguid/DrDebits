@@ -4117,9 +4117,20 @@ fn read_response_snapshot(path: &str) -> Result<LoadedInput, Fail> {
     }
 }
 
-fn read_optional_input(path: Option<&str>, what: &str) -> Result<Option<LoadedInput>, String> {
-    path.map(|p| read_file_snapshot(p).map_err(|e| format!("{what} file: {e}")))
-        .transpose()
+fn read_optional_input(
+    path: Option<&str>,
+    what: &str,
+    protected: &mut ProtectedInputs,
+) -> Result<Option<LoadedInput>, String> {
+    let Some(p) = path else {
+        return Ok(None);
+    };
+    let input = read_file_snapshot(p).map_err(|e| format!("{what} file: {e}"))?;
+    protected.protect_path(
+        std::path::Path::new(p),
+        input.file_id.expect("input snapshot carries FileId"),
+    );
+    Ok(Some(input))
 }
 
 fn canonical_or_parent_path(path: &std::path::Path) -> std::path::PathBuf {
@@ -4424,48 +4435,29 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
                 response.file_id.expect("file response carries FileId"),
             );
         }
-        let raw_facts = read_optional_input(args.facts.as_deref(), "facts")?;
-        if let (Some(p), Some(i)) = (args.facts.as_deref(), raw_facts.as_ref()) {
-            protected.protect_path(
-                std::path::Path::new(p),
-                i.file_id.expect("input snapshot carries FileId"),
-            );
-        }
+        let raw_facts = read_optional_input(args.facts.as_deref(), "facts", &mut protected)?;
         let facts = raw_facts
             .as_ref()
             .map(|i| load_facts(&i.text))
             .transpose()?;
-        let raw_facts_from = read_optional_input(args.facts_from.as_deref(), "facts-from")?;
-        if let (Some(p), Some(i)) = (args.facts_from.as_deref(), raw_facts_from.as_ref()) {
-            protected.protect_path(
-                std::path::Path::new(p),
-                i.file_id.expect("input snapshot carries FileId"),
-            );
-        }
+        let raw_facts_from =
+            read_optional_input(args.facts_from.as_deref(), "facts-from", &mut protected)?;
         let from_transcript = raw_facts_from
             .as_ref()
             .map(|i| load_facts_from(&i.text))
             .transpose()?;
         let facts = merge_facts(facts, from_transcript);
-        let raw_authorities = read_optional_input(args.authorities.as_deref(), "authorities")?;
-        if let (Some(p), Some(i)) = (args.authorities.as_deref(), raw_authorities.as_ref()) {
-            protected.protect_path(
-                std::path::Path::new(p),
-                i.file_id.expect("input snapshot carries FileId"),
-            );
-        }
+        let raw_authorities =
+            read_optional_input(args.authorities.as_deref(), "authorities", &mut protected)?;
         let authorities = raw_authorities
             .as_ref()
             .map(|i| load_authorities(&i.text))
             .transpose()?;
-        let raw_client_context =
-            read_optional_input(args.client_context.as_deref(), "client-context")?;
-        if let (Some(p), Some(i)) = (args.client_context.as_deref(), raw_client_context.as_ref()) {
-            protected.protect_path(
-                std::path::Path::new(p),
-                i.file_id.expect("input snapshot carries FileId"),
-            );
-        }
+        let raw_client_context = read_optional_input(
+            args.client_context.as_deref(),
+            "client-context",
+            &mut protected,
+        )?;
         let client_context = raw_client_context
             .as_ref()
             .map(|i| load_client_context(&i.text))
@@ -4484,13 +4476,11 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
         let quoted: Vec<String> = source_snaps.iter().map(|s| s.text.clone()).collect();
         let source_hashes: Vec<String> =
             source_snaps.iter().map(|s| s.raw_sha256.clone()).collect();
-        let raw_original = read_optional_input(args.preserve_from.as_deref(), "preserve-from")?;
-        if let (Some(p), Some(i)) = (args.preserve_from.as_deref(), raw_original.as_ref()) {
-            protected.protect_path(
-                std::path::Path::new(p),
-                i.file_id.expect("input snapshot carries FileId"),
-            );
-        }
+        let raw_original = read_optional_input(
+            args.preserve_from.as_deref(),
+            "preserve-from",
+            &mut protected,
+        )?;
         let inputs_sha256 = inputs_manifest_sha256(
             raw_facts.as_ref().map(|i| i.raw_sha256.as_str()),
             raw_facts_from.as_ref().map(|i| i.raw_sha256.as_str()),
