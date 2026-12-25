@@ -23,6 +23,10 @@
 //! of the form `a op b = c`, including each link of a chain, reperformed in
 //! exact decimal arithmetic. A minus sign needs spaces around it, so section
 //! numbers such as `8-1` and years such as `2026-27` are not subtractions.
+//! `10% of $1,100 = $110` is read as `10% × $1,100 = $110`, unless the
+//! percentage may be part of a larger sum, as in `Tax on 50% of $10,000 =
+//! $1,500`, or the gate could not then read the line. A sum written with
+//! `is`, `equals`, `at` or `on` is not read.
 //! Every dash, such as an en dash or em dash, reads as a hyphen and every
 //! space, such as a no-break space, as a space, so `$1,000 – $200 = $800` is
 //! a subtraction, and a spaced `X` multiplies as `x` does. A
@@ -741,6 +745,62 @@ fn unread(text: String, computed: &str) -> Calculation {
     }
 }
 
+/// A percentage of an amount before an `=` and a digit, as in
+/// `10% of $1,100 = $110`.
+static PERCENT_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(
+        r"(?i)(?P<rate>\d+(?:\.\d+)?)(?: *%| +per ?cent) +of +(?P<tail>(?:{NUM}) *= *\$?\d)"
+    ))
+    .expect("pattern")
+});
+/// Text before a percentage that may make it part of a larger sum: `on`, `of`
+/// and the like, alone or before up to 2 words, as in `Tax on Sam's first 50%`;
+/// the other end of a range; an operator written as a word (with optional `:`);
+/// a division; an operator after a word or closing bracket after a letter; or
+/// an operator that ends the line before.
+static PART_OF_A_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(
+        r"(?:\b(?i:on|of|at|by|to|or|after)\s+(?:the\s+)?(?:[\p{{L}}'’]+ +){{0,2}}|(?:%|\bcent) +and +|%\s*[-−]\s*|{WORD_OPERATOR}:?\s+|[/÷] *|(?:\p{{L}}\)|[^\d%)\]}} ]) *[-−+×*] *| [-−+×*÷/]\n)$"
+    ))
+    .expect("pattern")
+});
+/// Period or pro-rata cues in the same clause, where `N% of M = x` may be
+/// multiplied by a time fraction rather than the full amount.
+static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:days?|months?|weeks?|half[- ]year|quarterly|pro[- ]?rata|p\.a\.|per annum)\b",
+    )
+    .expect("pattern")
+});
+/// Verbs right before a percentage that introduce a standalone value rather
+/// than continuing a prepositional phrase.
+static DEFINING_VERB: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?i)\b(?:is|was|are|were|equals?|gives?)\s+$").expect("pattern")
+});
+
+/// The line with `N% of M =` written `N% × M =`, except where the percentage
+/// may be part of a larger sum or a pro-rata calculation. `previous` is the
+/// line before, where a wrapped sum starts.
+fn percentages_as_products(line: &str, previous: &str) -> String {
+    PERCENT_OF
+        .replace_all(line, |sum: &regex::Captures<'_>| {
+            let whole = sum.get(0).expect("a match");
+            let clause = line[..whole.start()]
+                .rsplit(['.', ';'])
+                .next()
+                .unwrap_or("");
+            let before = format!("{previous}\n{}", &line[..whole.start()]);
+            if PRO_RATA.is_match(clause)
+                || (!DEFINING_VERB.is_match(clause) && PART_OF_A_SUM.is_match(&before))
+            {
+                whole.as_str().to_string()
+            } else {
+                format!("{}% × {}", &sum["rate"], &sum["tail"])
+            }
+        })
+        .into_owned()
+}
+
 const INTERRUPTION: &str = "could not read: an amount and an operator stand before this step with no `=` between, so it may be the tail of a longer sum the gate cannot read, such as one a word interrupts; write the calculation on a line of its own, with only amounts, operators and brackets before each `=` and one amount after the last";
 const JOINED: &str = "could not read: text joined to the first amount or the result may belong to it, as a sign, a digit group, a scale word such as `k` or a math symbol the gate does not read can, so the gate cannot tell what the calculation is; write the calculation on a line of its own, with only amounts, operators and brackets before each `=` and one amount after the last";
 const UNREAD_SUM: &str = "could not read: an amount and an operator stand before this `=` with no `=` between, but no calculation the gate can read ends at it, as when a word, a bracket that does not pair, a table cell boundary, a math symbol the gate does not read or a hyphenated number such as a date stands in the sum, or the result is not one amount the gate reads whole; write the calculation on a line of its own, with only amounts, operators and brackets before each `=` and one amount after the last";
@@ -751,47 +811,86 @@ const UNREAD_SUM: &str = "could not read: an amount and an operator stand before
 /// is true only when every checked link and the final result match without
 /// rounding. In a chain `a op b = c op d = e`, each link must equal either the
 /// whole next expression or its leading number, as a running total writes it.
+/// `N% of M = c` is read as `N% × M = c`, unless that leaves a sum on its line
+/// the gate cannot read.
 pub fn calculations(text: &str) -> Vec<Calculation> {
     let mut out = Vec::new();
+    let mut previous = String::new();
     // Each dash reads as a hyphen and each whitespace character as a space,
     // so `5 – 3` is `5 - 3`, once list markers are gone, so a leading `–`,
     // as in `– 150 + 200 = 350`, is a dash before the sum, not a bullet.
-    let lines = py::splitlines(text).into_iter().map(|line| {
-        DASH.replace_all(&normalise(line), "-")
-            .replace(char::is_whitespace, " ")
-    });
-    for line in lines {
-        let read = calculations_on(&line, &mut out);
-        // A sum that no read calculation ends, as in
-        // `Wages $500 + super $50 = $600`, `$100 + $50 (GST) = $160` and
-        // `$100 + $50 = $ 150`: an `=` and a digit after an amount and an
-        // operator, or after an unspaced operator between numbers outside a
-        // date, as in `$12,000/4 bonus = $3,000`.
-        // `read` is in order and its spans do not overlap.
-        let covered = |at: usize| {
-            let within = read.partition_point(|r| r.end <= at);
-            read.get(within).is_some_and(|r| r.contains(&at))
-        };
-        for c in RESULT.captures_iter(&line) {
-            let m = c.get(0).expect("a match");
-            let equals = m.start();
-            let start = line[..equals].rfind('=').map_or(0, |i| i + 1);
-            // A digit that starts a read calculation after a `,` or `;`, as
-            // in `= x, and 2 + 2 = 4`, is not this `=`'s result; one after
-            // other text is, as `$600` is in
-            // `Wages $500 + super $50 = $600 + $10 = $610` and
-            // `$100 + $50 = about $160 + $16 = $176`.
-            let clause = c["gap"].contains([',', ';']);
-            if !covered(equals)
-                && !(clause && covered(c.name("digit").expect("a `digit` group").start()))
-                && (has_interrupted_arithmetic(&line[..equals])
-                    || UNSPACED.is_match(&mask_prose_dates(&line[start..equals])))
-            {
-                out.push(unread(
-                    py::strip(&line[start..m.end()]).to_string(),
-                    UNREAD_SUM,
-                ));
+    for raw in py::splitlines(text) {
+        // Keep `–` distinct from `-` until percentage rewriting runs, so a
+        // label separator such as `Super – 12.5% of $4,870` stays readable
+        // whilst subtraction `Price - 10% of $1,000` is skipped.
+        let unfolded = normalise(raw).replace(char::is_whitespace, " ");
+        let line = DASH.replace_all(&unfolded, "-");
+        // A sum may be wrapped from the line before: this one starts with `+`,
+        // which `normalise` drops as a list marker, or is not a list item and
+        // follows an amount and an operator.
+        let wrapped = raw
+            .trim_start_matches([' ', '\t', '-', '*', '>'])
+            .starts_with('+')
+            || (raw.trim_start().starts_with(char::is_alphanumeric)
+                && has_interrupted_arithmetic(&previous));
+        let found = if wrapped {
+            calculations_in(&line)
+        } else {
+            let product_line = percentages_as_products(&unfolded, &previous);
+            let rewritten = DASH.replace_all(&product_line, "-");
+            let mut found = calculations_in(&rewritten);
+            // Fall back only when rewriting added an unread calculation, so an
+            // unrelated unread sum on the same line cannot hide a wrong
+            // percentage sum.
+            if rewritten != line && found.iter().any(|c| c.operands.is_empty()) {
+                let fallback = calculations_in(&line);
+                let unread_count =
+                    |xs: &[Calculation]| xs.iter().filter(|c| c.operands.is_empty()).count();
+                if unread_count(&fallback) < unread_count(&found) {
+                    found = fallback;
+                }
             }
+            found
+        };
+        out.extend(found);
+        previous = line.into_owned();
+    }
+    out
+}
+
+/// The calculations on one line, read and unread.
+fn calculations_in(line: &str) -> Vec<Calculation> {
+    let mut out = Vec::new();
+    let read = calculations_on(line, &mut out);
+    // A sum that no read calculation ends, as in
+    // `Wages $500 + super $50 = $600`, `$100 + $50 (GST) = $160` and
+    // `$100 + $50 = $ 150`: an `=` and a digit after an amount and an
+    // operator, or after an unspaced operator between numbers outside a
+    // date, as in `$12,000/4 bonus = $3,000`.
+    // `read` is in order and its spans do not overlap.
+    let covered = |at: usize| {
+        let within = read.partition_point(|r| r.end <= at);
+        read.get(within).is_some_and(|r| r.contains(&at))
+    };
+    for c in RESULT.captures_iter(line) {
+        let m = c.get(0).expect("a match");
+        let equals = m.start();
+        let start = line[..equals].rfind('=').map_or(0, |i| i + 1);
+        // A digit that starts a read calculation after a `,` or `;`, as
+        // in `= x, and 2 + 2 = 4`, is not this `=`'s result; one after
+        // other text is, as `$600` is in
+        // `Wages $500 + super $50 = $600 + $10 = $610` and
+        // `$100 + $50 = about $160 + $16 = $176`.
+        let clause = c["gap"].contains([',', ';']);
+        if !covered(equals)
+            && !(clause && covered(c.name("digit").expect("a `digit` group").start()))
+            && (has_interrupted_arithmetic(&line[..equals])
+                || UNSPACED.is_match(&mask_prose_dates(&line[start..equals])))
+        {
+            out.push(unread(
+                py::strip(&line[start..m.end()]).to_string(),
+                UNREAD_SUM,
+            ));
         }
     }
     out
@@ -1637,29 +1736,34 @@ pub fn load_facts(text: &str) -> Result<Vec<Fact>, String> {
         .collect()
 }
 
-fn known_amounts(facts: &[Fact], calculations: &[Calculation]) -> Vec<Amount> {
-    let mut known: Vec<Amount> = facts.iter().map(|f| f.amount.clone()).collect();
-    let is_known = |known: &[Amount], a: &Amount| known.iter().any(|k| k.same(a));
+type AmountKey = (BigInt, BigInt, bool);
+
+fn known_amounts(
+    facts: &[Fact],
+    calculations: &[Calculation],
+) -> std::collections::HashSet<AmountKey> {
+    let mut known: std::collections::HashSet<AmountKey> =
+        facts.iter().map(|f| amount_key(&f.amount)).collect();
     for c in calculations.iter().filter(|c| c.matches) {
         // Plain numbers such as `11` or `12` months are not amounts.
         let inputs_known = c
             .operands
             .iter()
             .filter(|t| t.contains('$') || t.ends_with('%'))
-            .all(|t| Amount::read(t).is_some_and(|a| is_known(&known, &a)));
+            .all(|t| Amount::read(t).is_some_and(|a| known.contains(&amount_key(&a))));
         if inputs_known {
             known.extend(
                 c.results
                     .iter()
                     .filter(|t| t.contains('$') || t.ends_with('%'))
-                    .filter_map(|t| Amount::read(t)),
+                    .filter_map(|t| Amount::read(t).map(|a| amount_key(&a))),
             );
         }
     }
     known
 }
 
-fn amount_key(a: &Amount) -> (BigInt, BigInt, bool) {
+fn amount_key(a: &Amount) -> AmountKey {
     let (mut x, mut y) = (a.value.n.clone(), a.value.d.clone());
     while !y.is_zero() {
         let r = &x % &y;
@@ -2045,9 +2149,16 @@ pub fn merge_facts(
 /// and notes only, never a block: it finds amounts it cannot trace, and
 /// cannot show that a traced amount is right or came from the fact it equals.
 pub fn check_facts(response: &str, facts: &[Fact], report: &mut Report) {
+    let mut fact_names: std::collections::HashMap<AmountKey, Vec<String>> =
+        std::collections::HashMap::new();
+    for f in facts {
+        fact_names
+            .entry(amount_key(&f.amount))
+            .or_default()
+            .push(py::repr_str(&f.name));
+    }
     let known = known_amounts(facts, &report.calculations);
-    let is_known = |list: &[Amount], a: &Amount| list.iter().any(|k| k.same(a));
-    let failed_results: Vec<Amount> = report
+    let failed_results: std::collections::HashSet<AmountKey> = report
         .calculations
         .iter()
         .filter(|c| !c.matches)
@@ -2058,13 +2169,14 @@ pub fn check_facts(response: &str, facts: &[Fact], report: &mut Report) {
                 .filter(|t| t.contains('$') || t.ends_with('%'))
                 .peekable();
             monetary.peek().is_some()
-                && monetary.all(|t| Amount::read(t).is_some_and(|a| is_known(&known, &a)))
+                && monetary
+                    .all(|t| Amount::read(t).is_some_and(|a| known.contains(&amount_key(&a))))
         })
         .flat_map(|c| {
             c.results
                 .iter()
                 .filter(|t| t.contains('$') || t.ends_with('%'))
-                .filter_map(|t| Amount::read(t))
+                .filter_map(|t| Amount::read(t).map(|a| amount_key(&a)))
         })
         .collect();
     let mut untraced: Vec<String> = Vec::new();
@@ -2075,28 +2187,24 @@ pub fn check_facts(response: &str, facts: &[Fact], report: &mut Report) {
         let (list, item) = match Amount::read(written) {
             None => (&mut unread, written.to_string()),
             Some(a) => {
-                let names: Vec<String> = facts
-                    .iter()
-                    .filter(|f| f.amount.same(&a))
-                    .map(|f| py::repr_str(&f.name))
-                    .collect();
-                match names.as_slice() {
-                    [] if is_known(&known, &a) => return,
-                    [] => {
-                        if !is_known(&failed_results, &a) {
+                let key = amount_key(&a);
+                match fact_names.get(&key).map(Vec::as_slice) {
+                    None | Some([]) if known.contains(&key) => return,
+                    None | Some([]) => {
+                        if !failed_results.contains(&key) {
                             fact_mismatch = true;
                         }
                         (&mut untraced, written.to_string())
                     }
-                    [name] => (
+                    Some([name]) => (
                         &mut equal,
                         format!("{written} is equal in amount to fact {name}"),
                     ),
-                    [others @ .., last] => (
+                    Some([others @ .., last]) => (
                         &mut equal,
                         format!(
                             "{written} is equal in amount to {} facts, {} and {last}; ambiguous, so the gate does not pick one",
-                            names.len(),
+                            others.len() + 1,
                             others.join(", ")
                         ),
                     ),
@@ -2371,7 +2479,7 @@ pub fn check_client_context(
                 return;
             }
             let joined = matched.join(", ");
-            if known.iter().any(|k| k.same(&a)) {
+            if known.contains(&amount_key(&a)) {
                 let note = format!(
                     "client-context check: {written} also matches {joined} as well as current-client facts; confirm the figure belongs to this client"
                 );
@@ -3030,32 +3138,33 @@ fn quoted_spans(response: &str) -> (Vec<String>, Vec<String>) {
 /// show that the source applies or supports what the draft says.
 pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
     let (spans, unclosed) = quoted_spans(response);
-    let status_of = |span: &str| -> Option<String> {
-        let mut best = None;
-        for source in sources {
-            let result = quotecheck::assess_quote(source, span, None, true).ok()?;
-            match result.get("status").and_then(Json::as_str) {
-                Some("EXACT_MATCH") => return Some("EXACT_MATCH".to_string()),
-                Some("NORMALISED_MATCH") => best = Some("NORMALISED_MATCH".to_string()),
-                _ => {}
-            }
-        }
-        best
-    };
+    let mut normalised: Option<Vec<String>> = None;
     let mut found = 0;
     for span in spans {
         if span.split_whitespace().count() < 2 {
             continue;
         }
         let written = py::repr_str(&span);
-        match status_of(span.trim().trim_end_matches(['.', ',', ';', ':'])).as_deref() {
-            Some("EXACT_MATCH") => found += 1,
-            Some(_) => report.reviews.push(format!(
+        let quote = span.trim().trim_end_matches(['.', ',', ';', ':']);
+        let folded = quotecheck::normalise(quote);
+        // Every source contains an empty quote, so one with no text is not found.
+        let within = |texts: &[String], words: &str| {
+            !folded.is_empty() && texts.iter().any(|text| text.contains(words))
+        };
+        if within(sources, quote) {
+            found += 1;
+        } else if within(
+            normalised
+                .get_or_insert_with(|| sources.iter().map(|s| quotecheck::normalise(s)).collect()),
+            &folded,
+        ) {
+            report.reviews.push(format!(
                 "quotes check: {written} matches a supplied source only after normalising, so it is not verbatim; a person must check it"
-            )),
-            None => report.reviews.push(format!(
+            ));
+        } else {
+            report.reviews.push(format!(
                 "quotes check: {written} is not in any supplied source; a person must check it"
-            )),
+            ));
         }
     }
     for start in unclosed {
@@ -4774,5 +4883,103 @@ mod tests {
             }
         }
         assert!(read_stream(FailingReader).is_err());
+    }
+
+    #[test]
+    fn amount_key_matches_same_across_edge_cases() {
+        let big: BigInt = "12345678901234567890123456789012345678901234567890"
+            .parse()
+            .expect("big int");
+        let scale: BigInt = BigInt::from(10).pow(20);
+        let samples = [
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(1)), false),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(100)), false),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(-7)), false),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(1)), true),
+            Amount::new(Q::new(BigInt::from(0), BigInt::from(100)), true),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(2)), false),
+            Amount::new(Q::new(BigInt::from(2), BigInt::from(4)), false),
+            Amount::new(Q::new(BigInt::from(-50), BigInt::from(100)), false),
+            Amount::new(Q::new(BigInt::from(2), BigInt::from(-4)), false),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(2)), true),
+            Amount::new(Q::new(BigInt::from(50), BigInt::from(100)), true),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(10)), false),
+            Amount::new(Q::new(BigInt::from(1), BigInt::from(10)), true),
+            Amount::new(Q::new(BigInt::from(10), BigInt::from(100)), true),
+            Amount::new(Q::new(BigInt::from(100), BigInt::from(1)), false),
+            Amount::new(Q::new(BigInt::from(-10000), BigInt::from(100)), false),
+            Amount::new(Q::new(big.clone(), scale.clone()), false),
+            Amount::new(Q::new(&big * 3, &scale * 3), false),
+            Amount::new(Q::new(&big + 1, scale), false),
+        ];
+        let text_samples = [
+            "$0", "$0.00", "-$0.00", "0%", "0.00%", "$100", "100.00", "-$100", "−$100", "10%",
+            "10.00%", "$0.10", "0.1",
+        ];
+        let by_text: Vec<Amount> = text_samples.into_iter().filter_map(Amount::read).collect();
+        let all: Vec<&Amount> = samples.iter().chain(by_text.iter()).collect();
+        for a in &all {
+            let ka = amount_key(a);
+            for b in &all {
+                let kb = amount_key(b);
+                assert_eq!(ka == kb, a.same(b), "key mismatch for {ka:?} vs {kb:?}");
+            }
+        }
+        let subset: Vec<&Amount> = all.iter().step_by(2).copied().collect();
+        let set: std::collections::HashSet<AmountKey> =
+            subset.iter().map(|a| amount_key(a)).collect();
+        for a in &all {
+            assert_eq!(
+                set.contains(&amount_key(a)),
+                subset.iter().any(|k| k.same(a))
+            );
+        }
+    }
+
+    #[test]
+    fn check_facts_hash_index_handles_duplicates_derived_and_failed_calcs() {
+        let big = "12345678901234567890123456789012345678901234567890";
+        let json = format!(
+            r#"{{"facts": {{"a": "$100", "b": "$100.00", "c": "-$100.00",
+                "gst": "10.00%", "nil": "$0.00", "big": "${big}.50"}}}}"#
+        );
+        let facts = load_facts(&json).expect("valid facts");
+        let text = format!(
+            "$100 + $0 = $100\n\
+             $100 × 10% = $10.00\n\
+             $100 × 10% = $12.00\n\
+             0% and ${big}.5\n\
+             ${big}.51\n",
+        );
+        let mut report = Report {
+            calculations: calculations(&text),
+            ..Report::default()
+        };
+        check_facts(&text, &facts, &mut report);
+        let big_note = format!("${big}.5 is equal in amount to fact 'big'");
+        assert!(report.notes.iter().any(|n| {
+            n.contains("$100 is equal in amount to 3 facts, 'a', 'b' and 'c'; ambiguous")
+        }));
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("10% is equal in amount to fact 'gst'"))
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("$0 is equal in amount to fact 'nil'"))
+        );
+        assert!(report.notes.iter().any(|n| n.contains(&big_note)));
+        let joined_reviews = report.reviews.join("\n");
+        assert!(!joined_reviews.contains("$10.00"), "{joined_reviews}");
+        assert!(joined_reviews.contains("$12.00"), "{joined_reviews}");
+        assert!(joined_reviews.contains("0%"), "{joined_reviews}");
+        assert!(
+            joined_reviews.contains(&format!("{big}.51")),
+            "{joined_reviews}"
+        );
     }
 }

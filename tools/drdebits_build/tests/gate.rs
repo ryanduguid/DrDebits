@@ -621,6 +621,155 @@ fn a_sum_a_word_interrupts_blocks() {
 }
 
 #[test]
+fn a_percentage_of_an_amount_is_recomputed() {
+    // Each row is (text, the calculation read, whether it matches).
+    for (text, read, ok) in [
+        ("10% of $1,100 = $160", "10% × $1,100 = $160", false),
+        ("10% of $1,100 = $110", "10% × $1,100 = $110", true),
+        ("GST is 10% of $1,100 = $160", "10% × $1,100 = $160", false),
+        (
+            "GST on the supply is 10% of 1,100 = 160",
+            "10% × 1,100 = 160",
+            false,
+        ),
+        (
+            "GST on sales: 10 per cent of $1,100=$160",
+            "10% × $1,100=$160",
+            false,
+        ),
+        (
+            "Super – 12.5 % of $4,870 = $584.40",
+            "12.5% × $4,870 = $584.40",
+            false,
+        ),
+        (
+            "4020.00 + 30% of 15000.00 = 8520.00",
+            "4020.00 + 30% × 15000.00 = 8520.00",
+            true,
+        ),
+        (
+            "($500 - $100) + 10% Of $500 = $460",
+            "($500 - $100) + 10% × $500 = $460",
+            false,
+        ),
+        // The amount and `=` on one line, and the rest of a chain.
+        (
+            "10% of $1,100 = $1,100 / 10 = $120",
+            "10% × $1,100 = $1,100 / 10 = $120",
+            false,
+        ),
+        // The line before ends its own sum, is a label or is another item.
+        (
+            "- $500 - paid\n- 10% of $1,100 = $160",
+            "10% × $1,100 = $160",
+            false,
+        ),
+        (
+            "Fees = $4,020\n10% of $1,100 = $160",
+            "10% × $1,100 = $160",
+            false,
+        ),
+        (
+            "GST on sales\n- 10% of $1,100 = $160",
+            "10% × $1,100 = $160",
+            false,
+        ),
+        (
+            "$4,020 +\n\n10% of $1,100 = $160",
+            "10% × $1,100 = $160",
+            false,
+        ),
+    ] {
+        let found = calculations(text);
+        let found: Vec<_> = found.iter().map(|c| (c.text.as_str(), c.matches)).collect();
+        assert_eq!(found, [(read, ok)], "{text}");
+    }
+    let report = with_line("10% of $1,100 = $160");
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert_eq!(
+        report.blocks,
+        ["calculation does not reperform: 10% × $1,100 = $160 (computes to 110.00)"]
+    );
+}
+
+#[test]
+fn a_percentage_that_may_belong_to_a_larger_sum_is_not_read() {
+    for text in [
+        // The percentage is part of the base, the rate or a range.
+        "Tax on 50% of $10,000 = $1,500",
+        "Tax on the first 50% of $10,000 = $1,500",
+        "Tax on Sam's 50% of $10,000 = $1,500",
+        "10% of 50% of $100 = $5",
+        "Duty at 50% of $9,000 = $225",
+        "Increase $1,000 by 10% of $1,000 = $1,100",
+        "Pay 5% to 10% of $1,000 = $50 to $100",
+        "Pay 5% or 10% of $1,000 = $50 or $100",
+        "At 5% and 10% of $1,000 = $50 and $100",
+        "At 5 per cent and 10 per cent of $1,000 = $50 and $100",
+        "Pay 5–10% of $1,000 = $50 to $100",
+        // The first amount is not written as a number on the line.
+        "Wages + 10% of $1,000 = $6,000",
+        "Price - 10% of $1,000 = $900",
+        "Price \u{2212} 10% of $1,000 = $900",
+        "(Price) + 10% of $1,000 = $1,100",
+        "Price less 10% of $1,000 = $900",
+        "Less: 10% of $1,000 = $900",
+        "After 10% of $1,000 = $900",
+        "Tax on Sam's first 50% of $10,000 = $1,500",
+        // Pro-rata period cues in the same clause.
+        "Interest for 30 days: 10% of $10,000 = $82.19",
+        "Depreciation for 182 days: 20% of $5,000 = $498.63",
+        // The sum starts on the line before.
+        "Tax is $4,020 +\n30% of $15,000 = $8,520",
+        "Tax is $4,020 -\n30% of $10,000 = $1,020",
+        "Tax is $4,020\n+ 30% of $15,000 = $8,520",
+        "> Tax is $4,020\n> + 30% of $15,000 = $8,520",
+        "Tax is $4,020 plus\n30% of $15,000 = $8,520",
+        "Tax is $4,020 plus the marginal amount,\n30% of $15,000 = $8,520",
+        "Tax is the base amount +\n30% of $15,000 = $8,520",
+        "Tax on\n50% of $10,000 = $1,500",
+        "Tax on the\nfirst 50% of $10,000 = $1,500",
+        // A number stands straight before it.
+        "For 2025-26 12% of $4,870 = $584.40",
+        "Step 2 10% of $500 = $50",
+        // The result is not one amount the gate reads whole.
+        "10% of $1,200,000 = $120k",
+        "10% of $1,200,000 = $0.12 million",
+    ] {
+        let found: Vec<_> = calculations(text).into_iter().map(|c| c.text).collect();
+        assert!(found.is_empty(), "{text}: {found:?}");
+    }
+    // A division takes the whole product, not the percentage alone.
+    let report = with_line("$100 / 10% of $50 = $50,000");
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    // Leaving a percentage unread hides no other sum on its line.
+    let found: Vec<_> = calculations("Step 2 10% of $500 = $50; 2 + 2 = 5")
+        .iter()
+        .map(|c| (c.text.clone(), c.matches))
+        .collect();
+    assert_eq!(found, [("2 + 2 = 5".to_string(), false)]);
+    // `Pay 5% - 10%` is left untouched for the gate's own unread-sum rule
+    // rather than rewritten to `10% × $1,000 = $50`.
+    let found: Vec<_> = calculations("Pay 5% - 10% of $1,000 = $50")
+        .into_iter()
+        .map(|c| (c.text, c.operands.is_empty()))
+        .collect();
+    assert_eq!(found, [("Pay 5% - 10% of $1,000 = $50".to_string(), true)]);
+    // An unrelated unread sum on the same line does not hide a wrong percentage sum.
+    let found: Vec<_> = calculations("Wages $500 + super $50 = $600; 10% of $1,100 = $160")
+        .iter()
+        .map(|c| (c.text.clone(), c.matches))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("10% × $1,100 = $160".to_string(), false),
+            ("Wages $500 + super $50 = $600;".to_string(), false),
+        ]
+    );
+}
+
+#[test]
 fn calculations_that_share_a_boundary_character_are_each_read() {
     // The scan resumes at a result's last character, which may be the
     // character before the next calculation.
@@ -3411,6 +3560,34 @@ fn a_fabricated_quotation_asks_for_review_and_never_blocks() {
     );
     assert!(report.blocks.is_empty());
     assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW));
+}
+
+#[test]
+fn a_span_with_only_control_separators_is_in_no_source() {
+    // `\u{1f}` is a space to the source comparison, so nothing is left to find.
+    let mut report = gate::Report::default();
+    check_quotes(
+        "It says \"\u{1f} \u{1f}\" here.",
+        &["a \u{1f} \u{1f} b".to_string()],
+        &mut report,
+    );
+    assert_eq!(report.reviews.len(), 1, "{:?}", report.reviews);
+    assert!(report.reviews[0].contains("is not in any supplied source"));
+}
+
+#[test]
+fn a_verbatim_match_in_a_later_source_outranks_a_normalised_one() {
+    let mut report = gate::Report::default();
+    check_quotes(
+        "It says \"second source wording\" here.",
+        &[
+            "Some second  source wording.".to_string(),
+            "Some second source wording.".to_string(),
+        ],
+        &mut report,
+    );
+    assert_eq!(report.reviews, Vec::<String>::new());
+    assert!(report.notes[0].starts_with("quotes check: 1 quoted span(s)"));
 }
 
 #[test]

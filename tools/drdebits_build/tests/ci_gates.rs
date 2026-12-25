@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Output;
 
 const VERIFY: &str = ".github/workflows/verify.yml";
-const DECLARED: &str = "# removed-jobs: verify-gates, changes, codecov, fuzzing, verify\n";
+const DECLARED: &str = "# removed-jobs: verify-gates, changes, codecov, fuzzing, verify, verify-outputs, verify-preserve\n";
 
 fn fixture(repository: &Path) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
@@ -82,13 +82,13 @@ fn both_native_gates_enforce_the_actual_workflow_contracts() {
                 "--exempt",
                 "fuzzing",
             ][..],
-            r#"{"changes":{"result":"success"},"verify":{"result":"skipped"}}"#,
-            "changes, verify",
+            r#"{"changes":{"result":"success"},"verify":{"result":"skipped"},"verify-outputs":{"result":"skipped"},"verify-preserve":{"result":"skipped"}}"#,
+            "changes, verify, verify-outputs, verify-preserve",
         ),
         (
             &[".github/workflows/codeql.yml", "codeql-gates"][..],
-            r#"{"analyze":{"result":"success"}}"#,
-            "analyze",
+            r#"{"changes":{"result":"success"},"analyze":{"result":"success"}}"#,
+            "analyze, changes",
         ),
     ] {
         let text = fs::read_to_string(dir.join(args[0]))
@@ -131,9 +131,13 @@ enum Change {
 
 fn replacement(base: &str, argument: &str, target: &str, layout: Layout, change: Change) -> String {
     let aggregate = base.split_once("\n  verify-gates:\n").unwrap().1;
-    assert!(aggregate.contains("    needs: [changes, verify]\n"));
+    assert!(aggregate.contains("    needs: [changes, verify, verify-outputs, verify-preserve]\n"));
     let aggregate = aggregate
-        .replacen("    needs: [changes, verify]\n", "", 1)
+        .replacen(
+            "    needs: [changes, verify, verify-outputs, verify-preserve]\n",
+            "",
+            1,
+        )
         .replace(
             &format!("{argument} verify-gates"),
             &format!("{target} replacement"),
