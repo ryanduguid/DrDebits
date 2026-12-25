@@ -133,7 +133,11 @@ fn replacement(base: &str, argument: &str, target: &str, layout: Layout, change:
     let aggregate = base.split_once("\n  verify-gates:\n").unwrap().1;
     assert!(aggregate.contains("    needs: [changes, verify, verify-outputs, verify-preserve]\n"));
     let aggregate = aggregate
-        .replacen("    needs: [changes, verify, verify-outputs, verify-preserve]\n", "", 1)
+        .replacen(
+            "    needs: [changes, verify, verify-outputs, verify-preserve]\n",
+            "",
+            1,
+        )
         .replace(
             &format!("{argument} verify-gates"),
             &format!("{target} replacement"),
