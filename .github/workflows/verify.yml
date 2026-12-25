@@ -131,7 +131,7 @@ jobs:
       - name: Run the builder tests with line coverage
         run: |
           rustup component add llvm-tools-preview --toolchain "$RUST_TOOLCHAIN"
-          cargo llvm-cov --locked --lcov --output-path coverage.lcov --fail-under-lines 92
+          cargo llvm-cov --locked --lcov --output-path coverage.lcov --fail-under-lines 92 -- --skip the_preserve_check_reads_a_megabyte_in_linear_time
           # Give Codecov the same repository-relative paths on both runners.
           awk '
             /^SF:/ {
@@ -148,15 +148,6 @@ jobs:
           path: tools/drdebits_build/coverage-${{ runner.os }}.lcov
           if-no-files-found: error
           retention-days: 1
-
-      - name: Verify committed outputs against sources
-        run: cargo run --locked --release --quiet -- verify --root ../..
-
-      # The 1 MB preserve-check test asserts its 20 s bound only in a release
-      # build; the coverage run above holds it to the 120 s debug bound.
-      - name: Time the preserve check in a release build
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo test --locked --release --test gate the_preserve_check_reads_a_megabyte_in_linear_time -- --exact
 
       # zizmor audits the workflows for security faults such as template
       # injection, credential persistence and unpinned actions; its online
@@ -250,6 +241,99 @@ jobs:
 # its secrets check directly.
 # removed-jobs: secrets
 
+  # Runs the release verification and (on Linux) the release preserve-check
+  # timing in parallel with `verify` so Windows does not compile release after tests.
+  verify-outputs:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
+    name: verify committed outputs (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/drdebits_build
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Restore the dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tools/drdebits_build
+          # Own cache key so release deps stay warm after Cargo.lock or toolchain bumps.
+          shared-key: verify-outputs
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Verify committed outputs against sources
+        run: cargo run --locked --release --quiet -- verify --root ../..
+      # The 1 MB preserve-check test asserts its 20 s bound only in a release
+      # build; `verify-preserve` holds it to the 120 s debug bound under coverage.
+      - name: Time the preserve check in a release build
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --locked --release --test gate the_preserve_check_reads_a_megabyte_in_linear_time -- --exact
+
+  # Isolates the 1 MB debug preserve-check test (dominant test in `verify`)
+  # in parallel under coverage so Windows wall time drops sharply.
+  verify-preserve:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
+    name: preserve-check coverage (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/drdebits_build
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Restore the dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tools/drdebits_build
+          shared-key: verify
+          save-if: false
+      - name: Install the pinned cargo-llvm-cov
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
+      - name: Run the debug preserve-check test with line coverage
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools-preview --toolchain "$RUST_TOOLCHAIN"
+          cargo llvm-cov --locked --test gate --lcov --output-path coverage-preserve.lcov -- the_preserve_check_reads_a_megabyte_in_linear_time --exact | tee "$RUNNER_TEMP/preserve-test.log"
+          grep -Eq '^test result: ok\. 1 passed; ' "$RUNNER_TEMP/preserve-test.log"
+          awk '
+            /^SF:/ {
+              gsub(/\\/, "/")
+              if (!sub(/^SF:(.*\/)?tools\/drdebits_build\//, "SF:tools/drdebits_build/")) exit 1
+            }
+            { print }
+          ' coverage-preserve.lcov > "coverage-preserve-${RUNNER_OS}.lcov"
+      - name: Keep the preserve-check coverage report for the Codecov upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-preserve-${{ runner.os }}
+          path: tools/drdebits_build/coverage-preserve-${{ runner.os }}.lcov
+          if-no-files-found: error
+          retention-days: 1
+
   # The upload runs apart from the tests so the OIDC token is never available
   # while test code runs. It is exempt from verify-gates: main requires
   # Codecov's own project check, which codecov.yml holds at 100%. A
@@ -258,11 +342,11 @@ jobs:
   # required check would never arrive.
   codecov:
     name: upload coverage to Codecov
-    needs: [changes, verify]
+    needs: [changes, verify, verify-preserve]
     if: >-
       !cancelled() && needs.changes.result == 'success'
-      && (needs.verify.result == 'success'
-      || (needs.verify.result == 'skipped' && needs.changes.outputs.docs-only == 'true'))
+      && ((needs.verify.result == 'success' && needs.verify-preserve.result == 'success')
+      || (needs.verify.result == 'skipped' && needs.verify-preserve.result == 'skipped' && needs.changes.outputs.docs-only == 'true'))
       && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -278,16 +362,23 @@ jobs:
         with:
           pattern: coverage-codecov-*
           merge-multiple: true
-      - name: Check both coverage reports are present
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.verify.result == 'success'
+        with:
+          pattern: coverage-preserve-*
+          merge-multiple: true
+      - name: Check all 4 coverage reports are present
         if: needs.verify.result == 'success'
         run: |
           test -s coverage-Linux.lcov
           test -s coverage-Windows.lcov
+          test -s coverage-preserve-Linux.lcov
+          test -s coverage-preserve-Windows.lcov
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: needs.verify.result == 'success'
         with:
           use_oidc: true
-          files: coverage-Linux.lcov,coverage-Windows.lcov
+          files: coverage-Linux.lcov,coverage-Windows.lcov,coverage-preserve-Linux.lcov,coverage-preserve-Windows.lcov
           disable_search: true
           fail_ci_if_error: true
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -343,7 +434,7 @@ jobs:
     # request, skipped), when a job in this file is missing
     # from needs, or when a pull request removes a job without adding a
     # "# removed-jobs: <job>" comment to this file.
-    needs: [changes, verify]
+    needs: [changes, verify, verify-outputs, verify-preserve]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
