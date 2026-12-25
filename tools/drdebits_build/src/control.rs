@@ -286,16 +286,17 @@ fn is_valid_hex_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Control and format characters and line and paragraph separators, which can
+/// hide or reorder the text around them.
+static UNPRINTABLE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]").expect("pattern"));
+
 fn escape_terminal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    UNPRINTABLE_RE
+        .replace_all(text, |c: &regex::Captures<'_>| {
+            c[0].escape_unicode().to_string()
+        })
+        .into_owned()
 }
 
 // --- Iterative strict JSON validation & canonicalisation ---
@@ -3625,6 +3626,11 @@ mod tests {
         );
         assert!(is_valid_hex_id(&OsEntropy.random_id_hex().unwrap()));
         assert!(escape_terminal("a\x01\u{85}z").contains("\\u{1}\\u{85}"));
+        assert_eq!(escape_terminal("a\u{202e}b"), "a\\u{202e}b");
+        assert_eq!(
+            escape_terminal("é\u{200b}\u{2028}\u{2029}z"),
+            "é\\u{200b}\\u{2028}\\u{2029}z"
+        );
 
         let mut out_buf = Vec::new();
         assert!(

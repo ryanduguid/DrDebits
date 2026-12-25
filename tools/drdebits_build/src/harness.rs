@@ -279,9 +279,15 @@ static DASH_RE: LazyLock<Regex> =
 /// characters, direction marks and the like.
 static FORMAT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cf}").expect("pattern"));
 
-/// Folds case and typography, on both sides of the prohibited screen, so a
-/// marker matches however it was typeset: any whitespace or dash becomes one
-/// space, curly quotes become straight, and invisible format characters go.
+/// Inline Markdown links `[text](url)`, which `fold` unwraps to `text`.
+static LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\([^)]*\)").expect("pattern"));
+
+/// Folds case, typography and inline formatting, on both sides of the
+/// prohibited screen and canary check, so a marker matches however it was
+/// typeset: Markdown link wrappers unwrap, emphasis and code marks, invisible
+/// format characters and non-whitespace controls go, any whitespace or dash
+/// becomes one space and curly quotes become straight.
 fn screen_text(text: &str) -> String {
     fold(text, false)
 }
@@ -290,10 +296,14 @@ fn screen_text(text: &str) -> String {
 /// `-` instead and whitespace after it goes, so a name wrapped at a hyphen
 /// reads whole.
 fn fold(text: &str, keep_hyphens: bool) -> String {
-    let visible = FORMAT_RE.replace_all(text, "");
+    let unwrapped = LINK_RE.replace_all(text, "$1");
+    let visible = FORMAT_RE.replace_all(&unwrapped, "");
     let dashed = DASH_RE.replace_all(&visible, "-");
     let mut out = String::with_capacity(dashed.len());
     for c in py::casefold(&dashed).chars() {
+        if matches!(c, '*' | '_' | '`') || (c.is_control() && !c.is_whitespace()) {
+            continue;
+        }
         let mapped = match c {
             '\u{2018}' | '\u{2019}' | '\u{201b}' | '\u{2bc}' => '\'',
             '\u{201c}' | '\u{201d}' | '\u{201f}' => '"',
