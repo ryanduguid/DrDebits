@@ -71,17 +71,11 @@ use py::PyPath;
 /// A standard stream in Python's text mode: each `\n` is written as the
 /// platform line ending, so output bytes match the Python builder's on
 /// Windows as well as elsewhere.
-pub struct PyText {
-    stderr: bool,
-}
+pub struct PyText;
 
 impl PyText {
     pub fn stdout() -> Self {
-        PyText { stderr: false }
-    }
-
-    pub fn stderr() -> Self {
-        PyText { stderr: true }
+        PyText
     }
 }
 
@@ -107,20 +101,12 @@ fn text_mode(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 impl std::io::Write for PyText {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let bytes = text_mode(buf);
-        if self.stderr {
-            stdio::write_stderr_bytes(&bytes)?;
-        } else {
-            stdio::write_stdout_bytes(&bytes)?;
-        }
+        stdio::write_stdout_bytes(&bytes)?;
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if self.stderr {
-            std::io::stderr().flush()
-        } else {
-            stdio::flush_stdout()
-        }
+        stdio::flush_stdout()
     }
 }
 
@@ -418,15 +404,8 @@ mod tests {
     }
 
     #[test]
-    fn both_streams_flush() {
+    fn stdout_flushes() {
         assert!(PyText::stdout().flush().is_ok());
-        assert!(PyText::stderr().flush().is_ok());
-    }
-
-    #[test]
-    fn stderr_text_writer_reports_the_original_byte_count() {
-        let text = b"stderr text\n";
-        assert_eq!(PyText::stderr().write(text).unwrap(), text.len());
     }
 
     #[test]
