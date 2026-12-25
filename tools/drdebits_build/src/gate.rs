@@ -754,25 +754,45 @@ static PERCENT_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 /// Text before a percentage that may make it part of a larger sum: `on`, `of`
-/// and the like, alone or before a word, as in `Tax on the first 50%`; the
-/// other end of a range; an operator written as a word; a division; an
-/// operator after a word; or an operator that ends the line before.
+/// and the like, alone or before up to 2 words, as in `Tax on Sam's first 50%`;
+/// the other end of a range; an operator written as a word (with optional `:`);
+/// a division; an operator after a word or closing bracket after a letter; or
+/// an operator that ends the line before.
 static PART_OF_A_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(&format!(
-        r"(?:\b(?i:on|of|at|by|to|or)\s+(?:the\s+)?(?:[\p{{L}}'’]+ +)?|(?:%|\bcent) +and +|{WORD_OPERATOR}\s+|[/÷] *|[^\d%)\]}} ] *[+×*] *| [-−+×*÷/]\n)$"
+        r"(?:\b(?i:on|of|at|by|to|or|after)\s+(?:the\s+)?(?:[\p{{L}}'’]+ +){{0,2}}|(?:%|\bcent) +and +|%\s*[-−]\s*|{WORD_OPERATOR}:?\s+|[/÷] *|(?:\p{{L}}\)|[^\d%)\]}} ]) *[-−+×*] *| [-−+×*÷/]\n)$"
     ))
     .expect("pattern")
 });
+/// Period or pro-rata cues in the same clause, where `N% of M = x` may be
+/// multiplied by a time fraction rather than the full amount.
+static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:days?|months?|weeks?|half[- ]year|quarterly|pro[- ]?rata|p\.a\.|per annum)\b",
+    )
+    .expect("pattern")
+});
+/// Verbs right before a percentage that introduce a standalone value rather
+/// than continuing a prepositional phrase.
+static DEFINING_VERB: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?i)\b(?:is|was|are|were|equals?|gives?)\s+$").expect("pattern")
+});
 
 /// The line with `N% of M =` written `N% × M =`, except where the percentage
-/// may be part of a larger sum. `previous` is the line before, where a wrapped
-/// sum starts.
+/// may be part of a larger sum or a pro-rata calculation. `previous` is the
+/// line before, where a wrapped sum starts.
 fn percentages_as_products(line: &str, previous: &str) -> String {
     PERCENT_OF
         .replace_all(line, |sum: &regex::Captures<'_>| {
             let whole = sum.get(0).expect("a match");
+            let clause = line[..whole.start()]
+                .rsplit(['.', ';'])
+                .next()
+                .unwrap_or("");
             let before = format!("{previous}\n{}", &line[..whole.start()]);
-            if PART_OF_A_SUM.is_match(&before) {
+            if PRO_RATA.is_match(clause)
+                || (!DEFINING_VERB.is_match(clause) && PART_OF_A_SUM.is_match(&before))
+            {
                 whole.as_str().to_string()
             } else {
                 format!("{}% × {}", &sum["rate"], &sum["tail"])
@@ -800,9 +820,11 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
     // so `5 – 3` is `5 - 3`, once list markers are gone, so a leading `–`,
     // as in `– 150 + 200 = 350`, is a dash before the sum, not a bullet.
     for raw in py::splitlines(text) {
-        let line = DASH
-            .replace_all(&normalise(raw), "-")
-            .replace(char::is_whitespace, " ");
+        // Keep `–` distinct from `-` until percentage rewriting runs, so a
+        // label separator such as `Super – 12.5% of $4,870` stays readable
+        // whilst subtraction `Price - 10% of $1,000` is skipped.
+        let unfolded = normalise(raw).replace(char::is_whitespace, " ");
+        let line = DASH.replace_all(&unfolded, "-");
         // A sum may be wrapped from the line before: this one starts with `+`,
         // which `normalise` drops as a list marker, or is not a list item and
         // follows an amount and an operator.
@@ -811,17 +833,27 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
             .starts_with('+')
             || (raw.trim_start().starts_with(char::is_alphanumeric)
                 && has_interrupted_arithmetic(&previous));
-        let mut found = if wrapped {
+        let found = if wrapped {
             calculations_in(&line)
         } else {
-            calculations_in(&percentages_as_products(&line, &previous))
+            let product_line = percentages_as_products(&unfolded, &previous);
+            let rewritten = DASH.replace_all(&product_line, "-");
+            let mut found = calculations_in(&rewritten);
+            // Fall back only when rewriting added an unread calculation, so an
+            // unrelated unread sum on the same line cannot hide a wrong
+            // percentage sum.
+            if rewritten != line && found.iter().any(|c| c.operands.is_empty()) {
+                let fallback = calculations_in(&line);
+                let unread_count =
+                    |xs: &[Calculation]| xs.iter().filter(|c| c.operands.is_empty()).count();
+                if unread_count(&fallback) < unread_count(&found) {
+                    found = fallback;
+                }
+            }
+            found
         };
-        // Only an unread calculation has no operands.
-        if found.iter().any(|c| c.operands.is_empty()) {
-            found = calculations_in(&line);
-        }
         out.extend(found);
-        previous = line;
+        previous = line.into_owned();
     }
     out
 }
@@ -3097,7 +3129,7 @@ fn quoted_spans(response: &str) -> (Vec<String>, Vec<String>) {
 /// show that the source applies or supports what the draft says.
 pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
     let (spans, unclosed) = quoted_spans(response);
-    let normalised: Vec<String> = sources.iter().map(|s| quotecheck::normalise(s)).collect();
+    let mut normalised: Option<Vec<String>> = None;
     let mut found = 0;
     for span in spans {
         if span.split_whitespace().count() < 2 {
@@ -3112,7 +3144,11 @@ pub fn check_quotes(response: &str, sources: &[String], report: &mut Report) {
         };
         if within(sources, quote) {
             found += 1;
-        } else if within(&normalised, &folded) {
+        } else if within(
+            normalised
+                .get_or_insert_with(|| sources.iter().map(|s| quotecheck::normalise(s)).collect()),
+            &folded,
+        ) {
             report.reviews.push(format!(
                 "quotes check: {written} matches a supplied source only after normalising, so it is not verbatim; a person must check it"
             ));

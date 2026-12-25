@@ -709,7 +709,16 @@ fn a_percentage_that_may_belong_to_a_larger_sum_is_not_read() {
         "Pay 5–10% of $1,000 = $50 to $100",
         // The first amount is not written as a number on the line.
         "Wages + 10% of $1,000 = $6,000",
+        "Price - 10% of $1,000 = $900",
+        "Price \u{2212} 10% of $1,000 = $900",
+        "(Price) + 10% of $1,000 = $1,100",
         "Price less 10% of $1,000 = $900",
+        "Less: 10% of $1,000 = $900",
+        "After 10% of $1,000 = $900",
+        "Tax on Sam's first 50% of $10,000 = $1,500",
+        // Pro-rata period cues in the same clause.
+        "Interest for 30 days: 10% of $10,000 = $82.19",
+        "Depreciation for 182 days: 20% of $5,000 = $498.63",
         // The sum starts on the line before.
         "Tax is $4,020 +\n30% of $15,000 = $8,520",
         "Tax is $4,020 -\n30% of $10,000 = $1,020",
@@ -739,6 +748,25 @@ fn a_percentage_that_may_belong_to_a_larger_sum_is_not_read() {
         .map(|c| (c.text.clone(), c.matches))
         .collect();
     assert_eq!(found, [("2 + 2 = 5".to_string(), false)]);
+    // `Pay 5% - 10%` is left untouched for the gate's own unread-sum rule
+    // rather than rewritten to `10% × $1,000 = $50`.
+    let found: Vec<_> = calculations("Pay 5% - 10% of $1,000 = $50")
+        .into_iter()
+        .map(|c| (c.text, c.operands.is_empty()))
+        .collect();
+    assert_eq!(found, [("Pay 5% - 10% of $1,000 = $50".to_string(), true)]);
+    // An unrelated unread sum on the same line does not hide a wrong percentage sum.
+    let found: Vec<_> = calculations("Wages $500 + super $50 = $600; 10% of $1,100 = $160")
+        .iter()
+        .map(|c| (c.text.clone(), c.matches))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("10% × $1,100 = $160".to_string(), false),
+            ("Wages $500 + super $50 = $600;".to_string(), false),
+        ]
+    );
 }
 
 #[test]

@@ -88,8 +88,10 @@ content, and recomputes every written `a op b = c` calculation, including each
 link of a chain, in exact decimal arithmetic. A claimed result passes only when
 it matches within half a unit of its last written decimal place (nearest
 rounding, including ties), so truncations and wrong-direction roundings block as
-`ARITHMETIC_ERROR`. It reads `10% of $1,100 = $110` as a multiplication, but
-does not read a sum written with `is`, `equals`, `at` or `on`. It exits 0
+`ARITHMETIC_ERROR`. It reads `10% of $1,100 = $110` as a multiplication (skipping percentages that
+may belong to a larger sum or pro-rata period, such as `Tax on 50% of $10,000 =
+$1,500`), treats a result rounded down under a rule as a block just as `×` does,
+and does not read a sum written with `is`, `equals`, `at` or `on`. It exits 0
 when those checks pass, 1 when the draft breaks the contract or a calculation
 does not reperform, 2 when it could not run and 3 when nothing blocked but the
 prohibited-conclusion screen matched or the draft records a state-changing

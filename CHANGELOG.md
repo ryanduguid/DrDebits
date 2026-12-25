@@ -15,8 +15,8 @@ release.
 
 ### Fixed
 
-- `gate` recomputes a percentage of an amount, so `10% of $1,100 = $160` blocks and the correct `4020.00 + 30% of 15000.00 = 8520.00` no longer does. A percentage that may belong to a larger sum, as in `Tax on 50% of $10,000 = $1,500`, is not read. A result rounded down under a rule can block, as it does when the sum is written with `×`.
-- The prohibited-conclusion screen reads through Markdown bold, italic and code marks inside a phrase.
+- `gate` recomputes a percentage of an amount, so `10% of $1,100 = $160` blocks and the correct `4020.00 + 30% of 15000.00 = 8520.00` no longer does. A percentage that may belong to a larger sum or a pro-rata calculation, as in `Tax on 50% of $10,000 = $1,500`, `Price - 10% of $1,000 = $900` or `Interest for 30 days: 10% of $10,000 = $82.19`, is not read. A result rounded down under a rule can block, as it does when the sum is written with `×`.
+- The prohibited-conclusion screen and canary check read through Markdown bold, italic, code and link marks and non-whitespace control characters inside a phrase.
 - The approval summary prints format characters, such as direction marks and zero-width characters, and line and paragraph separators as escapes.
 
 ## [v0.13.0] - 2026-12-22
