@@ -520,7 +520,7 @@ fn the_connection_resolver_refuses_a_name_that_turns_private() {
         [SocketAddr::new(PUBLIC.parse().unwrap(), 443)]
     );
     // Through the real request path the refusal comes before any connection.
-    let live = Live { lookup: private };
+    let live = Live::with_lookup(private);
     assert_eq!(
         live.get("https://rebind.example/", T).unwrap_err(),
         GetError::Blocked("non-public-address")
@@ -592,7 +592,7 @@ fn the_live_guard_resolves_before_any_request() {
         Ok(vec![SocketAddr::new("10.0.0.5".parse().unwrap(), port)])
     }
     assert_eq!(
-        check(&Live { lookup: private }, "https://internal.example/", T),
+        check(&Live::with_lookup(private), "https://internal.example/", T),
         ("unreachable", "non-public-address".into())
     );
 }
@@ -702,5 +702,49 @@ fn run_lists_documentation_examples_without_requesting_them() {
              EXAMPLE https://portal.example./x\n\
              checked {count}: ok {count}, dead 0, unreachable 0, manual 0\n"
         )
+    );
+}
+
+#[test]
+fn collect_urls_dedups_preserving_first_seen_order() {
+    let (dir, root) = fixture();
+    let base_count = {
+        std::fs::write(dir.path().join("README.md"), "").unwrap();
+        std::fs::write(dir.path().join("MAINTENANCE.md"), "").unwrap();
+        collect_urls(&root).unwrap().len()
+    };
+    std::fs::write(
+        dir.path().join("README.md"),
+        "First https://z.invalid/1. then https://a.invalid/2, \
+         https://z.invalid/1; https://Z.invalid/1 https://z.invalid/1#a\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("MAINTENANCE.md"),
+        "Repeat https://a.invalid/2 and add https://z.invalid/1#b https://m.invalid/3.\n",
+    )
+    .unwrap();
+    let urls = collect_urls(&root).unwrap();
+    let picked: Vec<&str> = urls
+        .iter()
+        .map(String::as_str)
+        .filter(|u| {
+            u.contains("z.invalid/")
+                || u.contains("Z.invalid/")
+                || u.contains("a.invalid/")
+                || u.contains("m.invalid/")
+        })
+        .collect();
+    assert_eq!(urls.len(), base_count + picked.len());
+    assert_eq!(
+        picked,
+        [
+            "https://z.invalid/1",
+            "https://a.invalid/2",
+            "https://Z.invalid/1",
+            "https://z.invalid/1#a",
+            "https://z.invalid/1#b",
+            "https://m.invalid/3",
+        ]
     );
 }

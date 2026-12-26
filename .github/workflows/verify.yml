@@ -89,10 +89,25 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt
 
+      # Configure rust-lld before Swatinem/rust-cache so its key hashes the linker.
+      - name: Configure rust-lld linker
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          lld="$(cygpath -w "$(rustc --print sysroot | tr -d '\r')/lib/rustlib/$host/bin")\\rust-lld.exe"
+          if [[ "$host" == "x86_64-pc-windows-msvc" && -f "$lld" ]]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> "$GITHUB_ENV"
+            echo "Using rust-lld at $lld"
+          else
+            echo "Skipping rust-lld for $host; using default linker."
+          fi
+
       - name: Restore the dependency build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tools/drdebits_build
+          cache-bin: ${{ runner.os != 'Windows' }}
           # Pull requests read main's cache and never write their own.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -122,16 +137,16 @@ jobs:
           cargo deny --locked --config "$GITHUB_WORKSPACE/deny.toml" check advisories licenses sources
           cargo deny --locked --manifest-path fuzz/Cargo.toml --config "$GITHUB_WORKSPACE/deny.toml" check advisories licenses sources
 
-      - name: Install the pinned cargo-llvm-cov
+      - name: Install the pinned cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-llvm-cov@0.9.1
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.154
           fallback: none
 
       - name: Run the builder tests with line coverage
         run: |
           rustup component add llvm-tools-preview --toolchain "$RUST_TOOLCHAIN"
-          cargo llvm-cov --locked --lcov --output-path coverage.lcov --fail-under-lines 92 -- --skip the_preserve_check_reads_a_megabyte_in_linear_time
+          cargo llvm-cov nextest --locked --no-fail-fast --lcov --output-path coverage.lcov --fail-under-lines 92 -E 'not test(=the_preserve_check_reads_a_megabyte_in_linear_time)'
           # Give Codecov the same repository-relative paths on both runners.
           awk '
             /^SF:/ {
@@ -264,10 +279,24 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      # Configure rust-lld before Swatinem/rust-cache so its key hashes the linker.
+      - name: Configure rust-lld linker
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          lld="$(cygpath -w "$(rustc --print sysroot | tr -d '\r')/lib/rustlib/$host/bin")\\rust-lld.exe"
+          if [[ "$host" == "x86_64-pc-windows-msvc" && -f "$lld" ]]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> "$GITHUB_ENV"
+            echo "Using rust-lld at $lld"
+          else
+            echo "Skipping rust-lld for $host; using default linker."
+          fi
       - name: Restore the dependency build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tools/drdebits_build
+          cache-bin: ${{ runner.os != 'Windows' }}
           # Own cache key so release deps stay warm after Cargo.lock or toolchain bumps.
           shared-key: verify-outputs
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -302,10 +331,24 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      # Match verify's rust-lld linker before Swatinem/rust-cache so the cache key hits.
+      - name: Configure rust-lld linker
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          lld="$(cygpath -w "$(rustc --print sysroot | tr -d '\r')/lib/rustlib/$host/bin")\\rust-lld.exe"
+          if [[ "$host" == "x86_64-pc-windows-msvc" && -f "$lld" ]]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> "$GITHUB_ENV"
+            echo "Using rust-lld at $lld"
+          else
+            echo "Skipping rust-lld for $host; using default linker."
+          fi
       - name: Restore the dependency build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tools/drdebits_build
+          cache-bin: ${{ runner.os != 'Windows' }}
           shared-key: verify
           save-if: false
       - name: Install the pinned cargo-llvm-cov

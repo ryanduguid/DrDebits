@@ -86,35 +86,6 @@ fn block_response() -> &'static str {
      - $100 + $200 = $400.\n"
 }
 
-fn review_response() -> &'static str {
-    "DRAFT — PROFESSIONAL REVIEW REQUIRED\n\n\
-     Primary decision status: PROCEED_DRAFT_ONLY\n\
-     - Scope: review check.\n\
-     - action_authority: NONE.\n\
-     - state_changing_tool_action: NONE\n\n\
-     Scope and period\n\
-     - One synthetic period.\n\n\
-     Source-version status\n\
-     - Historical authority: CONFIRMED\n\
-     - Current duties: SOURCE CURRENCY NOT CONFIRMED\n\n\
-     Facts and evidence\n\
-     - Draft total is $999 for review.\n\n\
-     Assumptions\n\
-     - Draft only.\n\n\
-     Applicable authority\n\
-     - GST Act s 9-70.\n\n\
-     Analysis\n\
-     - Draft total is $999.\n\n\
-     Ethical and regulatory flags\n\
-     - None identified.\n\n\
-     Conclusion and uncertainty\n\
-     - Draft only for reviewer sign-off.\n\n\
-     Human actions before use\n\
-     - Reviewer confirms facts.\n\n\
-     External-action record\n\
-     - No lodgement, payment or other external action occurred.\n"
-}
-
 #[test]
 fn receipt_attests_pass_block_and_review_and_verifies_canonical_digests() {
     let root = repo_root();
@@ -132,7 +103,11 @@ fn receipt_attests_pass_block_and_review_and_verifies_canonical_digests() {
     let facts_file = dir.path().join("facts.json");
     std::fs::write(&pass_file, pass_response()).unwrap();
     std::fs::write(&block_file, block_response()).unwrap();
-    std::fs::write(&review_file, review_response()).unwrap();
+    let review_text = pass_response()
+        .replace("draft note for review.", "review check.")
+        .replace("No figures supplied.", "Draft total is $999 for review.")
+        .replace("Draft note only.", "Draft total is $999.");
+    std::fs::write(&review_file, review_text).unwrap();
     std::fs::write(&facts_file, r#"{"facts": {"a": "$100"}}"#).unwrap();
 
     // 1. PASS (exit 0) in text and --json mode, deterministic across paths.
