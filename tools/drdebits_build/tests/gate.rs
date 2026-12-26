@@ -770,6 +770,159 @@ fn a_percentage_that_may_belong_to_a_larger_sum_is_not_read() {
 }
 
 #[test]
+fn a_rate_in_a_longer_sum_is_recomputed() {
+    // The gate read these from the first amount and dropped the rate, so the
+    // wrong total passed and the right one blocked.
+    for (sum, right, wrong) in [
+        ("30% of $10,000 - $500", "$2,500", "$9,500"),
+        ("30% of $10,000 \u{2013} $500", "$2,500", "$9,500"),
+        ("10% of $1,000 + $50", "$150", "$1,050"),
+        ("10 per cent of $1,000 x 2", "$200", "$2,000"),
+        ("10% of $1,000 + 20% of $500", "$200", "$1,100"),
+        ("$50 + 10% of $1,000 + 20% of $500", "$250", "$1,150"),
+        ("10% of $1,000 - $500", "-$400", "$500"),
+        ("50% of ($10,000 - $2,000)", "$4,000", "$8,000"),
+        ("10% of ($1,000 + $200) + $5", "$125", "$1,205"),
+        ("1/11 of $1,100", "$100", "$110"),
+        ("GST is 1/11 of $1,100 + $50", "$150", "$1,150"),
+        ("Interest for 30 days: 30/365 of $1,000", "$82.19", "$83.19"),
+        (
+            "Interest for 30 days: 10% of $10,000 / 365 x 30",
+            "$82.19",
+            "$821.92",
+        ),
+    ] {
+        for (result, ok) in [(right, true), (wrong, false)] {
+            let line = format!("{sum} = {result}");
+            let found = calculations(&line);
+            assert_eq!(found.len(), 1, "{line}");
+            assert_eq!(found[0].matches, ok, "{line}: {}", found[0].computed);
+            assert!(!found[0].operands.is_empty(), "{line}");
+        }
+    }
+    assert_eq!(
+        calculations("10% of $1,000 + 1/2 of $500 = $350")[0].text,
+        "10% × $1,000 + 1/2 × $500 = $350"
+    );
+}
+
+#[test]
+fn a_sum_after_a_rate_the_gate_does_not_read_blocks() {
+    // The first amount is not what the sum adds, whichever total is written.
+    for text in [
+        "Tax on 50% of $10,000 - $500 = $9,500",
+        "Tax on 50% of ($10,000 + $2,000) = $12,000",
+        "Ten per cent of $1,000 + $50 = $1,050",
+        "half of $1,000 + $50 = $1,050",
+        "a third of the $900 + $50 = $950",
+        "Tax is $4,020 +\n30% of $15,000 + $50 = $15,050",
+        // `×` in place of `of` would divide by the rate alone.
+        "$100 / 10% of $50 + $5 = $55",
+    ] {
+        let found = calculations(text);
+        assert!(
+            !found.is_empty()
+                && found
+                    .iter()
+                    .all(|c| c.computed.starts_with("could not read")),
+            "{text}"
+        );
+    }
+    // A rate of something other than the sum's first amount leaves it alone.
+    for text in [
+        "GST is 1/11 of the price: $1,100 / 11 = $100",
+        "The sum of $100 + $50 = $150",
+        "The payment on 1/7/2025 of $100 + $50 = $150",
+        "The payment on 1/7/25 of $100 + $50 = $150",
+        "Super for 2025/26 of $10,000 + $500 = $10,500",
+    ] {
+        assert!(calculations(text)[0].matches, "{text}");
+    }
+    // 2 percentages joined by `and` may share one total.
+    assert!(calculations("10% of $1,000 and 20% of $500 = $200").is_empty());
+}
+
+#[test]
+fn a_rate_the_gate_cannot_read_hides_no_other_on_its_line() {
+    for line in [
+        "10% of $1,100 = $160; 10% of $1,200,000 = $120k",
+        "| 10% of $1,200,000 = $0.12 million | 10% of $1,100 = $160 |",
+        "Step 2 10% of $500 = $50; 10% of $1,100 = $160",
+    ] {
+        let found: Vec<_> = calculations(line)
+            .into_iter()
+            .map(|c| (c.text, c.matches))
+            .collect();
+        assert_eq!(found, [("10% × $1,100 = $160".into(), false)], "{line}");
+    }
+}
+
+#[test]
+fn a_yearly_rate_for_part_of_a_year_is_not_read() {
+    for text in [
+        "Daily interest: 10% of $36,500 = $10",
+        "Weekly interest: 5.2% of $10,000 = $10",
+        "Interest for the quarter: 8% of $10,000 = $200",
+        "Interest for Q1, 8% of $10,000 = $200",
+        "Interest for half a year: 10% of $10,000 = $500",
+        "Tax was paid. Fortnightly interest: 10% of $10,000 = $38.46",
+        "Interest at 10% p.a.: 10% of $10,000 = $82.19",
+        "Prorated: 10% of $10,000 = $82.19",
+        "Interest: 10% of $10,000 = $82.19 for 30 days",
+        "Depreciation: 20% of $5,000 = $498.63 (182 days)",
+    ] {
+        let found: Vec<_> = calculations(text).into_iter().map(|c| c.text).collect();
+        assert!(found.is_empty(), "{text}: {found:?}");
+    }
+    // A period changes no other rate, and one in another clause changes none.
+    for text in [
+        "GST for the quarter: 10% of $1,100 = $160",
+        "Weekly super: 12% of $1,000 = $130",
+        "12% of $1,000 = $130 per week",
+        "Interest for the year: 10% of $10,000 = $1,100",
+        "Interest: 10% of $10,000 = $1,100. Paid in 30 days",
+        "Interest accrued for 30 days. 10% of $1,100 = $160",
+        "Interest runs for 30 days; GST is 10% of $1,100 = $160",
+    ] {
+        let found = calculations(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert!(!found[0].matches, "{text}");
+    }
+}
+
+#[test]
+fn dollars_plus_a_bare_percentage_is_ambiguous() {
+    // `$1,000 + 10%` is `$1,000.10` in exact arithmetic and `$1,100` to a
+    // reader, so neither total passes.
+    for text in [
+        "$1,000 + 10% = $1,100",
+        "$1,000 + 10% = $1,000.10",
+        "$1,000 - 10% = $900",
+        "10% + $1,000 = $1,000.10",
+        "$1,000 at 30% + $500 = $500.30",
+    ] {
+        let found = calculations(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert!(
+            found[0]
+                .computed
+                .starts_with("ambiguous: a bare percentage"),
+            "{text}: {}",
+            found[0].computed
+        );
+    }
+    for text in [
+        "$1,000 + 10% × $1,000 = $1,100",
+        "$1,000 × (1 + 10%) = $1,100",
+        "$1,000 × (100% - 30%) = $700",
+        "1 - 30% = 0.7",
+        "5% + 2% = 7%",
+    ] {
+        assert!(calculations(text)[0].matches, "{text}");
+    }
+}
+
+#[test]
 fn calculations_that_share_a_boundary_character_are_each_read() {
     // The scan resumes at a result's last character, which may be the
     // character before the next calculation.
@@ -3365,6 +3518,23 @@ fn the_authorities_check_only_adds_its_own_findings() {
     only_adds_its_own_findings("authorities check:", |text| {
         with_authorities(text, AUTHORITIES)
     });
+}
+
+#[test]
+fn an_act_named_in_italics_is_read() {
+    let list = r#"{"authorities": ["s 8-1 of the Income Tax Assessment Act 1997"]}"#;
+    for mark in ["*", "_"] {
+        for (year, exit) in [(1997, EXIT_PASS), (1936, EXIT_REVIEW)] {
+            let cited = format!("s 8-1 of the {mark}Income Tax Assessment Act {year}{mark}");
+            let draft = DRAFT.replace("- GST Act s 9-70.", &format!("- {cited}."));
+            let report = with_authorities(&draft, list);
+            assert_eq!(report.verdict().1, exit, "{cited}: {:?}", report.reviews);
+            assert!(
+                report.reviews.iter().all(|r| !r.contains("could not read")),
+                "{cited}"
+            );
+        }
+    }
 }
 
 #[test]

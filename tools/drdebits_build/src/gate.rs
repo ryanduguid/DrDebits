@@ -23,10 +23,14 @@
 //! of the form `a op b = c`, including each link of a chain, reperformed in
 //! exact decimal arithmetic. A minus sign needs spaces around it, so section
 //! numbers such as `8-1` and years such as `2026-27` are not subtractions.
-//! `10% of $1,100 = $110` is read as `10% × $1,100 = $110`, unless the
-//! percentage may be part of a larger sum, as in `Tax on 50% of $10,000 =
-//! $1,500`, or the gate could not then read the line. A sum written with
-//! `is`, `equals`, `at` or `on` is not read.
+//! `10% of $1,100 = $110` is read as `10% × $1,100 = $110`, and so is a rate
+//! in a longer sum, as in `30% of $10,000 - $500 = $2,500`, and a fraction, as
+//! in `1/11 of $1,100 = $100`, unless the rate may be part of a sum the gate
+//! cannot see, as in `Tax on 50% of $10,000 = $1,500`, or the gate could not
+//! then read the line. A sum that follows a rate the gate leaves unread blocks,
+//! since its first amount is not the whole of what is added. A sum written
+//! with `is`, `equals`, `at` or `on` is not read. A bare percentage added to or
+//! taken from dollars, as in `$1,000 + 10% = $1,100`, blocks as ambiguous.
 //! Every dash, such as an en dash or em dash, reads as a hyphen and every
 //! space, such as a no-break space, as a space, so `$1,000 – $200 = $800` is
 //! a subtraction, and a spaced `X` multiplies as `x` does. A
@@ -563,6 +567,8 @@ struct Parser<'a> {
     at: usize,
     first_unit: Option<Unit>,
     divided_by_zero: bool,
+    /// Whether a bare percentage is added to or taken from dollars.
+    percent_of_what: bool,
     percent_products: Vec<(Amount, Amount)>,
 }
 
@@ -578,6 +584,8 @@ impl Parser<'_> {
         while let Some(op @ ('+' | '-')) = self.op() {
             self.at += 1;
             let (right, right_unit, right_percent) = self.term()?;
+            self.percent_of_what |= (unit == Unit::Dollars && right_percent)
+                || (percent && right_unit == Unit::Dollars);
             value = value.add(&right, if op == '+' { 1 } else { -1 });
             unit = Unit::combine(op, unit, right_unit);
             percent = percent && right_percent;
@@ -641,9 +649,10 @@ impl Parser<'_> {
     }
 }
 
-type Parsed = (Q, Unit, Vec<(Amount, Amount)>);
+type Parsed = (Q, Unit, Vec<(Amount, Amount)>, bool);
 
-/// The value, unit and dollar-by-percentage products of an expression: `None`
+/// The value, unit and dollar-by-percentage products of an expression, and
+/// whether it adds a bare percentage to dollars or takes one away: `None`
 /// when it does not parse, `Some(None)` when it divides by zero. `first`
 /// replaces the unit of the first number, a running total carried from the
 /// previous link.
@@ -653,6 +662,7 @@ fn parse_tokens(tokens: &[Token], first: Option<Unit>) -> Option<Option<Parsed>>
         at: 0,
         first_unit: first,
         divided_by_zero: false,
+        percent_of_what: false,
         percent_products: Vec::new(),
     };
     let value = parser.expr();
@@ -660,7 +670,12 @@ fn parse_tokens(tokens: &[Token], first: Option<Unit>) -> Option<Option<Parsed>>
         return Some(None);
     }
     let (q, unit, _) = value?;
-    (parser.at == parser.tokens.len()).then_some(Some((q, unit, parser.percent_products)))
+    (parser.at == parser.tokens.len()).then_some(Some((
+        q,
+        unit,
+        parser.percent_products,
+        parser.percent_of_what,
+    )))
 }
 
 /// Whether `a` is within half a unit of the last of `places` decimal places of
@@ -745,22 +760,50 @@ fn unread(text: String, computed: &str) -> Calculation {
     }
 }
 
-/// A percentage of an amount before an `=` and a digit, as in
-/// `10% of $1,100 = $110`.
-static PERCENT_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
+/// A rate of what follows, as `10% of `, `10 per cent of ` and `1/11 of `,
+/// but not an income year such as `2025/26 of `.
+const PERCENT_OF: &str = r"\d+(?:\.\d+)?(?: *%| +per ?cent) +of +";
+const FRACTION_OF: &str = r"\b\d{1,3}/\d{1,3} +of +";
+static RATE_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)(?:(?P<percent>\d+(?:\.\d+)?)(?: *%| +per ?cent)|(?P<fraction>\d{1,3}/\d{1,3})) +of +",
+    )
+    .expect("pattern")
+});
+/// A sum that opens with a rate and runs to an `=` and a digit: a percentage
+/// of one amount (`simple`), as in `10% of $1,100 = $110`; or a rate of a
+/// bracketed sum, a rate in a longer sum or a fraction, as in
+/// `50% of ($10,000 - $2,000) = $4,000`, `10% of $1,000 + 20% of $500 = $200`
+/// and `1/11 of $1,100 = $100`. A rate after a division is left out, since
+/// `×` would divide by the rate alone.
+static RATE_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
+    let op = r"(?: *[+×*/÷] *| +[\p{Pd}−xX] +)";
+    let op_before_rate = r"(?: *[+×*] *| +[\p{Pd}−xX] +)";
+    let group = format!(r"\( *(?:{NUM})(?:{op}(?:{NUM}))+ *\)");
+    let term = format!("(?:{NUM}|{group})");
+    let more = format!("(?:{op}{term}|{op_before_rate}(?:{PERCENT_OF}|{FRACTION_OF}){term})");
     regex::Regex::new(&format!(
-        r"(?i)(?P<rate>\d+(?:\.\d+)?)(?: *%| +per ?cent) +of +(?P<tail>(?:{NUM}) *= *\$?\d)"
+        r"(?i)(?:(?P<simple>{PERCENT_OF}(?:{NUM}) *= *\$?\d)|(?:{PERCENT_OF}(?:(?:{NUM}){more}|{group})|{FRACTION_OF}{term}){more}* *= *[\p{{Pd}}−]?\$?\d)"
     ))
     .expect("pattern")
 });
-/// Text before a percentage that may make it part of a larger sum: `on`, `of`
-/// and the like, alone or before up to 2 words, as in `Tax on Sam's first 50%`;
-/// the other end of a range; an operator written as a word (with optional `:`);
+/// A rate the gate left unread straight before a calculation, whose first
+/// amount is then not the whole of what the sum adds. A date or income year,
+/// as in `1/7/2025 of ` or `2025/26 of `, is no rate.
+static RATE_BEFORE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(
+        r"(?i)(?:%|\bper ?cent|(?:^|[^\d/])\d{{1,3}}/\d+|\bhalf|\bthirds?|\bquarters?) +of +(?:the +)?(?:{OPEN_BRACKET} *)*$"
+    ))
+    .expect("pattern")
+});
+/// Text before a rate that may make it part of a larger sum: `on`, `of` and
+/// the like, alone or before up to 2 words, as in `Tax on Sam's first 50%`;
+/// the other end of a range or an earlier percentage of an amount and `and`; an operator written as a word (with optional `:`);
 /// a division; an operator after a word or closing bracket after a letter; or
 /// an operator that ends the line before.
 static PART_OF_A_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(&format!(
-        r"(?:\b(?i:on|of|at|by|to|or|after)\s+(?:the\s+)?(?:[\p{{L}}'’]+ +){{0,2}}|(?:%|\bcent) +and +|%\s*[-−]\s*|{WORD_OPERATOR}:?\s+|[/÷] *|(?:\p{{L}}\)|[^\d%)\]}} ]) *[-−+×*] *| [-−+×*÷/]\n)$"
+        r"(?:\b(?i:on|of|at|by|to|or|after)\s+(?:the\s+)?(?:[\p{{L}}'’]+ +){{0,2}}|(?:%|\bcent|\bof +(?:{NUM})) +and +|%\s*[-−]\s*|{WORD_OPERATOR}:?\s+|[/÷] *|(?:\p{{L}}\)|[^\d%)\]}} ]) *[-−+×*] *| [-−+×*÷/]\n)$"
     ))
     .expect("pattern")
 });
@@ -768,37 +811,98 @@ static PART_OF_A_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// multiplied by a time fraction rather than the full amount.
 static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?i)\b(?:days?|months?|weeks?|half[- ]year|quarterly|pro[- ]?rata|p\.a\.|per annum)\b",
+        r"(?i)\b(?:days?|months?|weeks?|half[- ]year|quarterly|pro[- ]?rat(?:a|ed)|per annum)\b|\bp\.a\.",
     )
     .expect("pattern")
 });
+/// What a yearly rate is charged on, whose period may also be written as
+/// `PERIOD`. Other sums, such as `GST for the quarter`, take the whole rate.
+static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?i)\b(?:interest|depreciation|GIC|SIC)\b").expect("pattern")
+});
+const PERIOD: &str =
+    r"\b(?i:daily|days?|weekly|weeks?|fortnight(?:ly)?|monthly|months?|quarter|half|Q[1-4])\b";
+static PERIOD_IN: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(PERIOD).expect("pattern"));
+/// A period after the result, in its clause, as in `= $82.19 for 30 days`.
+static PERIOD_AFTER: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(r"^[\d,]*(?:\.\d+)?[^.;=]*{PERIOD}")).expect("pattern")
+});
+/// The end of a clause: a `;`, or a full stop that ends a sentence rather
+/// than `p.a.` or a decimal.
+static CLAUSE_END: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r";|\.(?: +\p{Lu}| *$)").expect("pattern"));
 /// Verbs right before a percentage that introduce a standalone value rather
 /// than continuing a prepositional phrase.
 static DEFINING_VERB: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)\b(?:is|was|are|were|equals?|gives?)\s+$").expect("pattern")
 });
 
-/// The line with `N% of M =` written `N% × M =`, except where the percentage
-/// may be part of a larger sum or a pro-rata calculation. `previous` is the
-/// line before, where a wrapped sum starts.
-fn percentages_as_products(line: &str, previous: &str) -> String {
-    PERCENT_OF
-        .replace_all(line, |sum: &regex::Captures<'_>| {
+/// The sums on a line that open with a rate and may be read with `×` for its
+/// `of`. `previous` is the line before, where a wrapped sum starts.
+fn rate_sums(line: &str, previous: &str) -> Vec<std::ops::Range<usize>> {
+    let mut clause_start = 0;
+    RATE_SUM
+        .captures_iter(line)
+        .filter_map(|sum| {
             let whole = sum.get(0).expect("a match");
-            let clause = line[..whole.start()]
-                .rsplit(['.', ';'])
-                .next()
-                .unwrap_or("");
-            let before = format!("{previous}\n{}", &line[..whole.start()]);
-            if PRO_RATA.is_match(clause)
-                || (!DEFINING_VERB.is_match(clause) && PART_OF_A_SUM.is_match(&before))
+            let before = &line[..whole.start()];
+            // Each end is 1 byte, before any capital that opens the next.
+            if let Some(end) = CLAUSE_END
+                .find_iter(&line[clause_start..whole.start()])
+                .last()
             {
-                whole.as_str().to_string()
-            } else {
-                format!("{}% × {}", &sum["rate"], &sum["tail"])
+                clause_start += end.start() + 1;
             }
+            let clause = &line[clause_start..whole.start()];
+            let part_of_a_period = sum.name("simple").is_some()
+                && (PRO_RATA.is_match(clause)
+                    || (YEARLY.is_match(clause)
+                        && (PERIOD_IN.is_match(clause)
+                            || PERIOD_AFTER.is_match(&line[whole.end()..]))));
+            let part_of_a_sum = !DEFINING_VERB.is_match(clause)
+                && PART_OF_A_SUM.is_match(&format!("{previous}\n{before}"));
+            (!part_of_a_period && !part_of_a_sum).then(|| whole.range())
         })
-        .into_owned()
+        .collect()
+}
+
+/// The line, each dash a hyphen, with every rate in `sums` written as a
+/// product (`N% × ` for `N% of `), and where each of `sums` then starts.
+fn with_products(line: &str, sums: &[std::ops::Range<usize>]) -> (String, Vec<usize>) {
+    let (mut out, mut starts, mut at) = (String::with_capacity(line.len()), Vec::new(), 0);
+    for sum in sums {
+        out.push_str(&DASH.replace_all(&line[at..sum.start], "-"));
+        starts.push(out.len());
+        let products = RATE_OF.replace_all(&line[sum.clone()], |rate: &regex::Captures<'_>| {
+            rate.name("percent").map_or_else(
+                || format!("{} × ", &rate["fraction"]),
+                |percent| format!("{}% × ", percent.as_str()),
+            )
+        });
+        out.push_str(&DASH.replace_all(&products, "-"));
+        at = sum.end;
+    }
+    out.push_str(&DASH.replace_all(&line[at..], "-"));
+    (out, starts)
+}
+
+/// The calculations on one line, each rate in `sums` read as a product where
+/// the gate can then reperform the sum, and left as written where it cannot.
+fn calculations_with_rates(line: &str, mut sums: Vec<std::ops::Range<usize>>) -> Vec<Calculation> {
+    let (products, starts) = with_products(line, &sums);
+    let (found, reperformed) = calculations_in(&products);
+    let all = sums.len();
+    let mut starts = starts.into_iter();
+    sums.retain(|_| {
+        let start = starts.next().expect("a start for each sum");
+        let within = reperformed.partition_point(|r| r.end <= start);
+        reperformed.get(within).is_some_and(|r| r.contains(&start))
+    });
+    if sums.len() == all {
+        return found;
+    }
+    calculations_in(&with_products(line, &sums).0).0
 }
 
 const INTERRUPTION: &str = "could not read: an amount and an operator stand before this step with no `=` between, so it may be the tail of a longer sum the gate cannot read, such as one a word interrupts; write the calculation on a line of its own, with only amounts, operators and brackets before each `=` and one amount after the last";
@@ -811,8 +915,8 @@ const UNREAD_SUM: &str = "could not read: an amount and an operator stand before
 /// is true only when every checked link and the final result match without
 /// rounding. In a chain `a op b = c op d = e`, each link must equal either the
 /// whole next expression or its leading number, as a running total writes it.
-/// `N% of M = c` is read as `N% × M = c`, unless that leaves a sum on its line
-/// the gate cannot read.
+/// A rate of an amount is read as a product, as in `N% × M = c` for
+/// `N% of M = c`, unless the gate cannot then read its sum.
 pub fn calculations(text: &str) -> Vec<Calculation> {
     let mut out = Vec::new();
     let mut previous = String::new();
@@ -833,35 +937,30 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
             .starts_with('+')
             || (raw.trim_start().starts_with(char::is_alphanumeric)
                 && has_interrupted_arithmetic(&previous));
-        let found = if wrapped {
-            calculations_in(&line)
+        // A rate on a wrapped line is not read.
+        let sums = if wrapped {
+            Vec::new()
         } else {
-            let product_line = percentages_as_products(&unfolded, &previous);
-            let rewritten = DASH.replace_all(&product_line, "-");
-            let mut found = calculations_in(&rewritten);
-            // Fall back only when rewriting added an unread calculation, so an
-            // unrelated unread sum on the same line cannot hide a wrong
-            // percentage sum.
-            if rewritten != line && found.iter().any(|c| c.operands.is_empty()) {
-                let fallback = calculations_in(&line);
-                let unread_count =
-                    |xs: &[Calculation]| xs.iter().filter(|c| c.operands.is_empty()).count();
-                if unread_count(&fallback) < unread_count(&found) {
-                    found = fallback;
-                }
-            }
-            found
+            rate_sums(&unfolded, &previous)
         };
+        let found = calculations_with_rates(&unfolded, sums);
         out.extend(found);
         previous = line.into_owned();
     }
     out
 }
 
-/// The calculations on one line, read and unread.
-fn calculations_in(line: &str) -> Vec<Calculation> {
+/// The calculations on one line, read and unread, and the span of each it
+/// reperforms.
+fn calculations_in(line: &str) -> (Vec<Calculation>, Vec<std::ops::Range<usize>>) {
     let mut out = Vec::new();
     let read = calculations_on(line, &mut out);
+    let reperformed = read
+        .iter()
+        .zip(&out)
+        .filter(|(_, c)| !c.operands.is_empty())
+        .map(|(span, _)| span.clone())
+        .collect();
     // A sum that no read calculation ends, as in
     // `Wages $500 + super $50 = $600`, `$100 + $50 (GST) = $160` and
     // `$100 + $50 = $ 150`: an `=` and a digit after an amount and an
@@ -893,7 +992,7 @@ fn calculations_in(line: &str) -> Vec<Calculation> {
             ));
         }
     }
-    out
+    (out, reperformed)
 }
 
 /// A one-sided minus can cause the scanner to enter partway through a
@@ -1218,7 +1317,10 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
         // the scanner already read cannot supply the missing amount.
         let before = &line[..calc.start()];
         let unread_before = &line[preceding_end..calc.start()];
-        if has_interrupted_arithmetic(before) || follows_one_sided_minus(unread_before, left) {
+        if has_interrupted_arithmetic(before)
+            || RATE_BEFORE.is_match(before)
+            || follows_one_sided_minus(unread_before, left)
+        {
             out.push(unread(text, INTERRUPTION));
             continue;
         }
@@ -1266,6 +1368,10 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
             out.push(unread(text, "undefined (division by zero)"));
             continue;
         };
+        if lexed.iter().any(|(_, parsed)| parsed.3) {
+            out.push(unread(text, "ambiguous: a bare percentage is added to or taken from dollars, so the gate cannot tell what it is a percentage of; write it as a product, such as `$1,000 + 10% × $1,000`"));
+            continue;
+        }
         let last = lexed.len() - 1;
         // Whether link `i + 1` starts from the value of link `i`, as a
         // running total writes it, paired with whether that hand-off is exact.
@@ -1327,7 +1433,7 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
         let mut results = Vec::new();
         let mut percent_products = Vec::new();
         let mut unit = Unit::Unknown;
-        for (i, (link, (toks, (_, unit_none, products_none)))) in
+        for (i, (link, (toks, (_, unit_none, products_none, _)))) in
             links.iter().zip(lexed).enumerate()
         {
             let carried = (i > 0 && running_exact[i - 1].0).then_some(unit);
@@ -1338,7 +1444,7 @@ fn calculations_on(line: &str, out: &mut Vec<Calculation>) -> Vec<std::ops::Rang
             operands.extend(numbers.map(str::to_string));
             let (link_unit, products) = match carried {
                 Some(c) => {
-                    let (_, u, p) = parse_tokens(&toks, Some(c))
+                    let (_, u, p, _) = parse_tokens(&toks, Some(c))
                         .flatten()
                         .expect("each link already evaluated without division by zero");
                     (u, p)
@@ -3025,7 +3131,8 @@ pub(crate) fn unlisted_citations(
 ) -> (Vec<String>, Vec<String>) {
     let mut unlisted: Vec<String> = Vec::new();
     let mut unread: Vec<String> = Vec::new();
-    for written in cited(response, false) {
+    // An Act's name is often in italics, as in `*Income Tax Assessment Act 1997*`.
+    for written in cited(&response.replace(['*', '_'], ""), false) {
         let list = match Authority::read(&written) {
             None => &mut unread,
             Some(a) if a.is_listed(authorities) => continue,
