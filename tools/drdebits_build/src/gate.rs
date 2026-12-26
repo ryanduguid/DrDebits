@@ -760,9 +760,10 @@ fn unread(text: String, computed: &str) -> Calculation {
     }
 }
 
-/// A rate of what follows, as `10% of `, `10 per cent of ` and `1/11 of `.
+/// A rate of what follows, as `10% of `, `10 per cent of ` and `1/11 of `,
+/// but not an income year such as `2025/26 of `.
 const PERCENT_OF: &str = r"\d+(?:\.\d+)?(?: *%| +per ?cent) +of +";
-const FRACTION_OF: &str = r"\d{1,3}/\d{1,3} +of +";
+const FRACTION_OF: &str = r"\b\d{1,3}/\d{1,3} +of +";
 static RATE_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
         r"(?i)(?:(?P<percent>\d+(?:\.\d+)?)(?: *%| +per ?cent)|(?P<fraction>\d{1,3}/\d{1,3})) +of +",
@@ -787,10 +788,11 @@ static RATE_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 /// A rate the gate left unread straight before a calculation, whose first
-/// amount is then not the whole of what the sum adds.
+/// amount is then not the whole of what the sum adds. A date or income year,
+/// as in `1/7/2025 of ` or `2025/26 of `, is no rate.
 static RATE_BEFORE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(&format!(
-        r"(?i)(?:%|\bper ?cent|\d/\d+|\bhalf|\bthirds?|\bquarters?) +of +(?:the +)?(?:{OPEN_BRACKET} *)*$"
+        r"(?i)(?:%|\bper ?cent|(?:^|[^\d/])\d{{1,3}}/\d+|\bhalf|\bthirds?|\bquarters?) +of +(?:the +)?(?:{OPEN_BRACKET} *)*$"
     ))
     .expect("pattern")
 });

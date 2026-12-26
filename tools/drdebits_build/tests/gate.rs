@@ -832,6 +832,9 @@ fn a_sum_after_a_rate_the_gate_does_not_read_blocks() {
     for text in [
         "GST is 1/11 of the price: $1,100 / 11 = $100",
         "The sum of $100 + $50 = $150",
+        "The payment on 1/7/2025 of $100 + $50 = $150",
+        "The payment on 1/7/25 of $100 + $50 = $150",
+        "Super for 2025/26 of $10,000 + $500 = $10,500",
     ] {
         assert!(calculations(text)[0].matches, "{text}");
     }
