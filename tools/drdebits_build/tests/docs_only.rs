@@ -6,15 +6,11 @@
 
 mod git_fixture;
 
-use git_fixture::{fixture_command, git as git_bytes};
+use git_fixture::{fixture_command, git};
 use std::path::Path;
 
 use drdebits::docs_only::check_results;
 use drdebits::pyjson::loads;
-
-fn git(dir: &Path, args: &[&str]) {
-    git_bytes(dir, args);
-}
 
 fn put(dir: &Path, files: &[(&str, &str)]) {
     for (rel, text) in files {

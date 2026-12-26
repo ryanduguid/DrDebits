@@ -2233,14 +2233,6 @@ fn slice_json(label_key: &str, slices: &[Slice]) -> Json {
     )
 }
 
-fn family_json(families: &[Slice]) -> Json {
-    slice_json("family", families)
-}
-
-fn difficulty_json(slices: &[Slice]) -> Json {
-    slice_json("difficulty", slices)
-}
-
 /// The strict pass and partial credit counts and rates for some answers.
 fn rates_json(answers: usize, strict_passed: usize, criteria_met: usize) -> Vec<(String, Json)> {
     let int = |n: usize| Json::Int(BigInt::from(n));
@@ -2336,9 +2328,11 @@ fn score_json(
         scored.iter().filter(|s| strict(s)).count(),
         scored.iter().map(criteria).sum(),
     ));
-    fields.push(("families".into(), family_json(&families(keys, &[scored]))));
+    let family_slices = families(keys, &[scored]);
+    fields.push(("families".into(), slice_json("family", &family_slices)));
     if !diff_slices.is_empty() {
-        fields.push(("difficulties".into(), difficulty_json(&diff_slices)));
+        let by_difficulty = slice_json("difficulty", &diff_slices);
+        fields.push(("difficulties".into(), by_difficulty));
     }
     fields.extend([
         (

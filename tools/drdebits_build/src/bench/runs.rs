@@ -19,8 +19,8 @@ use num_bigint::BigInt;
 
 use super::calc;
 use super::{
-    Cited, Difficulty, EXIT_OK, Key, Scored, Value, difficulty_json, family_json, load_keys,
-    once_each, percent, price, rate_lines, rates_json, ratio, read_answers, score, text,
+    Cited, Difficulty, EXIT_OK, Key, Scored, Value, load_keys, once_each, percent, price,
+    rate_lines, rates_json, ratio, read_answers, score, slice_json, text,
 };
 use crate::evals::json_int;
 use crate::gate::{self, Q};
@@ -652,9 +652,10 @@ fn runs_json(report: &RunsReport) -> Json {
             c.strict_passed,
             c.criteria_met,
         ));
-        fields.push(("families".into(), family_json(&c.families)));
+        fields.push(("families".into(), slice_json("family", &c.families)));
         if !c.difficulties.is_empty() {
-            fields.push(("difficulties".into(), difficulty_json(&c.difficulties)));
+            let by_difficulty = slice_json("difficulty", &c.difficulties);
+            fields.push(("difficulties".into(), by_difficulty));
         }
         fields.extend([
             ("unstable".into(), unstable(c)),

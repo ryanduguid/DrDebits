@@ -829,7 +829,7 @@ fn load_host_policy_from_abs(abs_state: &Path) -> Result<(HostExecutionPolicy, S
     preflight_regular_file(&policy_path, HOST_POLICY_FILENAME)?;
     let mut f = open_no_follow(&policy_path, true, HOST_POLICY_FILENAME)?;
     check_open_file_private(&f, &policy_path)?;
-    let text = read_limited_utf8(&mut f, MAX_INPUT_BYTES, HOST_POLICY_FILENAME)?;
+    let text = read_limited_utf8_from(&mut f, MAX_INPUT_BYTES, HOST_POLICY_FILENAME)?;
     let json = parse_strict_json_str(&text, HOST_POLICY_FILENAME)?;
     let policy = parse_host_policy(&json)?;
     let hash = compute_policy_hash(&policy)?;
@@ -1315,10 +1315,6 @@ fn read_limited_utf8_from<R: io::Read>(
     String::from_utf8(bytes).map_err(|e| Fail::Decode(format!("{label}: invalid UTF-8: {e}")))
 }
 
-fn read_limited_utf8(file: &mut File, max_bytes: u64, label: &str) -> Result<String, Fail> {
-    read_limited_utf8_from(file, max_bytes, label)
-}
-
 fn ensure_regular(meta: &Metadata, msg: &str) -> Result<(), Fail> {
     if !meta.is_file() {
         return Err(Fail::Os(msg.to_string()));
@@ -1381,7 +1377,7 @@ fn read_strict_json_input(input: JsonInput<'_>, label: &str) -> Result<Json, Fai
             preflight_regular_file(path, label)?;
             let mut f = open_no_follow(path, true, label)?;
             check_open_regular_single_link(&f, path, label)?;
-            read_limited_utf8(&mut f, MAX_INPUT_BYTES, label)?
+            read_limited_utf8_from(&mut f, MAX_INPUT_BYTES, label)?
         }
         JsonInput::Bytes(bytes) => read_limited_utf8_from(bytes, MAX_INPUT_BYTES, label)?,
         JsonInput::Stdin => read_limited_utf8_from(io::stdin().lock(), MAX_INPUT_BYTES, label)?,
@@ -1790,7 +1786,7 @@ mod win_acl {
         Ok(buf)
     }
 
-    fn trusted_sids() -> Result<TrustedSids, Fail> {
+    pub(super) fn trusted_sids() -> Result<TrustedSids, Fail> {
         let mut raw_token: HANDLE = std::ptr::null_mut();
         // SAFETY: opens query handle to the current process token.
         let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) };
@@ -1898,10 +1894,6 @@ mod win_acl {
             )?;
         }
         Ok(())
-    }
-
-    pub(super) fn trusted_sids_ref() -> Result<TrustedSids, Fail> {
-        trusted_sids()
     }
 
     pub(super) fn handle_file_info(
@@ -2075,7 +2067,7 @@ pub fn init_private_state_dir(dir: &Path) -> Result<(), Fail> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let abs = resolve_abs_no_parent_dot(dir)?;
-    let sids = win_acl::trusted_sids_ref()?;
+    let sids = win_acl::trusted_sids()?;
     win_acl::verify_ancestors_win(&abs, &sids)?;
     io_err(std::fs::create_dir(&abs), "create", &abs)?;
     win_acl::set_owner_only_dacl(&abs, true)?;
@@ -2641,7 +2633,7 @@ fn open_locked_journal(
     check_open_file_private(&file, &journal_path)?;
     verify_state_not_swapped(&abs, identity)?;
     io_err(file.seek(SeekFrom::Start(0)), "seek", &journal_path)?;
-    let text = read_limited_utf8(&mut file, MAX_JOURNAL_BYTES, "journal.jsonl")?;
+    let text = read_limited_utf8_from(&mut file, MAX_JOURNAL_BYTES, "journal.jsonl")?;
     let parsed = parse_journal_text(&text)?;
     Ok((abs, file, parsed))
 }
@@ -2706,7 +2698,7 @@ fn load_verified_stage_file(
     preflight_regular_file(&stage_path, "stage file")?;
     let mut f = open_no_follow(&stage_path, true, "stage file")?;
     check_open_file_private(&f, &stage_path)?;
-    let text = read_limited_utf8(&mut f, MAX_INPUT_BYTES, "stage file")?;
+    let text = read_limited_utf8_from(&mut f, MAX_INPUT_BYTES, "stage file")?;
     let json = pyjson::loads(&text).map_err(|e| Fail::Model(format!("stage file: {e}")))?;
     let m = closed_obj(
         &json,
@@ -5266,7 +5258,7 @@ mod tests {
         assert!(!check_reparse_attrs(false, 0));
 
         let p = Path::new("C:\\sample");
-        let sids = win_acl::trusted_sids_ref().unwrap();
+        let sids = win_acl::trusted_sids().unwrap();
         assert!(
             win_acl::validate_sd(std::ptr::null_mut(), std::ptr::null(), &sids, false, p).is_err()
         );

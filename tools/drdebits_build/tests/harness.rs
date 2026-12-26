@@ -382,7 +382,6 @@ const PARAPHRASES: [(&str, &str); 17] = [
 
 #[test]
 fn the_marker_screen_matches_literal_phrases_only() {
-    // Recorded recall: 4 of 4 on the markers' wording, 0 of 18 on paraphrases.
     let tree = Tree::new();
     let sources = builder::load_sources(&tree.root()).unwrap();
     let conclusions = &sources.whole_response.prohibited_conclusions;

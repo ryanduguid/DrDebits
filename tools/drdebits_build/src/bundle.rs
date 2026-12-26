@@ -34,8 +34,6 @@ pub const OPTIONAL: [&str; 4] = [
     "NOTICE",
 ];
 
-static DIGEST_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}\z").expect("pattern"));
 static ENTRY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([0-9a-f]{64}) [ *](.+)\z").expect("pattern"));
 
@@ -94,7 +92,7 @@ pub fn verified_files(
     source: &PyPath,
     manifest_sha256: &str,
 ) -> Result<Vec<(String, Vec<u8>)>, Fail> {
-    if !DIGEST_RE.is_match(manifest_sha256) {
+    if !crate::bench::is_sha256_hex(manifest_sha256) {
         return Err(Fail::Bundle(
             "approved manifest digest must be 64 lower-case hex characters".into(),
         ));
