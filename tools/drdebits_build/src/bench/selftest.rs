@@ -391,16 +391,11 @@ fn run_topic_keys(topic: &'static str, keys: &[Key]) -> Result<TopicSelftest, St
     })
 }
 
-fn run_topic(root: &PyPath, topic: &'static str) -> Result<TopicSelftest, String> {
-    let keys = load_keys(root, topic)?;
-    run_topic_keys(topic, &keys)
-}
-
 /// Run the offline 6-strategy selftest across all published topics.
 pub fn selftest(root: &PyPath) -> Result<SelftestReport, String> {
     let topics = TOPICS
         .iter()
-        .map(|t| run_topic(root, t.name))
+        .map(|t| run_topic_keys(t.name, &load_keys(root, t.name)?))
         .collect::<Result<Vec<_>, _>>()?;
     let passed = topics.iter().all(|t| t.passed);
     Ok(SelftestReport { passed, topics })

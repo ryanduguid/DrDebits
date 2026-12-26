@@ -390,18 +390,17 @@ pub fn load_result(
             .copied()
             .collect()
     };
-    let Json::Object(pairs) = data else {
+    let pairs = if let Json::Object(pairs) = data
+        && pairs.len() == expected.len()
+        && pairs.iter().all(|(k, _)| expected.contains(&k.as_str()))
+    {
+        pairs
+    } else {
         return Err(model(format!(
             "{rel}: keys must be exactly {}; prompts, outputs and transcripts do not belong in a result file",
             expected.join(", ")
         )));
     };
-    if pairs.len() != expected.len() || !pairs.iter().all(|(k, _)| expected.contains(&k.as_str())) {
-        return Err(model(format!(
-            "{rel}: keys must be exactly {}; prompts, outputs and transcripts do not belong in a result file",
-            expected.join(", ")
-        )));
-    }
     let data = Record(pairs);
     for key in ["model", "guide_version", "runner"] {
         field(rel, &data, key)?;
