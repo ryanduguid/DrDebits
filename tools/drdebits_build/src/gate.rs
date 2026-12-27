@@ -815,10 +815,13 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .expect("pattern")
 });
-/// What a yearly rate is charged on, whose period may also be written as
+/// What a yearly rate is charged on. The period may also be written
 /// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?i)\b(?:interest|depreciation|GIC|SIC)\b").expect("pattern")
+    regex::Regex::new(
+        r"(?i)\b(?:(?:daily|weekly|fortnightly|monthly|quarterly) +)?(?:interest|depreciation|GIC|SIC)\b",
+    )
+    .expect("yearly rate label")
 });
 static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
@@ -858,9 +861,28 @@ fn rate_tail(rest: &str) -> (&str, usize) {
     let clause = CLAUSE_END
         .find(rest)
         .map_or(rest, |end| &rest[..end.start()]);
-    if let Some((left, _)) = clause.split_once('=')
-        && let Some(join) = JOIN.find_iter(left).last()
+    let Some((left, _)) = clause.split_once('=') else {
+        return (clause, 0);
+    };
+    // Another rate with its own subject starts a fresh calculation.
+    // Keep any competing duration before that subject with this result.
+    static PERIOD_LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b\p{L}+ +for +(?:the +)?(?:\d+ +(?:of +\d+ +)?)?\w+ *:? *$")
+            .expect("label ending in a period")
+    });
+    let label = RATE_OF
+        .find(left)
+        .map(|rate| &left[..rate.start()])
+        .or_else(|| left.rsplit_once(':').map(|(label, _)| label));
+    if let Some(label) = label
+        && let Some(subject) = YEARLY
+            .find_iter(label)
+            .last()
+            .or_else(|| PERIOD_LABEL.find(label))
     {
+        return (&clause[..subject.start()], subject.start());
+    }
+    if let Some(join) = JOIN.find_iter(left).last() {
         let next = &left[join.end()..];
         // A labelled sum or another rate owns its own period, even for
         // subjects such as GST that do not take an annual rate.

@@ -1050,6 +1050,44 @@ fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
     let annual = "Interest: 10% of $10,000 = $1,000 and GST for the quarter: 10% of $1,100 = $110";
     assert_eq!(with_line(annual).verdict(), ("PASS", EXIT_PASS));
     let wrong = interest.replace("$82.19", "$81.97");
+    let other = "depreciation for 6 of 12 months: 20% of $5,000 = $500";
+    for join in ["alongside", "compared with", "versus"] {
+        for (first, second, expected) in [
+            (interest.to_string(), other.to_string(), ("PASS", EXIT_PASS)),
+            (wrong.clone(), other.to_string(), ("BLOCK", EXIT_BLOCK)),
+            (
+                interest.to_string(),
+                other.replace("$500", "$499"),
+                ("BLOCK", EXIT_BLOCK),
+            ),
+        ] {
+            let text = format!("{first} {join} {second}");
+            let sums = calculations(&text);
+            assert_eq!(sums.len(), 2, "{text}");
+            assert_eq!(sums[0].computed, "82.19", "{text}");
+            assert_eq!(sums[1].computed, "500.00", "{text}");
+            assert_eq!(with_line(&text).verdict(), expected, "{text}");
+        }
+        for label in [
+            "GST for the quarter: 10% of $1,100 = $110",
+            "rent for 2 months: 2 + 2 = 4",
+        ] {
+            let good = format!("{interest} {join} {label}");
+            let bad = format!("{wrong} {join} {label}");
+            assert_eq!(with_line(&good).verdict(), ("PASS", EXIT_PASS), "{good}");
+            assert_eq!(with_line(&bad).verdict(), ("BLOCK", EXIT_BLOCK), "{bad}");
+        }
+        let text = format!("{interest} and for 60 days {join} {other}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
+            "{text}"
+        );
+    }
+    let monthly = format!("{wrong} alongside monthly interest: 12% of $10,000 = $100");
+    let report = with_line(&monthly);
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
     for text in [
         format!("{wrong} followed by 2 + 2 = 4"),
         format!("{wrong} then depreciation for 6 of 12 months: 20% of $5,000 = $500"),
