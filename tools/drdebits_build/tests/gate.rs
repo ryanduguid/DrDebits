@@ -874,6 +874,11 @@ fn period_rates_without_a_basis_require_review() {
         "Interest for 60 days calculated for 30 of 365 days: 10% of $10,000 = $82.19",
         "Interest for 30 of 360 days and for 30 of 365 days: 10% of $10,000 = $82.19",
         "60-day interest for 30 of 365 days: 10% of $10,000 = $82.19",
+        "60–day interest for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 2 years",
+        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 2 fortnights",
+        "Interest for 2 years: 10% of $10,000 = $1,000",
+        "Interest: 10% of $10,000 = $1,000 for 2 fortnights",
     ] {
         let found = calculations(text);
         assert_eq!(found.len(), 1, "{text}");
@@ -949,6 +954,46 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
 }
 
 #[test]
+fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
+    let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    for suffix in [
+        "and for 60 days and 2 + 2 = 4",
+        "and for 60 days, 2 + 2 = 4",
+        "and for 60 days followed by 2 + 2 = 4",
+        "for 2 years and 2 + 2 = 4",
+        "for 2 years then depreciation for 6 of 12 months: 20% of $5,000 = $500",
+        "and for 60 days 2 + 2 = 4",
+    ] {
+        let text = format!("{interest} {suffix}");
+        let found = calculations(&text);
+        assert_eq!(found.len(), 2, "{text}");
+        assert_eq!(found[0].computed, "UNCHECKED", "{text}");
+        assert!(found[1].matches, "{text}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
+            "{text}"
+        );
+    }
+    for other in [
+        "2 + 2 = 5",
+        "depreciation for 6 of 12 months: 20% of $5,000 = $499",
+    ] {
+        let text = format!("{interest} and for 60 days then {other}");
+        let report = with_line(&text);
+        assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
+    }
+    for other in [
+        "followed by 2 + 2 = 4 for 60 days",
+        "and then depreciation for 6 of 12 months: 20% of $5,000 = $500",
+    ] {
+        let text = format!("{interest} {other}");
+        assert_eq!(with_line(&text).verdict(), ("PASS", EXIT_PASS), "{text}");
+    }
+}
+
+#[test]
 fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
     let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
     for (amount, other, verdict) in [
@@ -994,6 +1039,7 @@ fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
     for text in [
         format!("{interest}k and 2 + 2 = 4"),
         format!("{interest}k followed by 2 + 2 = 4"),
+        format!("{interest}k alongside 2 + 2 = 4"),
     ] {
         let unread = with_line(&text);
         assert_eq!(unread.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");

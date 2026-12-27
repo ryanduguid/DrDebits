@@ -816,16 +816,21 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 /// What a yearly rate is charged on, whose period may also be written as
-/// `PERIOD`. Other sums, such as `GST for the quarter`, take the whole rate.
+/// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)\b(?:interest|depreciation|GIC|SIC)\b").expect("pattern")
 });
-const PERIOD: &str = r"\b(?i:daily|days?|weekly|weeks?|fortnight(?:ly)?|monthly|months?|quarter(?:s|ly)?|half|Q[1-4])\b";
-static PERIOD_IN: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(PERIOD).expect("pattern"));
-/// A period after the result, in its clause, as in `= $82.19 for 30 days`.
-static PERIOD_AFTER: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(&format!(r"^[\d,]*(?:\.\d+)?[^.;=]*{PERIOD}")).expect("pattern")
+static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:daily|days?|weekly|weeks?|fortnight(?:s|ly)?|monthly|months?|quarter(?:s|ly)?|half|Q[1-4])\b",
+    )
+    .expect("period")
+});
+static COUNTED_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b\d+[ \p{Pd}−]+(?:days?|weeks?|fortnights?|months?|quarters?|years?)\b",
+    )
+    .expect("counted period")
 });
 /// The end of a clause: a `;`, or a full stop that ends a sentence rather
 /// than `p.a.` or a decimal.
@@ -839,6 +844,31 @@ static DEFINING_VERB: LazyLock<regex::Regex> = LazyLock::new(|| {
 
 const UNCHECKED_PERIOD: &str = "UNCHECKED";
 
+fn has_period(text: &str) -> bool {
+    PERIOD_IN.is_match(text) || COUNTED_PERIOD.is_match(text)
+}
+
+/// Keep the words after the amount with it until the last separator before
+/// the next equation. A duration alone cannot introduce a separate rate.
+/// Return the result's tail and the offset of the next calculation's label.
+fn rate_tail(rest: &str) -> (&str, usize) {
+    static JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:and|then|followed +by)\b|, +").expect("equation separator")
+    });
+    let clause = CLAUSE_END
+        .find(rest)
+        .map_or(rest, |end| &rest[..end.start()]);
+    if let Some((left, _)) = clause.split_once('=')
+        && let Some(join) = JOIN.find_iter(left).last()
+    {
+        let next = &left[join.end()..];
+        if !has_period(next) || YEARLY.is_match(next) {
+            return (&clause[..join.start()], join.end());
+        }
+    }
+    (clause, 0)
+}
+
 /// Never infer a day-count basis or the period a rate covers. When both
 /// counts are stated, feed the fraction to the ordinary decimal evaluator.
 fn period_sum(clause: &str, sum: &str) -> Calculation {
@@ -848,10 +878,6 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
         )
         .expect("period share")
     });
-    static COUNTED_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b\d+[ -]+(?:days?|weeks?|fortnights?|months?|quarters?|years?)\b")
-            .expect("counted period")
-    });
     let text = format!("{clause}{sum}").trim().to_owned();
     let unchecked = || unread(text.clone(), UNCHECKED_PERIOD);
     let Some(rate) = SHARE.captures(clause) else {
@@ -859,7 +885,7 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
     };
     let (product, result) = sum.split_once('=').expect("rate sum has an equals sign");
     let before = &clause[..rate.get(0).expect("a match").start()];
-    if COUNTED_PERIOD.is_match(before) || PERIOD_IN.is_match(result) || PRO_RATA.is_match(result) {
+    if COUNTED_PERIOD.is_match(before) || has_period(result) || PRO_RATA.is_match(result) {
         return unchecked();
     }
     let product = RATE_OF.replace(product, "$percent% × ");
@@ -906,29 +932,16 @@ fn rate_sums(
                 clause_start += end.start() + 1;
             }
             let clause = &line[clause_start..whole.start()];
+            let (tail, next) = rate_tail(&line[whole.end()..]);
             let part_of_a_period = sum.name("simple").is_some()
                 && (PRO_RATA.is_match(clause)
-                    || (YEARLY.is_match(clause)
-                        && (PERIOD_IN.is_match(clause)
-                            || PERIOD_AFTER.is_match(&line[whole.end()..]))));
+                    || (YEARLY.is_match(clause) && (has_period(clause) || has_period(tail))));
             let part_of_a_sum = !DEFINING_VERB.is_match(clause)
                 && PART_OF_A_SUM.is_match(&format!("{previous}\n{before}"));
             if part_of_a_period {
-                // A second equation can have its own period. Keep a bare
-                // trailing period with this result so conflicts stay unread.
-                static NEXT_EQUATION: LazyLock<regex::Regex> = LazyLock::new(|| {
-                    regex::Regex::new(r"(?i)(?: +(?:and|then) +|, +)[^=;]+= *[−-]?\$?\d")
-                        .expect("next equation")
-                });
-                let rest = &line[whole.end()..];
-                let end = CLAUSE_END
-                    .find(rest)
-                    .map_or(line.len(), |m| whole.end() + m.start());
-                let end = NEXT_EQUATION
-                    .find(&line[whole.end()..end])
-                    .map_or(end, |m| whole.end() + m.start());
+                let end = whole.end() + tail.len();
                 out.push(period_sum(clause, &line[whole.start()..end]));
-                clause_start = whole.end();
+                clause_start = whole.end() + next;
                 return None;
             }
             (!part_of_a_sum).then(|| whole.range())
