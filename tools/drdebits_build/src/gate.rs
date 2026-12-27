@@ -820,8 +820,7 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)\b(?:interest|depreciation|GIC|SIC)\b").expect("pattern")
 });
-const PERIOD: &str =
-    r"\b(?i:daily|days?|weekly|weeks?|fortnight(?:ly)?|monthly|months?|quarter|half|Q[1-4])\b";
+const PERIOD: &str = r"\b(?i:daily|days?|weekly|weeks?|fortnight(?:ly)?|monthly|months?|quarter(?:s|ly)?|half|Q[1-4])\b";
 static PERIOD_IN: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(PERIOD).expect("pattern"));
 /// A period after the result, in its clause, as in `= $82.19 for 30 days`.
@@ -838,9 +837,45 @@ static DEFINING_VERB: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)\b(?:is|was|are|were|equals?|gives?)\s+$").expect("pattern")
 });
 
+const UNCHECKED_PERIOD: &str = "UNCHECKED";
+
+/// Never infer a day-count basis or the period a rate covers. When both
+/// counts are stated, feed the fraction to the ordinary decimal evaluator.
+fn period_sum(clause: &str, sum: &str) -> Calculation {
+    static SHARE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\bfor +([0-9]{1,3}) +of +([0-9]{1,3}) +(?:days|weeks|months|quarters) *: *$",
+        )
+        .expect("period share")
+    });
+    let text = format!("{clause}{sum}").trim().to_owned();
+    let unchecked = || unread(text.clone(), UNCHECKED_PERIOD);
+    let Some(rate) = SHARE.captures(clause) else {
+        return unchecked();
+    };
+    let (product, result) = sum.split_once('=').expect("rate sum has an equals sign");
+    if PERIOD_IN.is_match(result) || PRO_RATA.is_match(result) {
+        return unchecked();
+    }
+    let product = RATE_OF.replace(product, "$percent% × ");
+    let working = format!("{product} × {} / {} = {result}", &rate[1], &rate[2]);
+    let (mut found, _) = calculations_in(&working);
+    if found.len() == 1 {
+        let mut calculation = found.pop().expect("one calculation");
+        calculation.text = text;
+        calculation
+    } else {
+        unchecked()
+    }
+}
+
 /// The sums on a line that open with a rate and may be read with `×` for its
 /// `of`. `previous` is the line before, where a wrapped sum starts.
-fn rate_sums(line: &str, previous: &str) -> Vec<std::ops::Range<usize>> {
+fn rate_sums(
+    line: &str,
+    previous: &str,
+    out: &mut Vec<Calculation>,
+) -> Vec<std::ops::Range<usize>> {
     let mut clause_start = 0;
     RATE_SUM
         .captures_iter(line)
@@ -862,7 +897,15 @@ fn rate_sums(line: &str, previous: &str) -> Vec<std::ops::Range<usize>> {
                             || PERIOD_AFTER.is_match(&line[whole.end()..]))));
             let part_of_a_sum = !DEFINING_VERB.is_match(clause)
                 && PART_OF_A_SUM.is_match(&format!("{previous}\n{before}"));
-            (!part_of_a_period && !part_of_a_sum).then(|| whole.range())
+            if part_of_a_period {
+                let rest = &line[whole.end()..];
+                let end = CLAUSE_END
+                    .find(rest)
+                    .map_or(line.len(), |m| whole.end() + m.start());
+                out.push(period_sum(clause, &line[whole.start()..end]));
+                return None;
+            }
+            (!part_of_a_sum).then(|| whole.range())
         })
         .collect()
 }
@@ -941,7 +984,7 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
         let sums = if wrapped {
             Vec::new()
         } else {
-            rate_sums(&unfolded, &previous)
+            rate_sums(&unfolded, &previous, &mut out)
         };
         let found = calculations_with_rates(&unfolded, sums);
         out.extend(found);
@@ -1717,6 +1760,13 @@ pub fn check(response: &str, conclusions: &[Conclusion]) -> Report {
     report.calculations = calculations(response);
     let mut bad_calc = false;
     for c in report.calculations.iter().filter(|c| !c.matches) {
+        if c.computed == UNCHECKED_PERIOD {
+            report.reviews.push(format!(
+                "UNCHECKED period calculation: {}. Show the period fraction explicitly, including its denominator.",
+                c.text
+            ));
+            continue;
+        }
         report.blocks.push(format!(
             "calculation does not reperform: {} (computes to {})",
             c.text, c.computed

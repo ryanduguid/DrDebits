@@ -716,9 +716,6 @@ fn a_percentage_that_may_belong_to_a_larger_sum_is_not_read() {
         "Less: 10% of $1,000 = $900",
         "After 10% of $1,000 = $900",
         "Tax on Sam's first 50% of $10,000 = $1,500",
-        // Pro-rata period cues in the same clause.
-        "Interest for 30 days: 10% of $10,000 = $82.19",
-        "Depreciation for 182 days: 20% of $5,000 = $498.63",
         // The sum starts on the line before.
         "Tax is $4,020 +\n30% of $15,000 = $8,520",
         "Tax is $4,020 -\n30% of $10,000 = $1,020",
@@ -858,8 +855,11 @@ fn a_rate_the_gate_cannot_read_hides_no_other_on_its_line() {
 }
 
 #[test]
-fn a_yearly_rate_for_part_of_a_year_is_not_read() {
+fn period_rates_without_a_basis_require_review() {
     for text in [
+        "Monthly interest: 12% of $10,000 = $1,300",
+        "Interest for 30 days: 10% of $10,000 = $82.19",
+        "Depreciation for 182 days: 20% of $5,000 = $498.63",
         "Daily interest: 10% of $36,500 = $10",
         "Weekly interest: 5.2% of $10,000 = $10",
         "Interest for the quarter: 8% of $10,000 = $200",
@@ -870,9 +870,16 @@ fn a_yearly_rate_for_part_of_a_year_is_not_read() {
         "Prorated: 10% of $10,000 = $82.19",
         "Interest: 10% of $10,000 = $82.19 for 30 days",
         "Depreciation: 20% of $5,000 = $498.63 (182 days)",
+        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 60 days",
     ] {
-        let found: Vec<_> = calculations(text).into_iter().map(|c| c.text).collect();
-        assert!(found.is_empty(), "{text}: {found:?}");
+        let found = calculations(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].computed, "UNCHECKED");
+        assert!(!found[0].matches && !found[0].exact);
+        let report = with_line(text);
+        assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW), "{text}");
+        assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
+        assert!(report.error_classes.is_empty());
     }
     // A period changes no other rate, and one in another clause changes none.
     for text in [
@@ -888,6 +895,46 @@ fn a_yearly_rate_for_part_of_a_year_is_not_read() {
         assert_eq!(found.len(), 1, "{text}");
         assert!(!found[0].matches, "{text}");
     }
+}
+
+#[test]
+fn period_rates_use_the_written_basis_and_check_each_result() {
+    for (sum, correct, wrong) in [
+        (
+            "Daily interest for 1 of 365 days: 10% of $36,500",
+            "$10",
+            "$11",
+        ),
+        (
+            "Monthly interest for 1 of 12 months: 12% of $10,000",
+            "$100",
+            "$1,300",
+        ),
+        (
+            "Quarterly depreciation for 1 of 4 quarters: 20% of $5,000",
+            "$250",
+            "$251",
+        ),
+        ("Annual interest: 12% of $10,000", "$1,200", "$1,300"),
+        (
+            "Interest for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest for 30 of 366 days: 10% of $10,000",
+            "$81.97",
+            "$82.19",
+        ),
+    ] {
+        let ok = with_line(&format!("{sum} = {correct}"));
+        assert_eq!(ok.verdict(), ("PASS", EXIT_PASS), "{sum}");
+        let bad = with_line(&format!("{sum} = {wrong}"));
+        assert_eq!(bad.verdict(), ("BLOCK", EXIT_BLOCK), "{sum}");
+    }
+    let mixed = with_line("Monthly interest: 12% of $10,000 = $1,300; 2 + 2 = 5");
+    assert_eq!(mixed.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert!(mixed.reviews.iter().any(|r| r.contains("UNCHECKED")));
 }
 
 #[test]

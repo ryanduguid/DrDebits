@@ -88,10 +88,13 @@ content, and recomputes every written `a op b = c` calculation, including each
 link of a chain, in exact decimal arithmetic. A claimed result passes only when
 it matches within half a unit of its last written decimal place (nearest
 rounding, including ties), so truncations and wrong-direction roundings block as
-`ARITHMETIC_ERROR`. It reads `10% of $1,100 = $110` as a multiplication (skipping percentages that
-may belong to a larger sum or pro-rata period, such as `Tax on 50% of $10,000 =
-$1,500`), recomputes a rate in a longer sum such as `30% of $10,000 - $500 =
-$2,500` or `1/11 of $1,100 = $100`, blocks a bare percentage added to or taken
+`ARITHMETIC_ERROR`. It reads `10% of $1,100 = $110` as a multiplication. A rate that
+may belong to a larger sum such as `Tax on 50% of $10,000 = $1,500` is skipped.
+For interest or depreciation, state the period fraction, for example
+`Interest for 30 of 365 days: 10% of $10,000 = $82.19`. A period without a
+clear basis, such as `Monthly interest: 12% of $10,000 = $1,300`, is
+`UNCHECKED` and requires review. The gate also checks a rate in a longer sum
+such as `30% of $10,000 - $500 = $2,500` or `1/11 of $1,100 = $100`, blocks a bare percentage added to or taken
 from dollars, such as `$1,000 + 10% = $1,100`, as ambiguous, treats a result
 rounded down under a rule as a block just as `×` does, and does not read a sum written with `is`, `equals`, `at` or `on`. It exits 0
 when those checks pass, 1 when the draft breaks the contract or a calculation
