@@ -932,9 +932,17 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
         let bad = with_line(&format!("{sum} = {wrong}"));
         assert_eq!(bad.verdict(), ("BLOCK", EXIT_BLOCK), "{sum}");
     }
-    let mixed = with_line("Monthly interest: 12% of $10,000 = $1,300; 2 + 2 = 5");
-    assert_eq!(mixed.verdict(), ("BLOCK", EXIT_BLOCK));
-    assert!(mixed.reviews.iter().any(|r| r.contains("UNCHECKED")));
+    for text in [
+        "Monthly interest: 12% of $10,000 = $1,300; 2 + 2 = 5",
+        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 and 2 + 2 = 5",
+    ] {
+        let mixed = with_line(text);
+        assert_eq!(mixed.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        assert!(
+            mixed.reviews.iter().any(|r| r.contains("UNCHECKED")),
+            "{text}"
+        );
+    }
 }
 
 #[test]
