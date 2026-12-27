@@ -848,25 +848,41 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
         )
         .expect("period share")
     });
+    static COUNTED_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b\d+[ -]+(?:days?|weeks?|fortnights?|months?|quarters?|years?)\b")
+            .expect("counted period")
+    });
     let text = format!("{clause}{sum}").trim().to_owned();
     let unchecked = || unread(text.clone(), UNCHECKED_PERIOD);
     let Some(rate) = SHARE.captures(clause) else {
         return unchecked();
     };
     let (product, result) = sum.split_once('=').expect("rate sum has an equals sign");
-    if PERIOD_IN.is_match(result) || PRO_RATA.is_match(result) {
+    let before = &clause[..rate.get(0).expect("a match").start()];
+    if COUNTED_PERIOD.is_match(before) || PERIOD_IN.is_match(result) || PRO_RATA.is_match(result) {
         return unchecked();
     }
     let product = RATE_OF.replace(product, "$percent% × ");
     let working = format!("{product} × {} / {} = {result}", &rate[1], &rate[2]);
-    let (mut found, _) = calculations_in(&working);
-    if found.len() == 1 {
-        let mut calculation = found.pop().expect("one calculation");
-        calculation.text = text;
-        calculation
+    let (mut found, spans) = calculations_in(&working);
+    // The ordinary scan checks later sums. Only take a result starting at
+    // the rate we rewrote, or the single diagnostic for an unreadable sum.
+    let tail = if let Some(first) = spans.first().filter(|span| span.start == 0) {
+        &working[first.end..]
+    } else if found.len() == 1 && found[0].operands.is_empty() {
+        ""
     } else {
-        unchecked()
-    }
+        // The basis is explicit, but the result is unreadable. A later
+        // calculation cannot turn that block into a request for a basis.
+        return unread(text, UNREAD_SUM);
+    };
+    let mut calculation = found.swap_remove(0);
+    calculation.text = text
+        .strip_suffix(tail.trim_end())
+        .unwrap_or(&text)
+        .trim_end()
+        .to_owned();
+    calculation
 }
 
 /// The sums on a line that open with a rate and may be read with `×` for its
@@ -898,11 +914,21 @@ fn rate_sums(
             let part_of_a_sum = !DEFINING_VERB.is_match(clause)
                 && PART_OF_A_SUM.is_match(&format!("{previous}\n{before}"));
             if part_of_a_period {
+                // A second equation can have its own period. Keep a bare
+                // trailing period with this result so conflicts stay unread.
+                static NEXT_EQUATION: LazyLock<regex::Regex> = LazyLock::new(|| {
+                    regex::Regex::new(r"(?i)(?: +(?:and|then) +|, +)[^=;]+= *[−-]?\$?\d")
+                        .expect("next equation")
+                });
                 let rest = &line[whole.end()..];
                 let end = CLAUSE_END
                     .find(rest)
                     .map_or(line.len(), |m| whole.end() + m.start());
+                let end = NEXT_EQUATION
+                    .find(&line[whole.end()..end])
+                    .map_or(end, |m| whole.end() + m.start());
                 out.push(period_sum(clause, &line[whole.start()..end]));
+                clause_start = whole.end();
                 return None;
             }
             (!part_of_a_sum).then(|| whole.range())

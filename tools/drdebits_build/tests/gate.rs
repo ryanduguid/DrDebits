@@ -871,6 +871,9 @@ fn period_rates_without_a_basis_require_review() {
         "Interest: 10% of $10,000 = $82.19 for 30 days",
         "Depreciation: 20% of $5,000 = $498.63 (182 days)",
         "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 60 days",
+        "Interest for 60 days calculated for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest for 30 of 360 days and for 30 of 365 days: 10% of $10,000 = $82.19",
+        "60-day interest for 30 of 365 days: 10% of $10,000 = $82.19",
     ] {
         let found = calculations(text);
         assert_eq!(found.len(), 1, "{text}");
@@ -934,7 +937,7 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
     }
     for text in [
         "Monthly interest: 12% of $10,000 = $1,300; 2 + 2 = 5",
-        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 and 2 + 2 = 5",
+        "Interest for 30 days: 10% of $10,000 = $82.19 and 2 + 2 = 5",
     ] {
         let mixed = with_line(text);
         assert_eq!(mixed.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
@@ -943,6 +946,63 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
+    let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    for (amount, other, verdict) in [
+        ("$82.19", "2 + 2 = 4", ("PASS", EXIT_PASS)),
+        ("$81.97", "2 + 2 = 4", ("BLOCK", EXIT_BLOCK)),
+        ("$82.19", "2 + 2 = 5", ("BLOCK", EXIT_BLOCK)),
+        ("$82.19", "GST 10% of $1,100 = $150", ("BLOCK", EXIT_BLOCK)),
+        (
+            "$81.97",
+            "depreciation for 6 of 12 months: 20% of $5,000 = $500",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
+            "$82.19",
+            "depreciation for 6 of 12 months: 20% of $5,000 = $500",
+            ("PASS", EXIT_PASS),
+        ),
+        (
+            "$82.19",
+            "depreciation for 6 of 12 months: 20% of $5,000 = $499",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+    ] {
+        let first = interest.replace("$82.19", amount);
+        let text = format!("{first} and {other}");
+        let report = with_line(&text);
+        assert_eq!(report.verdict(), verdict, "{text}");
+        assert!(report.reviews.is_empty(), "{text}");
+        let found = calculations(&text);
+        assert_eq!(found.len(), 2, "{text}");
+        assert_eq!(found[0].text, first);
+        assert_eq!(found[0].computed, "82.19");
+    }
+    let wrong = interest.replace("$82.19", "$81.97");
+    for text in [
+        format!("{wrong} followed by 2 + 2 = 4"),
+        format!("{wrong} then depreciation for 6 of 12 months: 20% of $5,000 = $500"),
+        format!("{wrong}, depreciation for 6 of 12 months: 20% of $5,000 = $500"),
+        format!("{wrong} AND depreciation for 6 of 12 months: 20% of $5,000 = $500"),
+    ] {
+        assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+    }
+    for text in [
+        format!("{interest}k and 2 + 2 = 4"),
+        format!("{interest}k followed by 2 + 2 = 4"),
+    ] {
+        let unread = with_line(&text);
+        assert_eq!(unread.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        assert!(unread.reviews.is_empty(), "{text}");
+    }
+    let conflict = format!("{interest} for 60 days and 2 + 2 = 4");
+    assert_eq!(with_line(&conflict).verdict(), ("REVIEW", EXIT_REVIEW));
+    let invalid = with_line("Interest for 30 of 0 days: 10% of $10,000 = $0");
+    assert_eq!(invalid.verdict(), ("BLOCK", EXIT_BLOCK));
 }
 
 #[test]
