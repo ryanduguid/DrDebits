@@ -35,9 +35,9 @@ The 153 cases are in [tests/behaviour-tests.md](./tests/behaviour-tests.md). No 
 
 > Australian tax-practice and accounting-ethics guardrails for LLM-assisted work
 >
-> Version: `0.13.0` · Jurisdiction: Australia · Sources last checked: 2026-10-14
+> Version: `0.14.0` · Jurisdiction: Australia · Sources last checked: 2026-10-14
 >
-> Release status: published. The signed tag is `v0.13.0`.
+> Release status: unreleased candidate. The proposed tag is `v0.14.0`.
 
 DrDebits converts the Tax Practitioners Board framework, [APES 110, APES 220](https://apesb.org.au/) and the sector's [AML/CTF obligations](https://www.austrac.gov.au/industry-and-business/your-industry/accountants) into practical controls for drafting, research, calculations and review.
 
