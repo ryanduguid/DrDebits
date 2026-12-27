@@ -1002,6 +1002,26 @@ fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
         ("$82.19", "2 + 2 = 5", ("BLOCK", EXIT_BLOCK)),
         ("$82.19", "GST 10% of $1,100 = $150", ("BLOCK", EXIT_BLOCK)),
         (
+            "$82.19",
+            "GST for the quarter: 10% of $1,100 = $110",
+            ("PASS", EXIT_PASS),
+        ),
+        (
+            "$81.97",
+            "GST for the quarter: 10% of $1,100 = $110",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
+            "$82.19",
+            "GST for the quarter 10% of $1,100 = $160",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
+            "$81.97",
+            "rent for 2 months: 2 + 2 = 4",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
             "$81.97",
             "depreciation for 6 of 12 months: 20% of $5,000 = $500",
             ("BLOCK", EXIT_BLOCK),
@@ -1027,6 +1047,8 @@ fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
         assert_eq!(found[0].text, first);
         assert_eq!(found[0].computed, "82.19");
     }
+    let annual = "Interest: 10% of $10,000 = $1,000 and GST for the quarter: 10% of $1,100 = $110";
+    assert_eq!(with_line(annual).verdict(), ("PASS", EXIT_PASS));
     let wrong = interest.replace("$82.19", "$81.97");
     for text in [
         format!("{wrong} followed by 2 + 2 = 4"),

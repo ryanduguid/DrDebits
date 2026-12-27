@@ -862,7 +862,9 @@ fn rate_tail(rest: &str) -> (&str, usize) {
         && let Some(join) = JOIN.find_iter(left).last()
     {
         let next = &left[join.end()..];
-        if !has_period(next) || YEARLY.is_match(next) {
+        // A labelled sum or another rate owns its own period, even for
+        // subjects such as GST that do not take an annual rate.
+        if !has_period(next) || next.contains(':') || RATE_OF.is_match(next) {
             return (&clause[..join.start()], join.end());
         }
     }
@@ -938,10 +940,10 @@ fn rate_sums(
                     || (YEARLY.is_match(clause) && (has_period(clause) || has_period(tail))));
             let part_of_a_sum = !DEFINING_VERB.is_match(clause)
                 && PART_OF_A_SUM.is_match(&format!("{previous}\n{before}"));
+            clause_start = whole.end() + next;
             if part_of_a_period {
                 let end = whole.end() + tail.len();
                 out.push(period_sum(clause, &line[whole.start()..end]));
-                clause_start = whole.end() + next;
                 return None;
             }
             (!part_of_a_sum).then(|| whole.range())
