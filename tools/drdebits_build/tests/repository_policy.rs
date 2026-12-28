@@ -1071,6 +1071,8 @@ fn the_ai_source_watch_keeps_its_dates_and_release_checks() {
             "ASD: Careful adoption of agentic AI services",
             &[
                 "1 May 2026 and 11 September 2026",
+                "ASD last reviewed *Careful adoption* on 11 December 2026",
+                "*Agentic AI harnesses* on 11 September 2026",
                 "not tax-practice authority",
             ],
         ),

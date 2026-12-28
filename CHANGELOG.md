@@ -8,6 +8,10 @@ release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Corrected the review date for ASD’s *Careful adoption of agentic AI services* to 11 December 2026. Its publication date remains 1 May 2026.
+
 ## [v0.14.0] - 2026-12-28
 
 ### Release scope and source currency
