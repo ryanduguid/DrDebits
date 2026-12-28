@@ -783,8 +783,10 @@ static RATE_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     let group = format!(r"\( *(?:{NUM})(?:{op}(?:{NUM}))+ *\)");
     let term = format!("(?:{NUM}|{group})");
     let more = format!("(?:{op}{term}|{op_before_rate}(?:{PERCENT_OF}|{FRACTION_OF}){term})");
+    let rate =
+        format!(r"(?:{PERCENT_OF}|\d+(?:\.\d+)? *%(?: *[×*] *| +x +)|(?P<fraction>{FRACTION_OF}))");
     regex::Regex::new(&format!(
-        r"(?i)(?:(?P<percent>{PERCENT_OF})|{FRACTION_OF})(?:{NUM}|(?P<group>{group}))(?P<more>{more}+)? *= *[\p{{Pd}}−]?(?:{NUM})"
+        r"(?i)(?P<product>{rate}{term}(?P<more>{more}+)?) *= *[\p{{Pd}}−]?(?:{NUM})"
     ))
     .expect("pattern")
 });
@@ -1029,12 +1031,33 @@ fn whole_periods(frequency: &str, elapsed: u16, unit: &str) -> bool {
     }
 }
 
+/// A fraction already in the arithmetic must agree with the label.
+/// Accept either order of multiplication and division. An added amount
+/// or another rate leaves it unclear which terms the period covers.
+fn shows_share(factor: &str, elapsed: &str, basis: Option<&str>) -> bool {
+    let factor = factor
+        .replace(' ', "")
+        .replace(['*', 'x', 'X'], "×")
+        .replace('÷', "/");
+    let (count, divisor) = if let Some(rest) = factor.strip_prefix('/') {
+        rest.split_once('×').map_or(("1", rest), |(d, n)| (n, d))
+    } else if let Some(pair) = factor.trim_start_matches('×').split_once('/') {
+        pair
+    } else {
+        return false;
+    };
+    count == elapsed
+        && !divisor.is_empty()
+        && divisor.bytes().all(|c| c.is_ascii_digit())
+        && basis.is_none_or(|d| d == divisor)
+}
+
 /// Never infer a day-count basis or the period a rate covers. When both
 /// counts are stated, feed the fraction to the ordinary decimal evaluator.
-fn period_sum(clause: &str, sum: &str) -> Calculation {
+fn period_sum(clause: &str, sum: &str, terms: &regex::Captures<'_>) -> Calculation {
     static SHARE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)\bfor +([0-9]{1,3}) +of +([0-9]{1,3}) +(days|weeks|fortnights|months|quarters) *: *$",
+            r"(?i)\bfor +([0-9]{1,3})(?: +of +([0-9]{1,3}))? +(days|weeks|fortnights|months|quarters) *: *$",
         )
         .expect("period share")
     });
@@ -1059,9 +1082,34 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
     {
         return unchecked();
     }
-    let product = RATE_OF.replace(product, "$percent% × ");
+    let fraction = terms.name("fraction");
+    let more = terms.name("more");
+    let basis = rate.get(2).map(|m| m.as_str());
+    let replacement = if fraction.is_some() {
+        "$fraction × "
+    } else {
+        "$percent% × "
+    };
+    let product = RATE_OF.replace(product, replacement);
     let product = DASH.replace_all(&product, "-");
-    let working = format!("{product} × {} / {} = {result}", &rate[1], &rate[2]);
+    let working = if let Some(factor) = fraction.or(more) {
+        let factor = if fraction.is_some() {
+            if more.is_some() {
+                return unchecked();
+            }
+            factor.as_str().split_whitespace().next().expect("fraction")
+        } else {
+            factor.as_str()
+        };
+        if !shows_share(factor, &rate[1], basis) {
+            return unchecked();
+        }
+        format!("{product} = {result}")
+    } else if let Some(basis) = basis {
+        format!("{product} × {} / {basis} = {result}", &rate[1])
+    } else {
+        return unchecked();
+    };
     let (mut found, spans) = calculations_in(&working);
     // The ordinary scan checks later sums. Only take a result starting at
     // the rate we rewrote, or the single diagnostic for an unreadable sum.
@@ -1091,7 +1139,7 @@ fn rate_sums(
     out: &mut Vec<Calculation>,
 ) -> Vec<std::ops::Range<usize>> {
     let mut clause_start = 0;
-    let mut checked_groups = Vec::new();
+    let mut checked_products = Vec::new();
     let sums = RATE_SUM
         .captures_iter(line)
         .filter_map(|sum| {
@@ -1116,10 +1164,8 @@ fn rate_sums(
             let clause = &line[clause_start..whole.start()];
             let yearly = YEARLY.is_match(clause);
             let (tail, next) = rate_tail(&line[whole.end()..], yearly);
-            let part_of_a_period = sum.name("percent").is_some()
-                && sum.name("more").is_none()
-                && (PRO_RATA.is_match(clause)
-                    || (yearly && (has_period(clause) || has_period(tail))));
+            let part_of_a_period = (sum.name("fraction").is_none() && PRO_RATA.is_match(clause))
+                || (yearly && (has_period(clause) || has_period(tail)));
             // "Followed by" separates sums. The "by" in "increase by"
             // still makes the percentage part of a larger calculation.
             let prefix = format!("{previous}\n{before}");
@@ -1133,21 +1179,19 @@ fn rate_sums(
                 });
             clause_start = whole.end() + next;
             if part_of_a_period {
-                if let Some(group) = sum.name("group") {
-                    checked_groups.push(group.range());
-                }
+                checked_products.push(sum.name("product").expect("rate product").range());
                 let end = whole.end() + tail.len();
-                out.push(period_sum(clause, &line[whole.start()..end]));
+                out.push(period_sum(clause, &line[whole.start()..end], &sum));
                 return None;
             }
             (!part_of_a_sum).then(|| whole.range())
         })
         .collect();
-    // A checked base can contain operators. Keep their byte positions out of
-    // the ordinary scan so the same equation cannot block a second time.
-    for group in checked_groups {
-        let blank = " ".repeat(group.len());
-        line.replace_range(group, &blank);
+    // Leave the result in place for later sums. Do not evaluate the same
+    // product again without its period or shift other matches on this line.
+    for product in checked_products {
+        let blank = " ".repeat(product.len());
+        line.replace_range(product, &blank);
     }
     sums
 }

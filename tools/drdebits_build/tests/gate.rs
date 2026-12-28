@@ -859,6 +859,19 @@ fn period_rates_without_a_basis_require_review() {
     for text in [
         "Monthly interest: 12% of $10,000 = $1,300",
         "60-day depreciation: 20% of ($5,000 - $1,000) = $800",
+        "Quarterly depreciation for 1 of 12 months: 20% of $5,000 + 20% of $1,000 = $1,200",
+        "Quarterly depreciation for 1 of 12 months: 20% × $5,000 = $1,000",
+        "Quarterly depreciation for 1 of 12 months: 1/5 of $5,000 = $1,000",
+        "Quarterly depreciation for 1 of 12 months: 12% of $10,000 / 12 = $100",
+        "60-day depreciation: 20% of ($5,000 - $1,000) + $5 = $805",
+        "Depreciation for 60 of 365 days: 20% of $5,000 + 20% of $1,000 = $197.26",
+        "Interest: 10% of $10,000 + $5 = $1,005 for 30 days",
+        "Daily interest for 30 of 365 days: 10% of $10,000 / 366 x 30 = $81.97",
+        "Interest for 30 days: 10% of $10,000 / 365 × 60 = $164.38",
+        "Interest for 30 days: 10% of $10,000 × 2 = $2,000",
+        "Interest for 30 days: 60/365 of $1,000 = $164.38",
+        "Interest for 30 days: 30/365 of $1,000 + $5 = $87.19",
+        "Interest for 30 days: 10% of $10,000 / $365 x 30 = $82.19",
         "Quarterly depreciation for 1 of 12 months: 20% of ($5,000 - $1,000) = $800",
         "Interest: 10% of ($12,000 - $2,000) = $1,000 for 30 days",
         "Interest for 30 days: 10% of $10,000 = $82.19",
@@ -1083,6 +1096,36 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
             "$81.97",
             "$82.19",
         ),
+        (
+            "Daily interest for 30 days: 10% of $10,000 / 365 x 30",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest for 30 days: 10% of $10,000 × 30/365",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest for 30 of 365 days: 10% × $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Monthly interest for 1 of 12 months: 12% of $10,000 / 12",
+            "$100",
+            "$101",
+        ),
+        (
+            "Depreciation for 60 of 365 days: 20% of ($5,000 - $1,000) * 60 ÷ 365",
+            "$131.51",
+            "$800",
+        ),
+        (
+            "Interest for 30 of 365 days: 30/365 of $1,000",
+            "$82.19",
+            "$81.97",
+        ),
     ] {
         let ok = with_line(&format!("{sum} = {correct}"));
         assert_eq!(ok.verdict(), ("PASS", EXIT_PASS), "{sum}");
@@ -1092,6 +1135,8 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
     for text in [
         "Monthly interest: 12% of $10,000 = $1,300; 2 + 2 = 5",
         "60-day depreciation: 20% of ($5,000 - $1,000) = $800; 2 + 2 = 5",
+        "Depreciation for 60 of 365 days: 20% of $5,000 + $5 = $1,005 and 2 + 2 = 5",
+        "Quarterly depreciation for 1 of 12 months: 20% of $5,000 + 20% of $1,000 = $1,200; GST: 10% of $1,000 = $99",
         "Interest for 30 days: 10% of $10,000 = $82.19 and 2 + 2 = 5",
     ] {
         let mixed = with_line(text);
