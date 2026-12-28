@@ -819,7 +819,7 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?i)\b(?:(?:daily|weekly|fortnightly|monthly|quarterly) +)?(?:interest|depreciation|GIC|SIC)\b",
+        r"(?i)\b(?:(daily|weekly|fortnightly|monthly|quarterly) +)?(?:interest|depreciation|GIC|SIC)\b",
     )
     .expect("yearly rate label")
 });
@@ -957,12 +957,31 @@ fn rate_tail(rest: &str) -> (&str, usize) {
     (clause, 0)
 }
 
+/// Check the elapsed time, not the annual denominator. A week can be
+/// 7 of 365 days. Calendar months have no fixed conversion to days.
+fn whole_periods(frequency: &str, elapsed: u16, unit: &str) -> bool {
+    match (
+        frequency.to_ascii_lowercase().as_str(),
+        unit.to_ascii_lowercase().as_str(),
+    ) {
+        ("daily", "days" | "weeks")
+        | ("weekly", "weeks")
+        | ("monthly", "months" | "quarters")
+        | ("quarterly", "quarters") => true,
+        ("weekly", "days") => elapsed.is_multiple_of(7),
+        ("fortnightly", "days") => elapsed.is_multiple_of(14),
+        ("fortnightly", "weeks") => elapsed.is_multiple_of(2),
+        ("quarterly", "months") => elapsed.is_multiple_of(3),
+        _ => false,
+    }
+}
+
 /// Never infer a day-count basis or the period a rate covers. When both
 /// counts are stated, feed the fraction to the ordinary decimal evaluator.
 fn period_sum(clause: &str, sum: &str) -> Calculation {
     static SHARE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)\bfor +([0-9]{1,3}) +of +([0-9]{1,3}) +(?:days|weeks|months|quarters) *: *$",
+            r"(?i)\bfor +([0-9]{1,3}) +of +([0-9]{1,3}) +(days|weeks|months|quarters) *: *$",
         )
         .expect("period share")
     });
@@ -973,9 +992,12 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
     };
     let (product, result) = sum.split_once('=').expect("rate sum has an equals sign");
     let before = &clause[..rate.get(0).expect("a match").start()];
-    // "Monthly interest" can describe the stated share. A separate period
-    // such as "for six months" makes that share ambiguous.
-    if has_period(&YEARLY.replace_all(before, ""))
+    let elapsed = rate[1].parse::<u16>().expect("up to three digits");
+    if YEARLY
+        .captures_iter(before)
+        .filter_map(|label| label.get(1))
+        .any(|frequency| !whole_periods(frequency.as_str(), elapsed, &rate[3]))
+        || has_period(&YEARLY.replace_all(before, ""))
         || has_period(result)
         || PRO_RATA.is_match(result)
     {

@@ -890,6 +890,13 @@ fn period_rates_without_a_basis_require_review() {
         "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 2 fortnights",
         "Interest for 2 years: 10% of $10,000 = $1,000",
         "Interest: 10% of $10,000 = $1,000 for 2 fortnights",
+        "Quarterly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Quarterly depreciation for 5 of 12 months: 20% of $5,000 = $416.67",
+        "WEEKLY interest for 8 of 365 DAYS: 10% of $36,500 = $80",
+        "Fortnightly interest for 7 of 365 days: 10% of $36,500 = $70",
+        "Fortnightly SIC for 3 of 52 weeks: 10% of $52,000 = $300",
+        "Monthly interest for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Weekly GIC for 1 of 12 months: 12% of $10,000 = $100",
     ] {
         let found = calculations(text);
         assert_eq!(found.len(), 1, "{text}");
@@ -919,6 +926,46 @@ fn period_rates_without_a_basis_require_review() {
 #[test]
 fn period_rates_use_the_written_basis_and_check_each_result() {
     for (sum, correct, wrong) in [
+        (
+            "Daily interest for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Daily GIC for 2 of 52 weeks: 10% of $52,000",
+            "$200",
+            "$201",
+        ),
+        (
+            "Weekly SIC for 3 of 52 weeks: 10% of $52,000",
+            "$300",
+            "$301",
+        ),
+        (
+            "Weekly interest for 14 of 365 days: 10% of $36,500",
+            "$140",
+            "$141",
+        ),
+        (
+            "Fortnightly interest for 28 of 366 days: 10% of $36,600",
+            "$280",
+            "$281",
+        ),
+        (
+            "Fortnightly interest for 4 of 52 weeks: 10% of $52,000",
+            "$400",
+            "$401",
+        ),
+        (
+            "Quarterly depreciation for 6 of 12 MONTHS: 20% of $5,000",
+            "$500",
+            "$501",
+        ),
+        (
+            "Monthly depreciation for 2 of 4 quarters: 20% of $5,000",
+            "$500",
+            "$501",
+        ),
         (
             "Daily interest for 1 of 365 days: 10% of $36,500",
             "$10",
