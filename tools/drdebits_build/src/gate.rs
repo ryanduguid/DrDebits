@@ -817,11 +817,16 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("pattern")
 });
 const FREQUENCY: &str = r"(?:daily|weekly|fortnightly|monthly|quarterly)";
+// A time fraction checks simple interest only. Keep this cue with its
+// calculation, even after another result or before the interest label.
+const COMPOUND: &str = r"compound(?:s|ed|ing)?";
 
 /// What a yearly rate is charged on. The period may also be written
 /// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
-    let subject = r"(?:(?:simple[ -]+)?interest|(?:straight[ -]line +)?depreciation|GIC|SIC)";
+    let subject = format!(
+        r"(?:(?:(?:simple|{COMPOUND})[ -]+)?interest|(?:straight[ -]line +)?depreciation|GIC|SIC)"
+    );
     let verb = r"(?:accrue[ds]?|accruing|paid|payable|charged|calculated|applied|recorded|claimed)";
     regex::Regex::new(&format!(
         r"(?i)\b(?:{FREQUENCY}(?: *, *| +)(?:and +)?)?{subject}\b(?: +(?:{verb} +)?{FREQUENCY}\b)?"
@@ -843,7 +848,7 @@ static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
     let count =
         format!(r"{PERIOD_COUNT}{gap}(?:year\b|{unit}\b|of +\d+ +{unit}|{qualified}{unit})");
     regex::Regex::new(&format!(
-        r"(?i)\b(?:{count}|(?:a|one|1){gap}{qualified}year|{unit}|{FREQUENCY}|half|Q[1-4])\b",
+        r"(?i)\b(?:{count}|(?:a|one|1){gap}{qualified}year|{unit}|{FREQUENCY}|{COMPOUND}|half|Q[1-4])\b",
     ))
     .expect("period")
 });

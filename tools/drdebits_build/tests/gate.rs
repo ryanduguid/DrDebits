@@ -904,6 +904,11 @@ fn period_rates_without_a_basis_require_review() {
         "Interest charged weekly for 8 of 365 days: 10% of $36,500 = $80",
         "Daily interest paid weekly for 14 of 365 days: 10% of $36,500 = $140",
         "Interest compounded daily for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Compound interest calculated monthly for 2 of 12 months: 12% of $10,000 = $200",
+        "Compound interest calculated monthly for 2 of 12 months: 12% of $10,000 = $201",
+        "Interest for 2 of 12 months: 12% of $10,000 = $200 compounded",
+        "Compounding interest for 2 of 12 months: 12% of $10,000 = $200",
+        "Interest compounds monthly for 2 of 12 months: 12% of $10,000 = $201",
         "Weekly GIC for 1 of 12 months: 12% of $10,000 = $100",
     ] {
         let found = calculations(text);
@@ -938,6 +943,11 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
             "Daily interest for 30 of 365 days: 10% of $10,000",
             "$82.19",
             "$81.97",
+        ),
+        (
+            "Simple interest calculated monthly for 2 of 12 months: 12% of $10,000",
+            "$200",
+            "$201",
         ),
         (
             "Interest accrued daily for 30 of 365 days: 10% of $10,000",
@@ -1170,12 +1180,17 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
     // The second rate keeps its own review. It cannot excuse the wrong interest.
     for join in ["as well as", "along with", "together with", "but", "whilst"] {
         let wrong = interest.replace("$82.19", "$81.97");
-        let text = format!("{wrong} {join} quarterly GST: 10% of $1,100 = $110");
-        let found = calculations(&text);
-        assert_eq!(found.len(), 2, "{text}");
-        assert_eq!(found[0].computed, "82.19", "{text}");
-        assert_eq!(found[1].computed, "UNCHECKED", "{text}");
-        assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        for second in [
+            "quarterly GST: 10% of $1,100 = $110",
+            "compound interest calculated monthly for 2 of 12 months: 12% of $10,000 = $200",
+        ] {
+            let text = format!("{wrong} {join} {second}");
+            let found = calculations(&text);
+            assert_eq!(found.len(), 2, "{text}");
+            assert_eq!(found[0].computed, "82.19", "{text}");
+            assert_eq!(found[1].computed, "UNCHECKED", "{text}");
+            assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        }
     }
     for other in [
         "2 + 2 = 5 for 60 days",
