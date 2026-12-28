@@ -1261,6 +1261,41 @@ fn a_period_before_the_next_subject_belongs_to_that_calculation() {
 }
 
 #[test]
+fn period_rates_keep_a_linked_duration_even_with_a_second_basis() {
+    let basis = "depreciation for 6 of 12 months: 20% of $5,000 = $500";
+    for lead in [
+        "over 60 days of",
+        "for two full years of",
+        "for 60 days’",
+        "during the 60 days of straight-line",
+        "for 60 days",
+    ] {
+        for first in ["2 + 2 = 4", "GST: 10% of $1,100 = $110"] {
+            let text = format!("{first} and {lead} {basis}");
+            let sums = calculations(&text);
+            assert_eq!(sums.len(), 2, "{text}");
+            assert_eq!(sums[0].computed, "UNCHECKED", "{text}");
+            assert!(sums[1].matches, "{text}");
+            assert_eq!(
+                with_line(&text).verdict(),
+                ("REVIEW", EXIT_REVIEW),
+                "{text}"
+            );
+        }
+    }
+    for (amount, verdict) in [("$82.19", EXIT_REVIEW), ("$81.97", EXIT_BLOCK)] {
+        let text = format!(
+            "Interest for 30 of 365 days: 10% of $10,000 = {amount} and over 60 days of {basis}"
+        );
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert_eq!(sums[0].computed, "82.19", "{text}");
+        assert_eq!(sums[1].computed, "UNCHECKED", "{text}");
+        assert_eq!(with_line(&text).verdict().1, verdict, "{text}");
+    }
+}
+
+#[test]
 fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
     let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
     for (amount, other, verdict) in [

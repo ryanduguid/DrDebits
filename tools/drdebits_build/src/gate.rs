@@ -870,7 +870,7 @@ static RATE_JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// Keep the words after the amount with it until the last separator before
 /// the next equation. A duration alone cannot introduce a separate rate.
 /// Return the result's tail and the offset of the next calculation's label.
-fn rate_tail(rest: &str) -> (&str, usize) {
+fn rate_tail(rest: &str, follows_yearly: bool) -> (&str, usize) {
     let clause = CLAUSE_END
         .find(rest)
         .map_or(rest, |end| &rest[..end.start()]);
@@ -913,9 +913,9 @@ fn rate_tail(rest: &str) -> (&str, usize) {
     if let Some(label) = label
         && let Some(subject) = yearly.or_else(|| PERIOD_LABEL.find(label))
     {
-        // In "for 60-day depreciation" the duration qualifies depreciation.
-        // A separate basis after the subject can leave "for 60 days" with
-        // the previous result, but cannot detach a hyphenated modifier.
+        // A bare "for 60 days" can qualify a preceding annual rate if the
+        // next rate has its own basis. "60 days of depreciation" and
+        // "60-day depreciation" belong together even with a second basis.
         static PERIOD_CUE: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(&format!("{}|{}", PERIOD_IN.as_str(), PRO_RATA.as_str()))
                 .expect("period or pro rata cue")
@@ -926,13 +926,15 @@ fn rate_tail(rest: &str) -> (&str, usize) {
             .last()
             .map_or(0, |join| join.end());
         let prefix = &before[offset..];
-        let needs_period = yearly.is_some() && !has_period(&label[subject.end()..]);
+        let needs_period =
+            yearly.is_some() && (!follows_yearly || !has_period(&label[subject.end()..]));
         let start = PERIOD_CUE
             .find_iter(prefix)
             .enumerate()
             .find(|(_, period)| {
                 needs_period
                     || DASH.is_match(period.as_str())
+                    || !matches!(prefix[period.end()..].trim(), "" | ")")
                     || !RESULT_PERIOD.is_match(&prefix[..period.start()])
             })
             .map_or(subject.start(), |(index, period)| {
@@ -1059,13 +1061,14 @@ fn rate_sums(
                 && let Some(last) = scan(&CLAIM, prior).last()
             {
                 clause_start += last.name("calc").expect("a calculation").end();
-                clause_start += rate_tail(&line[clause_start..]).1;
+                clause_start += rate_tail(&line[clause_start..], false).1;
             }
             let clause = &line[clause_start..whole.start()];
-            let (tail, next) = rate_tail(&line[whole.end()..]);
+            let yearly = YEARLY.is_match(clause);
+            let (tail, next) = rate_tail(&line[whole.end()..], yearly);
             let part_of_a_period = sum.name("simple").is_some()
                 && (PRO_RATA.is_match(clause)
-                    || (YEARLY.is_match(clause) && (has_period(clause) || has_period(tail))));
+                    || (yearly && (has_period(clause) || has_period(tail))));
             // "Followed by" separates sums. The "by" in "increase by"
             // still makes the percentage part of a larger calculation.
             let prefix = format!("{previous}\n{before}");
