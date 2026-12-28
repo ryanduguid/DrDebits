@@ -900,6 +900,10 @@ fn period_rates_without_a_basis_require_review() {
         "Fortnightly interest for 7 of 365 days: 10% of $36,500 = $70",
         "Fortnightly SIC for 3 of 52 weeks: 10% of $52,000 = $300",
         "Monthly interest for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest accrued quarterly for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Interest charged weekly for 8 of 365 days: 10% of $36,500 = $80",
+        "Daily interest paid weekly for 14 of 365 days: 10% of $36,500 = $140",
+        "Interest compounded daily for 30 of 365 days: 10% of $10,000 = $82.19",
         "Weekly GIC for 1 of 12 months: 12% of $10,000 = $100",
     ] {
         let found = calculations(text);
@@ -934,6 +938,21 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
             "Daily interest for 30 of 365 days: 10% of $10,000",
             "$82.19",
             "$81.97",
+        ),
+        (
+            "Interest accrued daily for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest paid weekly for 14 of 365 days: 10% of $36,500",
+            "$140",
+            "$141",
+        ),
+        (
+            "Depreciation quarterly for 3 of 12 months: 20% of $5,000",
+            "$250",
+            "$251",
         ),
         (
             "Daily simple interest for 30 of 365 days: 10% of $10,000",
@@ -1116,6 +1135,8 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         "and during the two months 10% of $1,100 = $110",
         "and (60 days) GST 10% of $1,100 = $110",
         "and another 60 days 2 + 2 = 4",
+        "and for 60 days rent 2 + 2 = 4",
+        "and for 60 days followed by weekly rent 2 + 2 = 4",
         "and for 60 days and 2 + 2 = 4",
         "and for 60 days, 2 + 2 = 4",
         "and for 60 days followed by 2 + 2 = 4",
@@ -1183,6 +1204,10 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         "and for 1 of 12 months: 12% of $10,000 = $100",
         "followed by 2 + 2 = 4 for 60 days",
         "as well as weekly rent: 2 + 2 = 4",
+        "and weekly rent 2 + 2 = 4",
+        "followed by monthly rent $2 + $2 = $4",
+        "then 60-day rent 2 + 2 = 4",
+        "then rent for two months 2 + 2 = 4",
         "together with weekly rent: 2 + 2 = 4",
         "but weekly rent: 2 + 2 = 4",
         "followed by 1/11 of $1,100 = $100 for six months",

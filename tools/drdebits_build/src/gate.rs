@@ -816,12 +816,15 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .expect("pattern")
 });
+const FREQUENCY: &str = r"(?:daily|weekly|fortnightly|monthly|quarterly)";
+
 /// What a yearly rate is charged on. The period may also be written
 /// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(concat!(
-        r"(?i)\b(?:(daily|weekly|fortnightly|monthly|quarterly)(?: *, *| +)(?:and +)?)?",
-        r"(?:(?:simple[ -]+)?interest|(?:straight[ -]line +)?depreciation|GIC|SIC)\b",
+    let subject = r"(?:(?:simple[ -]+)?interest|(?:straight[ -]line +)?depreciation|GIC|SIC)";
+    let verb = r"(?:accrue[ds]?|accruing|paid|payable|charged|calculated|applied|recorded|claimed)";
+    regex::Regex::new(&format!(
+        r"(?i)\b(?:{FREQUENCY}(?: *, *| +)(?:and +)?)?{subject}\b(?: +(?:{verb} +)?{FREQUENCY}\b)?"
     ))
     .expect("yearly rate label")
 });
@@ -840,7 +843,7 @@ static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
     let count =
         format!(r"{PERIOD_COUNT}{gap}(?:year\b|{unit}\b|of +\d+ +{unit}|{qualified}{unit})");
     regex::Regex::new(&format!(
-        r"(?i)\b(?:{count}|(?:a|one|1){gap}{qualified}year|{unit}|daily|weekly|fortnightly|monthly|quarterly|half|Q[1-4])\b",
+        r"(?i)\b(?:{count}|(?:a|one|1){gap}{qualified}year|{unit}|{FREQUENCY}|half|Q[1-4])\b",
     ))
     .expect("period")
 });
@@ -883,9 +886,16 @@ fn rate_tail(rest: &str, follows_yearly: bool) -> (&str, usize) {
             .expect("duration after a result")
     });
     let join = RATE_JOIN.find_iter(left).last();
-    let rate = RATE_OF.find(left);
-    let label = rate
-        .map(|rate| &left[..rate.start()])
+    // A subject can introduce an ordinary sum without a colon, as in
+    // "and weekly rent 2 + 2 = 4". Only consider the next equation.
+    let next_sum = RATE_OF.find(left).or_else(|| {
+        CLAIM
+            .captures(clause)?
+            .name("calc")
+            .filter(|sum| sum.start() < left.len())
+    });
+    let label = next_sum
+        .map(|sum| &left[..sum.start()])
         .or_else(|| left.rsplit_once(':').map(|(label, _)| label));
     let yearly = label.and_then(|label| YEARLY.find_iter(label).last());
     if let Some(join) = join
@@ -906,8 +916,12 @@ fn rate_tail(rest: &str, follows_yearly: bool) -> (&str, usize) {
     }
     // Another rate with its own subject starts a fresh calculation.
     static PERIOD_LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let duration = format!(r"(?:the +)?(?:{PERIOD_COUNT} +(?:of +\d+ +)?)?\w+");
+        let modifier = format!(
+            r"(?:{FREQUENCY}|{PERIOD_COUNT}[\p{{Pd}}−](?:day|week|fortnight|month|quarter|year))"
+        );
         regex::Regex::new(&format!(
-            r"(?i)\b\p{{L}}+ +for +(?:the +)?(?:{PERIOD_COUNT} +(?:of +\d+ +)?)?\w+ *:? *$",
+            r"(?i)\b(?:\p{{L}}+ +for +{duration}|{modifier} +\p{{L}}+(?:[ -]+\p{{L}}+)*) *:? *$",
         ))
         .expect("label ending in a period")
     });
@@ -971,8 +985,7 @@ fn rate_tail(rest: &str, follows_yearly: bool) -> (&str, usize) {
     }
     // Even without a recognised separator, a duration after the next sum
     // belongs to that sum. Leave any duration before it with this result.
-    let next = rate.or_else(|| CLAIM.captures(clause).and_then(|c| c.name("calc")));
-    if let Some(sum) = next
+    if let Some(sum) = next_sum
         && (1..left.len()).contains(&sum.start())
     {
         return (&clause[..sum.start()], sum.start());
@@ -1017,10 +1030,13 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
     let (product, result) = sum.split_once('=').expect("rate sum has an equals sign");
     let before = &clause[..rate.get(0).expect("a match").start()];
     let elapsed = rate[1].parse::<u16>().expect("up to three digits");
-    if YEARLY
-        .captures_iter(before)
-        .filter_map(|label| label.get(1))
-        .any(|frequency| !whole_periods(frequency.as_str(), elapsed, &rate[3]))
+    // A single frequency can precede the subject or follow it. Keep
+    // competing periods, unrelated labels and compounding for review.
+    let mut periods = PERIOD_IN.find_iter(before);
+    if periods
+        .next()
+        .is_some_and(|period| !whole_periods(period.as_str(), elapsed, &rate[3]))
+        || periods.next().is_some()
         || has_period(&YEARLY.replace_all(before, ""))
         || has_period(result)
         || PRO_RATA.is_match(result)
