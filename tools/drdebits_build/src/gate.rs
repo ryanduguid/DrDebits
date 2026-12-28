@@ -859,9 +859,10 @@ fn has_period(text: &str) -> bool {
 }
 
 static RATE_JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(?i)\b(?:and|then|followed +by|next +to|alongside|compared +with|versus|whereas)\b|, +",
-    )
+    regex::Regex::new(concat!(
+        r"(?i)\b(?:and|then|followed +by|next +to|alongside|as +well +as|",
+        r"(?:along|together|compared) +with|versus|whereas|but|while|whilst)\b|, +",
+    ))
     .expect("equation separator")
 });
 
@@ -875,6 +876,25 @@ fn rate_tail(rest: &str) -> (&str, usize) {
     let Some((left, _)) = clause.split_once('=') else {
         return (clause, 0);
     };
+    static RESULT_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:\b(?:for|over|during|in|across|within) +|\( *)(?:the +)?$")
+            .expect("duration after a result")
+    });
+    let join = RATE_JOIN.find_iter(left).last();
+    if let Some(join) = join {
+        // In "and for 60 days GST ..." the conjunction is not a subject.
+        // Keep the duration with the result unless it labels the next sum.
+        let next = &left[join.end()..];
+        if let Some(period) = PERIOD_IN.find(next)
+            && RESULT_PERIOD
+                .find(&next[..period.start()])
+                .is_some_and(|cue| next[..cue.start()].trim().is_empty())
+            && !next[period.end()..].trim_start().starts_with(':')
+        {
+            let end = join.end() + period.end();
+            return (&clause[..end], end);
+        }
+    }
     // Another rate with its own subject starts a fresh calculation.
     static PERIOD_LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(&format!(
@@ -894,10 +914,6 @@ fn rate_tail(rest: &str) -> (&str, usize) {
     {
         // A modifier such as "60-day" belongs to the next subject. Keep
         // "for 60 days" with the preceding result, even after a conjunction.
-        static RESULT_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(r"(?i)(?:\b(?:for|over|during|in|across|within) +|\( *)(?:the +)?$")
-                .expect("duration after a result")
-        });
         static PERIOD_CUE: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(&format!("{}|{}", PERIOD_IN.as_str(), PRO_RATA.as_str()))
                 .expect("period or pro rata cue")
@@ -922,7 +938,7 @@ fn rate_tail(rest: &str) -> (&str, usize) {
             });
         return (&clause[..start], start);
     }
-    if let Some(join) = RATE_JOIN.find_iter(left).last() {
+    if let Some(join) = join {
         let next = &left[join.end()..];
         // A labelled sum or another rate owns its own period, even for
         // subjects such as GST that do not take an annual rate.

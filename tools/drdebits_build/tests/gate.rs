@@ -1025,6 +1025,16 @@ fn period_rates_after_ordinary_sums_start_with_their_own_label() {
 fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
     let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
     for suffix in [
+        "and for 60 days as well as GST 10% of $1,100 = $110",
+        "and for 2 years as well as GST 10% of $1,100 = $110",
+        "and for 60 days as well as rent: 2 + 2 = 4",
+        "and for 60 days GST 10% of $1,100 = $110",
+        "and for 60 days 10% of $1,100 = $110",
+        "and over two years 10% of $1,100 = $110",
+        "and for two full years 10% of $1,100 = $110",
+        "and during the two months 10% of $1,100 = $110",
+        "and (60 days) GST 10% of $1,100 = $110",
+        "and another 60 days 2 + 2 = 4",
         "and for 60 days and 2 + 2 = 4",
         "and for 60 days, 2 + 2 = 4",
         "and for 60 days followed by 2 + 2 = 4",
@@ -1054,6 +1064,16 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
         assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
     }
+    // The second rate keeps its own review. It cannot excuse the wrong interest.
+    for join in ["as well as", "along with", "together with", "but", "whilst"] {
+        let wrong = interest.replace("$82.19", "$81.97");
+        let text = format!("{wrong} {join} quarterly GST: 10% of $1,100 = $110");
+        let found = calculations(&text);
+        assert_eq!(found.len(), 2, "{text}");
+        assert_eq!(found[0].computed, "82.19", "{text}");
+        assert_eq!(found[1].computed, "UNCHECKED", "{text}");
+        assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+    }
     for other in [
         "2 + 2 = 5 for 60 days",
         "GST 10% of $1,100 = $150 per month",
@@ -1078,7 +1098,11 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         assert!(sums[0].matches, "{text}");
     }
     for other in [
+        "and for 1 of 12 months: 12% of $10,000 = $100",
         "followed by 2 + 2 = 4 for 60 days",
+        "as well as weekly rent: 2 + 2 = 4",
+        "together with weekly rent: 2 + 2 = 4",
+        "but weekly rent: 2 + 2 = 4",
         "followed by 1/11 of $1,100 = $100 for six months",
         "next to 10% of $1,000 = $100 for 60 days",
         "as well as 2 + 2 = 4 for 60 days",
@@ -1279,16 +1303,18 @@ fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
         assert!(sums[0].computed.starts_with("could not read:"), "{text}");
         assert_eq!(sums[1].computed, "4.00", "{text}");
     }
-    let unread = format!("{interest}k as well as wages $2 + super $2 = $4");
-    let sums = calculations(&unread);
-    assert_eq!(sums.len(), 2);
-    for sum in sums {
-        assert!(sum.computed.starts_with("could not read:"));
-        assert!(!sum.matches);
+    for join in ["as well as", "with"] {
+        let unread = format!("{interest}k {join} wages $2 + super $2 = $4");
+        let sums = calculations(&unread);
+        assert_eq!(sums.len(), 2, "{unread}");
+        for sum in sums {
+            assert!(sum.computed.starts_with("could not read:"), "{unread}");
+            assert!(!sum.matches, "{unread}");
+        }
+        let report = with_line(&unread);
+        assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK), "{unread}");
+        assert!(report.reviews.is_empty(), "{unread}");
     }
-    let report = with_line(&unread);
-    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
-    assert!(report.reviews.is_empty());
     let conflict = format!("{interest} for 60 days and 2 + 2 = 4");
     assert_eq!(with_line(&conflict).verdict(), ("REVIEW", EXIT_REVIEW));
     let invalid = with_line("Interest for 30 of 0 days: 10% of $10,000 = $0");
