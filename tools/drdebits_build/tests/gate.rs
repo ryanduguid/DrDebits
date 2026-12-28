@@ -891,6 +891,8 @@ fn period_rates_without_a_basis_require_review() {
         "Interest for 2 years: 10% of $10,000 = $1,000",
         "Interest: 10% of $10,000 = $1,000 for 2 fortnights",
         "Quarterly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Quarterly straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Weekly simple interest for 8 of 365 days: 10% of $36,500 = $80",
         "Quarterly depreciation for 5 of 12 months: 20% of $5,000 = $416.67",
         "WEEKLY interest for 8 of 365 DAYS: 10% of $36,500 = $80",
         "Fortnightly interest for 7 of 365 days: 10% of $36,500 = $70",
@@ -930,6 +932,16 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
             "Daily interest for 30 of 365 days: 10% of $10,000",
             "$82.19",
             "$81.97",
+        ),
+        (
+            "Daily simple interest for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Quarterly straight-line depreciation for 6 of 12 months: 20% of $5,000",
+            "$500",
+            "$501",
         ),
         (
             "Daily GIC for 2 of 52 weeks: 10% of $52,000",
@@ -1179,6 +1191,9 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
 fn a_period_before_the_next_subject_belongs_to_that_calculation() {
     for period in [
         "60-day",
+        "for 60-day",
+        "over 60 days of",
+        "for the 30-day straight-line",
         "60 day",
         "two-month",
         "monthly",
@@ -1222,6 +1237,18 @@ fn a_period_before_the_next_subject_belongs_to_that_calculation() {
     // "Plus" remains an arithmetic operator, so the incomplete sum still blocks.
     let plus = "GST: 10% of $1,100 = $110 plus 60-day depreciation: 20% of $5,000 = $1,000";
     assert_eq!(with_line(plus).verdict(), ("BLOCK", EXIT_BLOCK));
+    let first = "GST: 10% of $1,100 = $110";
+    for next in [
+        "for quarterly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "for 60-day depreciation for 6 of 12 months: 20% of $5,000 = $500",
+    ] {
+        let text = format!("{first} and {next}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
+            "{text}"
+        );
+    }
     let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
     let other = "depreciation for 6 of 12 months: 20% of $5,000 = $500";
     for tail in ["for 60 days", "over 3 months", "(60 days)"] {

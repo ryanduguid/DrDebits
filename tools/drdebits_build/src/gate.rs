@@ -818,9 +818,10 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// What a yearly rate is charged on. The period may also be written
 /// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(?i)\b(?:(daily|weekly|fortnightly|monthly|quarterly) +)?(?:interest|depreciation|GIC|SIC)\b",
-    )
+    regex::Regex::new(concat!(
+        r"(?i)\b(?:(daily|weekly|fortnightly|monthly|quarterly) +)?",
+        r"(?:(?:simple[ -]+)?interest|(?:straight[ -]line +)?depreciation|GIC|SIC)\b",
+    ))
     .expect("yearly rate label")
 });
 // Only the last number word matters in a count such as "twenty-six days".
@@ -881,7 +882,14 @@ fn rate_tail(rest: &str) -> (&str, usize) {
             .expect("duration after a result")
     });
     let join = RATE_JOIN.find_iter(left).last();
-    if let Some(join) = join {
+    let rate = RATE_OF.find(left);
+    let label = rate
+        .map(|rate| &left[..rate.start()])
+        .or_else(|| left.rsplit_once(':').map(|(label, _)| label));
+    let yearly = label.and_then(|label| YEARLY.find_iter(label).last());
+    if let Some(join) = join
+        && yearly.is_none()
+    {
         // In "and for 60 days GST ..." the conjunction is not a subject.
         // Keep the duration with the result unless it labels the next sum.
         let next = &left[join.end()..];
@@ -902,18 +910,12 @@ fn rate_tail(rest: &str) -> (&str, usize) {
         ))
         .expect("label ending in a period")
     });
-    let rate = RATE_OF.find(left);
-    let label = rate
-        .map(|rate| &left[..rate.start()])
-        .or_else(|| left.rsplit_once(':').map(|(label, _)| label));
     if let Some(label) = label
-        && let Some(subject) = YEARLY
-            .find_iter(label)
-            .last()
-            .or_else(|| PERIOD_LABEL.find(label))
+        && let Some(subject) = yearly.or_else(|| PERIOD_LABEL.find(label))
     {
-        // A modifier such as "60-day" belongs to the next subject. Keep
-        // "for 60 days" with the preceding result, even after a conjunction.
+        // In "for 60-day depreciation" the duration qualifies depreciation.
+        // A separate basis after the subject can leave "for 60 days" with
+        // the previous result, but cannot detach a hyphenated modifier.
         static PERIOD_CUE: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(&format!("{}|{}", PERIOD_IN.as_str(), PRO_RATA.as_str()))
                 .expect("period or pro rata cue")
@@ -924,11 +926,15 @@ fn rate_tail(rest: &str) -> (&str, usize) {
             .last()
             .map_or(0, |join| join.end());
         let prefix = &before[offset..];
-        // A result and the next subject may both carry a duration.
+        let needs_period = yearly.is_some() && !has_period(&label[subject.end()..]);
         let start = PERIOD_CUE
             .find_iter(prefix)
             .enumerate()
-            .find(|(_, period)| !RESULT_PERIOD.is_match(&prefix[..period.start()]))
+            .find(|(_, period)| {
+                needs_period
+                    || DASH.is_match(period.as_str())
+                    || !RESULT_PERIOD.is_match(&prefix[..period.start()])
+            })
             .map_or(subject.start(), |(index, period)| {
                 if index == 0 && offset > 0 {
                     offset
