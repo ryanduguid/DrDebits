@@ -872,6 +872,13 @@ fn period_rates_without_a_basis_require_review() {
         "Depreciation: 20% of $5,000 = $498.63 (182 days)",
         "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 60 days",
         "Interest for 60 days calculated for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest for six months calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest over two years calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for a year calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for half a year calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for Q2 calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Six-month depreciation for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for 60 calendar days calculated for 30 of 365 days: 10% of $10,000 = $82.19",
         "Interest for 30 of 360 days and for 30 of 365 days: 10% of $10,000 = $82.19",
         "60-day interest for 30 of 365 days: 10% of $10,000 = $82.19",
         "60–day interest for 30 of 365 days: 10% of $10,000 = $82.19",
@@ -960,6 +967,8 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         "and for 60 days and 2 + 2 = 4",
         "and for 60 days, 2 + 2 = 4",
         "and for 60 days followed by 2 + 2 = 4",
+        "for six months as well as 2 + 2 = 4 for 30 days",
+        "and for six months depreciation for 6 of 12 months: 20% of $5,000 = $500",
         "for 2 years and 2 + 2 = 4",
         "for 2 years then depreciation for 6 of 12 months: 20% of $5,000 = $500",
         "and for 60 days 2 + 2 = 4",
@@ -985,11 +994,52 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
     }
     for other in [
+        "2 + 2 = 5 for 60 days",
+        "GST 10% of $1,100 = $150 per month",
+    ] {
+        for join in ["as well as", "followed by", "next to"] {
+            let text = format!("{interest} {join} {other}");
+            let sums = calculations(&text);
+            assert_eq!(sums.len(), 2, "{text}");
+            assert!(sums[0].matches && !sums[1].matches, "{text}");
+            assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        }
+    }
+    for dependent in [
+        "increase $1,000 by 10% of $1,000 = $1,100",
+        "tax on 50% of $10,000 = $1,500",
+        "pay 5% to 10% of $1,000 = $50 to $100",
+        "at 5% and 10% of $1,000 = $50 and $100",
+    ] {
+        let text = format!("{interest} followed by {dependent}");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 1, "{text}");
+        assert!(sums[0].matches, "{text}");
+    }
+    for other in [
         "followed by 2 + 2 = 4 for 60 days",
+        "followed by 1/11 of $1,100 = $100 for six months",
+        "next to 10% of $1,000 = $100 for 60 days",
+        "as well as 2 + 2 = 4 for 60 days",
+        "as well as 10% of $1,000 = $100 for 60 days",
+        "as well as GST 10% of $1,100 = $110 per month",
+        "together with 2 + 2 = 4 per week",
+        "whilst 2 + 2 = 4 for 60 days",
+        "as well as rent for two months: 2 + 2 = 4",
         "and then depreciation for 6 of 12 months: 20% of $5,000 = $500",
     ] {
         let text = format!("{interest} {other}");
         assert_eq!(with_line(&text).verdict(), ("PASS", EXIT_PASS), "{text}");
+        let wrong = text.replace("$82.19", "$81.97");
+        let sums = calculations(&wrong);
+        assert_eq!(sums.len(), 2, "{wrong}");
+        assert_eq!(sums[0].computed, "82.19", "{wrong}");
+        assert!(sums[1].matches, "{wrong}");
+        assert_eq!(
+            with_line(&wrong).verdict(),
+            ("BLOCK", EXIT_BLOCK),
+            "{wrong}"
+        );
     }
 }
 
@@ -1168,6 +1218,16 @@ fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
         assert!(sums[0].computed.starts_with("could not read:"), "{text}");
         assert_eq!(sums[1].computed, "4.00", "{text}");
     }
+    let unread = format!("{interest}k as well as wages $2 + super $2 = $4");
+    let sums = calculations(&unread);
+    assert_eq!(sums.len(), 2);
+    for sum in sums {
+        assert!(sum.computed.starts_with("could not read:"));
+        assert!(!sum.matches);
+    }
+    let report = with_line(&unread);
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert!(report.reviews.is_empty());
     let conflict = format!("{interest} for 60 days and 2 + 2 = 4");
     assert_eq!(with_line(&conflict).verdict(), ("REVIEW", EXIT_REVIEW));
     let invalid = with_line("Interest for 30 of 0 days: 10% of $10,000 = $0");

@@ -829,10 +829,16 @@ static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .expect("period")
 });
+// Only the last number word matters in a count such as "twenty-six days".
+const PERIOD_COUNT: &str = concat!(
+    r"(?:\d+|a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|",
+    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|",
+    r"sixty|seventy|eighty|ninety|hundred|thousand)",
+);
 static COUNTED_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(?i)\b\d+[ \p{Pd}−]+(?:days?|weeks?|fortnights?|months?|quarters?|years?)\b",
-    )
+    regex::Regex::new(&format!(
+        r"(?i)\b{PERIOD_COUNT}[ \p{{Pd}}−]+(?:days?|weeks?|fortnights?|months?|quarters?|years?)\b",
+    ))
     .expect("counted period")
 });
 /// The end of a clause: a `;`, or a full stop that ends a sentence rather
@@ -851,16 +857,17 @@ fn has_period(text: &str) -> bool {
     PERIOD_IN.is_match(text) || COUNTED_PERIOD.is_match(text)
 }
 
+static RATE_JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:and|then|followed +by|next +to|alongside|compared +with|versus|whereas)\b|, +",
+    )
+    .expect("equation separator")
+});
+
 /// Keep the words after the amount with it until the last separator before
 /// the next equation. A duration alone cannot introduce a separate rate.
 /// Return the result's tail and the offset of the next calculation's label.
 fn rate_tail(rest: &str) -> (&str, usize) {
-    static JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?i)\b(?:and|then|followed +by|alongside|compared +with|versus|whereas)\b|, +",
-        )
-        .expect("equation separator")
-    });
     let clause = CLAUSE_END
         .find(rest)
         .map_or(rest, |end| &rest[..end.start()]);
@@ -869,11 +876,13 @@ fn rate_tail(rest: &str) -> (&str, usize) {
     };
     // Another rate with its own subject starts a fresh calculation.
     static PERIOD_LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b\p{L}+ +for +(?:the +)?(?:\d+ +(?:of +\d+ +)?)?\w+ *:? *$")
-            .expect("label ending in a period")
+        regex::Regex::new(&format!(
+            r"(?i)\b\p{{L}}+ +for +(?:the +)?(?:{PERIOD_COUNT} +(?:of +\d+ +)?)?\w+ *:? *$",
+        ))
+        .expect("label ending in a period")
     });
-    let label = RATE_OF
-        .find(left)
+    let rate = RATE_OF.find(left);
+    let label = rate
         .map(|rate| &left[..rate.start()])
         .or_else(|| left.rsplit_once(':').map(|(label, _)| label));
     if let Some(label) = label
@@ -889,7 +898,10 @@ fn rate_tail(rest: &str) -> (&str, usize) {
                 .expect("duration after a result")
         });
         let before = &label[..subject.start()];
-        let offset = JOIN.find_iter(before).last().map_or(0, |join| join.end());
+        let offset = RATE_JOIN
+            .find_iter(before)
+            .last()
+            .map_or(0, |join| join.end());
         let prefix = &before[offset..];
         let start = COUNTED_PERIOD
             .find(prefix)
@@ -901,13 +913,21 @@ fn rate_tail(rest: &str) -> (&str, usize) {
             });
         return (&clause[..start], start);
     }
-    if let Some(join) = JOIN.find_iter(left).last() {
+    if let Some(join) = RATE_JOIN.find_iter(left).last() {
         let next = &left[join.end()..];
         // A labelled sum or another rate owns its own period, even for
         // subjects such as GST that do not take an annual rate.
         if !has_period(next) || next.contains(':') || RATE_OF.is_match(next) {
             return (&clause[..join.start()], join.end());
         }
+    }
+    // Even without a recognised separator, a duration after the next sum
+    // belongs to that sum. Leave any duration before it with this result.
+    let next = rate.or_else(|| CLAIM.captures(clause).and_then(|c| c.name("calc")));
+    if let Some(sum) = next
+        && (1..left.len()).contains(&sum.start())
+    {
+        return (&clause[..sum.start()], sum.start());
     }
     (clause, 0)
 }
@@ -928,7 +948,12 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
     };
     let (product, result) = sum.split_once('=').expect("rate sum has an equals sign");
     let before = &clause[..rate.get(0).expect("a match").start()];
-    if COUNTED_PERIOD.is_match(before) || has_period(result) || PRO_RATA.is_match(result) {
+    // "Monthly interest" can describe the stated share. A separate period
+    // such as "for six months" makes that share ambiguous.
+    if has_period(&YEARLY.replace_all(before, ""))
+        || has_period(result)
+        || PRO_RATA.is_match(result)
+    {
         return unchecked();
     }
     let product = RATE_OF.replace(product, "$percent% × ");
@@ -979,8 +1004,17 @@ fn rate_sums(
             let part_of_a_period = sum.name("simple").is_some()
                 && (PRO_RATA.is_match(clause)
                     || (YEARLY.is_match(clause) && (has_period(clause) || has_period(tail))));
+            // "Followed by" separates sums. The "by" in "increase by"
+            // still makes the percentage part of a larger calculation.
+            let prefix = format!("{previous}\n{before}");
             let part_of_a_sum = !DEFINING_VERB.is_match(clause)
-                && PART_OF_A_SUM.is_match(&format!("{previous}\n{before}"));
+                && PART_OF_A_SUM.find(&prefix).is_some_and(|part| {
+                    clause_start == 0
+                        || RATE_JOIN
+                            .find_iter(&prefix)
+                            .find(|join| join.range().contains(&part.start()))
+                            .is_none_or(|join| PART_OF_A_SUM.is_match(&prefix[join.end()..]))
+                });
             clause_start = whole.end() + next;
             if part_of_a_period {
                 let end = whole.end() + tail.len();
