@@ -869,6 +869,11 @@ fn period_rates_without_a_basis_require_review() {
         "Daily interest for 30 of 365 days: 10% of $10,000 / 366 x 30 = $81.97",
         "Interest for 30 days: 10% of $10,000 / 365 × 60 = $164.38",
         "Interest for 30 days: 10% of $10,000 × 2 = $2,000",
+        "Depreciation for 60 of 360 days: 20% of ($36,000 × 60 / 360) × 60 / 360 = $200",
+        "Depreciation for 60 of 360 days: 20% of ($36,000 / 6) = $200",
+        "Interest for 30 of 365 days: 10% of ($10,000 / 366 × 30) = $81.97",
+        "Interest for 30 days: 10% of ($5,000 + $5,000 × 30 / 365) = $82.19",
+        "Interest for 30 days: 30/365 of ($1,000 × 30 / 365) = $6.76",
         "Interest for 30 days: 60/365 of $1,000 = $164.38",
         "Interest for 30 days: 30/365 of $1,000 + $5 = $87.19",
         "Interest for 30 days: 10% of $10,000 / $365 x 30 = $82.19",
@@ -1115,6 +1120,21 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
             "Monthly interest for 1 of 12 months: 12% of $10,000 / 12",
             "$100",
             "$101",
+        ),
+        (
+            "Depreciation for 60 of 360 days: 20% of ($36,000 × 60 / 360)",
+            "$1,200",
+            "$200",
+        ),
+        (
+            "Daily interest for 30 days: 10% of ($10,000 ÷ 365 x 30)",
+            "$82.19",
+            "$6.76",
+        ),
+        (
+            "Monthly interest for 1 of 12 months: 12% × ($10,000 / 12)",
+            "$100",
+            "$8.33",
         ),
         (
             "Depreciation for 60 of 365 days: 20% of ($5,000 - $1,000) * 60 ÷ 365",

@@ -786,7 +786,7 @@ static RATE_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     let rate =
         format!(r"(?:{PERCENT_OF}|\d+(?:\.\d+)? *%(?: *[×*] *| +x +)|(?P<fraction>{FRACTION_OF}))");
     regex::Regex::new(&format!(
-        r"(?i)(?P<product>{rate}{term}(?P<more>{more}+)?) *= *[\p{{Pd}}−]?(?:{NUM})"
+        r"(?i)(?P<product>{rate}(?P<base>{term})(?P<more>{more}+)?) *= *[\p{{Pd}}−]?(?:{NUM})"
     ))
     .expect("pattern")
 });
@@ -1082,8 +1082,17 @@ fn period_sum(clause: &str, sum: &str, terms: &regex::Captures<'_>) -> Calculati
     {
         return unchecked();
     }
-    let fraction = terms.name("fraction");
-    let more = terms.name("more");
+    let fraction = terms
+        .name("fraction")
+        .map(|m| m.as_str().split_whitespace().next().expect("fraction"));
+    // A bracketed sum can supply the base. A product inside the brackets
+    // may already include the period, just like one after the closing bracket.
+    let inside = terms["base"]
+        .strip_suffix(')')
+        .filter(|base| base.contains(['×', '*', 'x', 'X', '/', '÷']))
+        .map(|base| &base[NUMBER.find(base).expect("first amount").end()..]);
+    let more = terms.name("more").map(|m| m.as_str());
+    let mut factors = [fraction, inside, more].into_iter().flatten();
     let basis = rate.get(2).map(|m| m.as_str());
     let replacement = if fraction.is_some() {
         "$fraction × "
@@ -1092,16 +1101,8 @@ fn period_sum(clause: &str, sum: &str, terms: &regex::Captures<'_>) -> Calculati
     };
     let product = RATE_OF.replace(product, replacement);
     let product = DASH.replace_all(&product, "-");
-    let working = if let Some(factor) = fraction.or(more) {
-        let factor = if fraction.is_some() {
-            if more.is_some() {
-                return unchecked();
-            }
-            factor.as_str().split_whitespace().next().expect("fraction")
-        } else {
-            factor.as_str()
-        };
-        if !shows_share(factor, &rate[1], basis) {
+    let working = if let Some(factor) = factors.next() {
+        if factors.next().is_some() || !shows_share(factor, &rate[1], basis) {
             return unchecked();
         }
         format!("{product} = {result}")
