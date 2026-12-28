@@ -772,7 +772,7 @@ static RATE_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 /// Include the full result so its cents cannot be read as a duration before
 /// the next label. A sum that opens with a rate may be a percentage
-/// of one amount (`simple`), as in `10% of $1,100 = $110`; or a rate of a
+/// of one amount, as in 10% of $1,100 = $110, or a rate of a
 /// bracketed sum, a rate in a longer sum or a fraction, as in
 /// `50% of ($10,000 - $2,000) = $4,000`, `10% of $1,000 + 20% of $500 = $200`
 /// and `1/11 of $1,100 = $100`. A rate after a division is left out, since
@@ -784,7 +784,7 @@ static RATE_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     let term = format!("(?:{NUM}|{group})");
     let more = format!("(?:{op}{term}|{op_before_rate}(?:{PERCENT_OF}|{FRACTION_OF}){term})");
     regex::Regex::new(&format!(
-        r"(?i)(?:(?P<simple>{PERCENT_OF}(?:{NUM}) *= *(?:{NUM}))|(?:{PERCENT_OF}(?:(?:{NUM}){more}|{group})|{FRACTION_OF}{term}){more}* *= *[\p{{Pd}}−]?(?:{NUM}))"
+        r"(?i)(?:(?P<percent>{PERCENT_OF})|{FRACTION_OF})(?:{NUM}|(?P<group>{group}))(?P<more>{more}+)? *= *[\p{{Pd}}−]?(?:{NUM})"
     ))
     .expect("pattern")
 });
@@ -1060,6 +1060,7 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
         return unchecked();
     }
     let product = RATE_OF.replace(product, "$percent% × ");
+    let product = DASH.replace_all(&product, "-");
     let working = format!("{product} × {} / {} = {result}", &rate[1], &rate[2]);
     let (mut found, spans) = calculations_in(&working);
     // The ordinary scan checks later sums. Only take a result starting at
@@ -1085,12 +1086,13 @@ fn period_sum(clause: &str, sum: &str) -> Calculation {
 /// The sums on a line that open with a rate and may be read with `×` for its
 /// `of`. `previous` is the line before, where a wrapped sum starts.
 fn rate_sums(
-    line: &str,
+    line: &mut String,
     previous: &str,
     out: &mut Vec<Calculation>,
 ) -> Vec<std::ops::Range<usize>> {
     let mut clause_start = 0;
-    RATE_SUM
+    let mut checked_groups = Vec::new();
+    let sums = RATE_SUM
         .captures_iter(line)
         .filter_map(|sum| {
             let whole = sum.get(0).expect("a match");
@@ -1114,7 +1116,8 @@ fn rate_sums(
             let clause = &line[clause_start..whole.start()];
             let yearly = YEARLY.is_match(clause);
             let (tail, next) = rate_tail(&line[whole.end()..], yearly);
-            let part_of_a_period = sum.name("simple").is_some()
+            let part_of_a_period = sum.name("percent").is_some()
+                && sum.name("more").is_none()
                 && (PRO_RATA.is_match(clause)
                     || (yearly && (has_period(clause) || has_period(tail))));
             // "Followed by" separates sums. The "by" in "increase by"
@@ -1130,13 +1133,23 @@ fn rate_sums(
                 });
             clause_start = whole.end() + next;
             if part_of_a_period {
+                if let Some(group) = sum.name("group") {
+                    checked_groups.push(group.range());
+                }
                 let end = whole.end() + tail.len();
                 out.push(period_sum(clause, &line[whole.start()..end]));
                 return None;
             }
             (!part_of_a_sum).then(|| whole.range())
         })
-        .collect()
+        .collect();
+    // A checked base can contain operators. Keep their byte positions out of
+    // the ordinary scan so the same equation cannot block a second time.
+    for group in checked_groups {
+        let blank = " ".repeat(group.len());
+        line.replace_range(group, &blank);
+    }
+    sums
 }
 
 /// The line, each dash a hyphen, with every rate in `sums` written as a
@@ -1199,8 +1212,8 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
         // Keep `–` distinct from `-` until percentage rewriting runs, so a
         // label separator such as `Super – 12.5% of $4,870` stays readable
         // whilst subtraction `Price - 10% of $1,000` is skipped.
-        let unfolded = normalise(raw).replace(char::is_whitespace, " ");
-        let line = DASH.replace_all(&unfolded, "-");
+        let mut unfolded = normalise(raw).replace(char::is_whitespace, " ");
+        let line = DASH.replace_all(&unfolded, "-").into_owned();
         // A sum may be wrapped from the line before: this one starts with `+`,
         // which `normalise` drops as a list marker, or is not a list item and
         // follows an amount and an operator.
@@ -1213,11 +1226,11 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
         let sums = if wrapped {
             Vec::new()
         } else {
-            rate_sums(&unfolded, &previous, &mut out)
+            rate_sums(&mut unfolded, &previous, &mut out)
         };
         let found = calculations_with_rates(&unfolded, sums);
         out.extend(found);
-        previous = line.into_owned();
+        previous = line;
     }
     out
 }

@@ -858,6 +858,9 @@ fn a_rate_the_gate_cannot_read_hides_no_other_on_its_line() {
 fn period_rates_without_a_basis_require_review() {
     for text in [
         "Monthly interest: 12% of $10,000 = $1,300",
+        "60-day depreciation: 20% of ($5,000 - $1,000) = $800",
+        "Quarterly depreciation for 1 of 12 months: 20% of ($5,000 - $1,000) = $800",
+        "Interest: 10% of ($12,000 - $2,000) = $1,000 for 30 days",
         "Interest for 30 days: 10% of $10,000 = $82.19",
         "Depreciation for 182 days: 20% of $5,000 = $498.63",
         "Daily interest: 10% of $36,500 = $10",
@@ -1046,6 +1049,26 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
         ),
         ("Annual interest: 12% of $10,000", "$1,200", "$1,300"),
         (
+            "Depreciation for 60 of 365 days: 20% of ($5,000 - $1,000)",
+            "$131.51",
+            "$800",
+        ),
+        (
+            "Daily interest for 30 of 365 days: 10% of ($12,000 − $2,000)",
+            "$82.19",
+            "$1,000",
+        ),
+        (
+            "Quarterly depreciation for 3 of 12 months: 20 per cent of ($4,000 + $1,000)",
+            "$250",
+            "$1,000",
+        ),
+        (
+            "Depreciation for 2 of 12 months: 12% of ($8,000 + $2,000)",
+            "$200",
+            "$1,200",
+        ),
+        (
             "Interest for the 2025 income year: 12% of $10,000",
             "$1,200",
             "$1,300",
@@ -1068,6 +1091,7 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
     }
     for text in [
         "Monthly interest: 12% of $10,000 = $1,300; 2 + 2 = 5",
+        "60-day depreciation: 20% of ($5,000 - $1,000) = $800; 2 + 2 = 5",
         "Interest for 30 days: 10% of $10,000 = $82.19 and 2 + 2 = 5",
     ] {
         let mixed = with_line(text);
