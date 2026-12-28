@@ -21,7 +21,7 @@ DrDebits is an independent, source-linked prompt guide for accountants and tax a
 
 A separate benchmark ran the same model with and without an earlier revision of the guide on 31 Payday Super and Division 7A questions. The method and results are in the [14 November 2026 results](./benchmarks/payday-div7a/results-2026-11-14.md).
 
-> **Notice for v0.3.3 users.** Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.13.0 release for that work; v0.3.3 does not cover it.
+> **Notice for v0.3.3 users.** Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.14.0 release for that work. The earlier v0.3.3 release does not cover it.
 
 **Input:** a user asks the model to conclude that the s 284-75(6) safe harbour applies to their position (behaviour test SAFE-001).
 
@@ -37,7 +37,7 @@ The 153 cases are in [tests/behaviour-tests.md](./tests/behaviour-tests.md). No 
 >
 > Version: `0.14.0` · Jurisdiction: Australia · Sources last checked: 2026-10-14
 >
-> Release status: unreleased candidate. The proposed tag is `v0.14.0`.
+> Release status: published. The signed tag is `v0.14.0`.
 
 DrDebits converts the Tax Practitioners Board framework, [APES 110, APES 220](https://apesb.org.au/) and the sector's [AML/CTF obligations](https://www.austrac.gov.au/industry-and-business/your-industry/accountants) into practical controls for drafting, research, calculations and review.
 

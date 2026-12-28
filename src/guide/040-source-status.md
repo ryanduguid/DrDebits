@@ -56,11 +56,11 @@ Register metadata retrieved on 20 October 2026 identified [Taxation Administrati
 
 Register metadata retrieved on 14 December 2026 identifies [Taxation Administration Act compilation `C2026C00516`](https://www.legislation.gov.au/C1953A00001/2026-11-27/text), Compilation No 228, current from 27 November 2026 and registered on 4 December 2026, with no unincorporated amendments. It incorporates Schedule 1 items 26 and 27 of the *Administrative and Judicial Review Legislation Amendment Act 2026*, which amend s 14ZZC (time for applying to the ART for review). Completion of substantive human review of the replacement compilation and affected guide controls was confirmed on 14 December 2026. The Taxation Administration Act pin has advanced and the existing wording is retained. The confirmation date does not advance the guide-wide source-check date or determine the version applicable to a particular client event. A registered amendment not yet in force, Schedule 4 items 98 to 101 of the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026*, amends ss 12-405 and 12A-110 in Schedule 1 from 1 January 2027. Human review of Schedule 4 items 98 to 101 was confirmed on 17 December 2026. Check the operative text again on 1 January 2027.
 
-### Candidate v0.14.0 scope and source-currency boundary
+### Release v0.14.0 scope and source-currency boundary
 
 The gate checks the percentage in longer sums. For example, 30% of $10,000 less $500 is $2,500. The gate now flags $9,500 as incorrect. It also reports when it skips the facts check.
 
-SOURCE CURRENCY NOT CONFIRMED for this candidate. The guide records the December review of AML/CTF Act Compilation 65. The guide-wide source check remains dated 14 October 2026 and review is due on 14 January 2027. Verify primary sources before relying on this draft. No confirmed model evaluation covers v0.14.0.
+The release review on 28 December 2026 covered the source changes and manual links. The guide uses AML/CTF Act Compilation 65 and Taxation Administration Act Compilation 228. For events on or after 1 January 2027, check the operative text of Schedule 1 sections 12-405 and 12A-110 before applying them. The guide-wide source check remains dated 14 October 2026 and review is due on 14 January 2027. No confirmed model evaluation covers v0.14.0.
 
 ### Release v0.13.0 scope and source-currency boundary
 

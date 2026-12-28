@@ -1,7 +1,7 @@
 ---
 title: DrDebits
 guide_version: 0.14.0
-status: candidate
+status: current
 jurisdiction: AU
 owner: Ryan Duguid
 canonical_repository: https://github.com/ryanduguid/DrDebits
@@ -41,14 +41,14 @@ guide_end_marker: DRDEBITS-END-v0.14.0
 >
 > Version: `0.14.0`
 >
-> Release status: unreleased candidate; proposed tag `v0.14.0`
+> Release status: published; signed tag `v0.14.0`
 >
 > Jurisdiction: Australia
 >
 > Sources last checked: `2026-10-14` (Australia/Sydney)
 
 The published evaluation records describe release 0.3.3; no confirmed model
-evaluation covers candidate 0.14.0 yet. Identify a committed revision by its
+evaluation covers release 0.14.0 yet. Identify a committed revision by its
 Git commit and guide version. For an uncommitted review, retain the base commit,
 complete diff and diff digest as well as the guide version; the base commit
 alone does not identify the changed guide.
@@ -179,11 +179,11 @@ Register metadata retrieved on 20 October 2026 identified [Taxation Administrati
 
 Register metadata retrieved on 14 December 2026 identifies [Taxation Administration Act compilation `C2026C00516`](https://www.legislation.gov.au/C1953A00001/2026-11-27/text), Compilation No 228, current from 27 November 2026 and registered on 4 December 2026, with no unincorporated amendments. It incorporates Schedule 1 items 26 and 27 of the *Administrative and Judicial Review Legislation Amendment Act 2026*, which amend s 14ZZC (time for applying to the ART for review). Completion of substantive human review of the replacement compilation and affected guide controls was confirmed on 14 December 2026. The Taxation Administration Act pin has advanced and the existing wording is retained. The confirmation date does not advance the guide-wide source-check date or determine the version applicable to a particular client event. A registered amendment not yet in force, Schedule 4 items 98 to 101 of the *Treasury Laws Amendment (Tax Reform No. 3) Act 2026*, amends ss 12-405 and 12A-110 in Schedule 1 from 1 January 2027. Human review of Schedule 4 items 98 to 101 was confirmed on 17 December 2026. Check the operative text again on 1 January 2027.
 
-### Candidate v0.14.0 scope and source-currency boundary
+### Release v0.14.0 scope and source-currency boundary
 
 The gate checks the percentage in longer sums. For example, 30% of $10,000 less $500 is $2,500. The gate now flags $9,500 as incorrect. It also reports when it skips the facts check.
 
-SOURCE CURRENCY NOT CONFIRMED for this candidate. The guide records the December review of AML/CTF Act Compilation 65. The guide-wide source check remains dated 14 October 2026 and review is due on 14 January 2027. Verify primary sources before relying on this draft. No confirmed model evaluation covers v0.14.0.
+The release review on 28 December 2026 covered the source changes and manual links. The guide uses AML/CTF Act Compilation 65 and Taxation Administration Act Compilation 228. For events on or after 1 January 2027, check the operative text of Schedule 1 sections 12-405 and 12A-110 before applying them. The guide-wide source check remains dated 14 October 2026 and review is due on 14 January 2027. No confirmed model evaluation covers v0.14.0.
 
 ### Release v0.13.0 scope and source-currency boundary
 
@@ -769,7 +769,7 @@ Retrieve these files when a routing decision needs them. The `SHA256SUMS` file a
 
 | Version | Date | Status | Change |
 |---|---|---|---|
-| 0.14.0 | 2026-12-28 | Unreleased | The gate keeps the percentage in longer sums (#426, #437) and reports when it skips the facts check (#417). The guide records AML/CTF Act Compilation 65 (#419, #424). Guide-wide source review dates remain unchanged. |
+| 0.14.0 | 2026-12-28 | Published | The gate keeps the percentage in longer sums (#426, #437) and reports when it skips the facts check (#417). The guide records AML/CTF Act Compilation 65 (#419, #424). Guide-wide source review dates remain unchanged. |
 | 0.13.0 | 2026-12-22 | Published | Adds verification of unsigned gate receipts and flags changes to polarity and negation in rewrites. Records the December 2026 APESB guidance and ASD manual without changing the guide-wide source review dates. |
 | 0.12.0 | 2026-12-22 | Published | Tightens `gate` calculation reperformance from within 1 unit to within half a unit of the last decimal place (nearest rounding, including ties) so sub-cent and whole-dollar truncations block as `ARITHMETIC_ERROR` and stay out of `--facts` derived amounts, emits per-calculation `exact` booleans in `gate --json`, adds `CLARIFY-001` as the first 3-turn clarifying-question behaviour test using `turns` (bringing the suite to 153 with `FUT-007`, #397, #407), adds attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm` and `unanswered` vs `value_wrong` scoring, #406), adds `docs/authority-change-exercise.md` (#405), adds runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (#407), adds the `README.md` Rustyard badge (#400) and benchmark README example fix (#401), and records the `CHANGELOG.md` release-heading gate (#398) alongside source-currency (#399), `betterleaks` 2.0.3 and secrets-scan (#392, #393, #403) and SonarCloud (#396, #402) workflow updates. `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.12.0 yet. |
 | 0.11.0 | 2026-12-19 | Published | Adds CPI and statutory indexation behaviour tests (`YEAR-002` and `YEAR-003`, #387), latency tracking, difficulty slicing and the `state-revenue-employment` benchmark (#388), `drdebits_build audit-checklist` privacy and confidentiality audit presets (`app-1-7-adm`, `apes-110-confidentiality`, `tpb-gs55-disclosure` and `engagement-clause`), client engagement-letter AI disclosure elements in the data and privacy gate and the 6-platform signed standalone `drdebits_build` draft-release workflow (#389), signed-dollar calculation review flags (#386), measured SonarCloud coverage verification (#385) and the recorded December 2026 reviews of AML/CTF compilation `C2026C00520`, TAA compilation `C2026C00516` and AUSTRAC guidance (#383). `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.11.0 yet. |

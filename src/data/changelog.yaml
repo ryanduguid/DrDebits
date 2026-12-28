@@ -1,7 +1,7 @@
 entries:
   - version: "0.14.0"
     date: "2026-12-28"
-    status: "Unreleased"
+    status: "Published"
     change: "The gate keeps the percentage in longer sums (#426, #437) and reports when it skips the facts check (#417). The guide records AML/CTF Act Compilation 65 (#419, #424). Guide-wide source review dates remain unchanged."
   - version: "0.13.0"
     date: "2026-12-22"

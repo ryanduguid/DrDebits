@@ -8,6 +8,12 @@ release.
 
 ## [Unreleased]
 
+## [v0.14.0] - 2026-12-28
+
+### Release scope and source currency
+
+`gate` now checks the percentage in a longer sum and reports when it skips the facts check. The release review on 28 December covered the source changes and manual links. The guide retains Taxation Administration Act Compilation 228. Recheck the operative text on 1 January 2027 before applying the scheduled amendments. The guide-wide review dates are unchanged.
+
 ### Changed
 
 - ***Anti-Money Laundering and Counter-Terrorism Financing Act 2006* compilation pin:** advanced from `C2026C00520` (Compilation No 64) to `C2026C00567` (Compilation No 65, 24 December 2026) following confirmed substantive human review on 25 December 2026. This clears the `SOURCE CURRENCY NOT CONFIRMED` notice for the definition of *financing of terrorism* in s 5 and for s 41(1)(g) and (h) (amended by `C2026A00106`, Schedule 2 items 1 to 4). Existing control wording is retained, and the guide-wide source-check date is unchanged.
@@ -521,7 +527,8 @@ reporting (#99, #144, #149, #152, #154, #157, #158, #166, #167), and CI and
 documentation housekeeping (#48, #101, #111, #135, #184, #185, #186, #189, #198,
 #207).
 
-[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.14.0...HEAD
+[v0.14.0]: https://github.com/ryanduguid/DrDebits/compare/v0.13.0...v0.14.0
 [v0.10.0]: https://github.com/ryanduguid/DrDebits/compare/v0.9.0...v0.10.0
 [v0.9.0]: https://github.com/ryanduguid/DrDebits/compare/v0.8.0...v0.9.0
 [v0.8.0]: https://github.com/ryanduguid/DrDebits/compare/v0.7.0...v0.8.0
