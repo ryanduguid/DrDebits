@@ -1177,6 +1177,39 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
         assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
     }
+    for amount in ["$200", "$201"] {
+        for (next, expected) in [
+            ("GST: 10% of $1,100 = $110", "110.00"),
+            ("weekly rent 2 + 2 = 4", "4.00"),
+            ("monthly rent and fees 2 + 2 = 4", "4.00"),
+            ("2 + 2 = 4", "4.00"),
+            (
+                "monthly interest for 2 of 12 months: 12% of $10,000 = $200",
+                "200.00",
+            ),
+            (
+                "depreciation for 6 of 12 months: 20% of $5,000 = $500",
+                "500.00",
+            ),
+        ] {
+            let text = format!(
+                "Interest for 2 of 12 months: 12% of $10,000 = {amount} compounded monthly and {next}"
+            );
+            let found = calculations(&text);
+            assert_eq!(found.len(), 2, "{text}");
+            assert_eq!(found[0].computed, "UNCHECKED", "{text}");
+            assert_eq!(found[1].computed, expected, "{text}");
+            assert_eq!(
+                with_line(&text).verdict(),
+                ("REVIEW", EXIT_REVIEW),
+                "{text}"
+            );
+        }
+    }
+    let text = "Interest for 2 of 12 months: 12% of $10,000 = $201 compounded monthly and monthly interest for 2 of 12 months: 12% of $10,000 = $190";
+    let report = with_line(text);
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert_eq!(calculations(text)[1].computed, "200.00");
     // The second rate keeps its own review. It cannot excuse the wrong interest.
     for join in ["as well as", "along with", "together with", "but", "whilst"] {
         let wrong = interest.replace("$82.19", "$81.97");

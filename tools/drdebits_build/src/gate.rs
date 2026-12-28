@@ -890,6 +890,17 @@ fn rate_tail(rest: &str, follows_yearly: bool) -> (&str, usize) {
         regex::Regex::new(r"(?i)(?:\b(?:for|over|during|in|across|within) +|\( *)(?:the +)?$")
             .expect("duration after a result")
     });
+    // In "compounded monthly and GST", monthly qualifies the result.
+    // Leave "and compound interest" with the new interest calculation.
+    static COMPOUND_RESULT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(&format!(r"(?i)\b{COMPOUND}\b")).expect("compounding"));
+    if follows_yearly
+        && let Some(cue) = COMPOUND_RESULT.find(left)
+        && let Some(join) = RATE_JOIN.find_at(left, cue.end())
+        && !YEARLY.is_match(&left[..join.start()])
+    {
+        return (&clause[..join.start()], join.end());
+    }
     let join = RATE_JOIN.find_iter(left).last();
     // A subject can introduce an ordinary sum without a colon, as in
     // "and weekly rent 2 + 2 = 4". Only consider the next equation.
