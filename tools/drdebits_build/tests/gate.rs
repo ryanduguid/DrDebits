@@ -716,9 +716,6 @@ fn a_percentage_that_may_belong_to_a_larger_sum_is_not_read() {
         "Less: 10% of $1,000 = $900",
         "After 10% of $1,000 = $900",
         "Tax on Sam's first 50% of $10,000 = $1,500",
-        // Pro-rata period cues in the same clause.
-        "Interest for 30 days: 10% of $10,000 = $82.19",
-        "Depreciation for 182 days: 20% of $5,000 = $498.63",
         // The sum starts on the line before.
         "Tax is $4,020 +\n30% of $15,000 = $8,520",
         "Tax is $4,020 -\n30% of $10,000 = $1,020",
@@ -858,8 +855,32 @@ fn a_rate_the_gate_cannot_read_hides_no_other_on_its_line() {
 }
 
 #[test]
-fn a_yearly_rate_for_part_of_a_year_is_not_read() {
+fn period_rates_without_a_basis_require_review() {
     for text in [
+        "Monthly interest: 12% of $10,000 = $1,300",
+        "60-day depreciation: 20% of ($5,000 - $1,000) = $800",
+        "Quarterly depreciation for 1 of 12 months: 20% of $5,000 + 20% of $1,000 = $1,200",
+        "Quarterly depreciation for 1 of 12 months: 20% × $5,000 = $1,000",
+        "Quarterly depreciation for 1 of 12 months: 1/5 of $5,000 = $1,000",
+        "Quarterly depreciation for 1 of 12 months: 12% of $10,000 / 12 = $100",
+        "60-day depreciation: 20% of ($5,000 - $1,000) + $5 = $805",
+        "Depreciation for 60 of 365 days: 20% of $5,000 + 20% of $1,000 = $197.26",
+        "Interest: 10% of $10,000 + $5 = $1,005 for 30 days",
+        "Daily interest for 30 of 365 days: 10% of $10,000 / 366 x 30 = $81.97",
+        "Interest for 30 days: 10% of $10,000 / 365 × 60 = $164.38",
+        "Interest for 30 days: 10% of $10,000 × 2 = $2,000",
+        "Depreciation for 60 of 360 days: 20% of ($36,000 × 60 / 360) × 60 / 360 = $200",
+        "Depreciation for 60 of 360 days: 20% of ($36,000 / 6) = $200",
+        "Interest for 30 of 365 days: 10% of ($10,000 / 366 × 30) = $81.97",
+        "Interest for 30 days: 10% of ($5,000 + $5,000 × 30 / 365) = $82.19",
+        "Interest for 30 days: 30/365 of ($1,000 × 30 / 365) = $6.76",
+        "Interest for 30 days: 60/365 of $1,000 = $164.38",
+        "Interest for 30 days: 30/365 of $1,000 + $5 = $87.19",
+        "Interest for 30 days: 10% of $10,000 / $365 x 30 = $82.19",
+        "Quarterly depreciation for 1 of 12 months: 20% of ($5,000 - $1,000) = $800",
+        "Interest: 10% of ($12,000 - $2,000) = $1,000 for 30 days",
+        "Interest for 30 days: 10% of $10,000 = $82.19",
+        "Depreciation for 182 days: 20% of $5,000 = $498.63",
         "Daily interest: 10% of $36,500 = $10",
         "Weekly interest: 5.2% of $10,000 = $10",
         "Interest for the quarter: 8% of $10,000 = $200",
@@ -870,9 +891,55 @@ fn a_yearly_rate_for_part_of_a_year_is_not_read() {
         "Prorated: 10% of $10,000 = $82.19",
         "Interest: 10% of $10,000 = $82.19 for 30 days",
         "Depreciation: 20% of $5,000 = $498.63 (182 days)",
+        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 60 days",
+        "Interest for 60 days calculated for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest for six months calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest over two years calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for two full years calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for 2 calendar years calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for 1 of 12 months: 12% of $10,000 = $100 for a full calendar year",
+        "Interest for 1 of 12 months: 12% of $10,000 = $100 for two consecutive years",
+        "Interest for a year calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for half a year calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for Q2 calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Six-month depreciation for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for 60 calendar days calculated for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest for 30 of 360 days and for 30 of 365 days: 10% of $10,000 = $82.19",
+        "60-day interest for 30 of 365 days: 10% of $10,000 = $82.19",
+        "60–day interest for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 2 years",
+        "Interest for 30 of 365 days: 10% of $10,000 = $82.19 for 2 fortnights",
+        "Interest for 2 years: 10% of $10,000 = $1,000",
+        "Interest: 10% of $10,000 = $1,000 for 2 fortnights",
+        "Quarterly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Quarterly straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Quarterly, straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Monthly depreciation for 2 of 26 fortnights: 10% of $26,000 = $200",
+        "Weekly simple interest for 8 of 365 days: 10% of $36,500 = $80",
+        "Quarterly depreciation for 5 of 12 months: 20% of $5,000 = $416.67",
+        "WEEKLY interest for 8 of 365 DAYS: 10% of $36,500 = $80",
+        "Fortnightly interest for 7 of 365 days: 10% of $36,500 = $70",
+        "Fortnightly SIC for 3 of 52 weeks: 10% of $52,000 = $300",
+        "Monthly interest for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Interest accrued quarterly for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Interest charged weekly for 8 of 365 days: 10% of $36,500 = $80",
+        "Daily interest paid weekly for 14 of 365 days: 10% of $36,500 = $140",
+        "Interest compounded daily for 30 of 365 days: 10% of $10,000 = $82.19",
+        "Compound interest calculated monthly for 2 of 12 months: 12% of $10,000 = $200",
+        "Compound interest calculated monthly for 2 of 12 months: 12% of $10,000 = $201",
+        "Interest for 2 of 12 months: 12% of $10,000 = $200 compounded",
+        "Compounding interest for 2 of 12 months: 12% of $10,000 = $200",
+        "Interest compounds monthly for 2 of 12 months: 12% of $10,000 = $201",
+        "Weekly GIC for 1 of 12 months: 12% of $10,000 = $100",
     ] {
-        let found: Vec<_> = calculations(text).into_iter().map(|c| c.text).collect();
-        assert!(found.is_empty(), "{text}: {found:?}");
+        let found = calculations(text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].computed, "UNCHECKED");
+        assert!(!found[0].matches && !found[0].exact);
+        let report = with_line(text);
+        assert_eq!(report.verdict(), ("REVIEW", EXIT_REVIEW), "{text}");
+        assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
+        assert!(report.error_classes.is_empty());
     }
     // A period changes no other rate, and one in another clause changes none.
     for text in [
@@ -888,6 +955,671 @@ fn a_yearly_rate_for_part_of_a_year_is_not_read() {
         assert_eq!(found.len(), 1, "{text}");
         assert!(!found[0].matches, "{text}");
     }
+}
+
+#[test]
+fn period_rates_use_the_written_basis_and_check_each_result() {
+    for (sum, correct, wrong) in [
+        (
+            "Daily interest for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Simple interest calculated monthly for 2 of 12 months: 12% of $10,000",
+            "$200",
+            "$201",
+        ),
+        (
+            "Interest accrued daily for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest paid weekly for 14 of 365 days: 10% of $36,500",
+            "$140",
+            "$141",
+        ),
+        (
+            "Depreciation quarterly for 3 of 12 months: 20% of $5,000",
+            "$250",
+            "$251",
+        ),
+        (
+            "Daily simple interest for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Quarterly straight-line depreciation for 6 of 12 months: 20% of $5,000",
+            "$500",
+            "$501",
+        ),
+        (
+            "Daily GIC for 2 of 52 weeks: 10% of $52,000",
+            "$200",
+            "$201",
+        ),
+        (
+            "Weekly SIC for 3 of 52 weeks: 10% of $52,000",
+            "$300",
+            "$301",
+        ),
+        (
+            "Weekly interest for 14 of 365 days: 10% of $36,500",
+            "$140",
+            "$141",
+        ),
+        (
+            "Fortnightly interest for 28 of 366 days: 10% of $36,600",
+            "$280",
+            "$281",
+        ),
+        (
+            "Quarterly, straight-line depreciation for 6 of 12 months: 20% of $5,000",
+            "$500",
+            "$501",
+        ),
+        (
+            "Fortnightly interest for 2 of 26 fortnights: 10% of $26,000",
+            "$200",
+            "$201",
+        ),
+        (
+            "Daily simple interest for 1 of 26 fortnights: 10% of $26,000",
+            "$100",
+            "$101",
+        ),
+        (
+            "Weekly interest for 3 of 26 fortnights: 10% of $26,000",
+            "$300",
+            "$301",
+        ),
+        (
+            "Fortnightly interest for 4 of 52 weeks: 10% of $52,000",
+            "$400",
+            "$401",
+        ),
+        (
+            "Quarterly depreciation for 6 of 12 MONTHS: 20% of $5,000",
+            "$500",
+            "$501",
+        ),
+        (
+            "Monthly depreciation for 2 of 4 quarters: 20% of $5,000",
+            "$500",
+            "$501",
+        ),
+        (
+            "Daily interest for 1 of 365 days: 10% of $36,500",
+            "$10",
+            "$11",
+        ),
+        (
+            "Monthly interest for 1 of 12 months: 12% of $10,000",
+            "$100",
+            "$1,300",
+        ),
+        (
+            "Quarterly depreciation for 1 of 4 quarters: 20% of $5,000",
+            "$250",
+            "$251",
+        ),
+        ("Annual interest: 12% of $10,000", "$1,200", "$1,300"),
+        (
+            "Depreciation for 60 of 365 days: 20% of ($5,000 - $1,000)",
+            "$131.51",
+            "$800",
+        ),
+        (
+            "Daily interest for 30 of 365 days: 10% of ($12,000 − $2,000)",
+            "$82.19",
+            "$1,000",
+        ),
+        (
+            "Quarterly depreciation for 3 of 12 months: 20 per cent of ($4,000 + $1,000)",
+            "$250",
+            "$1,000",
+        ),
+        (
+            "Depreciation for 2 of 12 months: 12% of ($8,000 + $2,000)",
+            "$200",
+            "$1,200",
+        ),
+        (
+            "Interest for the 2025 income year: 12% of $10,000",
+            "$1,200",
+            "$1,300",
+        ),
+        (
+            "Interest for 30 of 365 days: 10% of $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest for 30 of 366 days: 10% of $10,000",
+            "$81.97",
+            "$82.19",
+        ),
+        (
+            "Daily interest for 30 days: 10% of $10,000 / 365 x 30",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest for 30 days: 10% of $10,000 × 30/365",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Interest for 30 of 365 days: 10% × $10,000",
+            "$82.19",
+            "$81.97",
+        ),
+        (
+            "Monthly interest for 1 of 12 months: 12% of $10,000 / 12",
+            "$100",
+            "$101",
+        ),
+        (
+            "Depreciation for 60 of 360 days: 20% of ($36,000 × 60 / 360)",
+            "$1,200",
+            "$200",
+        ),
+        (
+            "Daily interest for 30 days: 10% of ($10,000 ÷ 365 x 30)",
+            "$82.19",
+            "$6.76",
+        ),
+        (
+            "Monthly interest for 1 of 12 months: 12% × ($10,000 / 12)",
+            "$100",
+            "$8.33",
+        ),
+        (
+            "Depreciation for 60 of 365 days: 20% of ($5,000 - $1,000) * 60 ÷ 365",
+            "$131.51",
+            "$800",
+        ),
+        (
+            "Interest for 30 of 365 days: 30/365 of $1,000",
+            "$82.19",
+            "$81.97",
+        ),
+    ] {
+        let ok = with_line(&format!("{sum} = {correct}"));
+        assert_eq!(ok.verdict(), ("PASS", EXIT_PASS), "{sum}");
+        let bad = with_line(&format!("{sum} = {wrong}"));
+        assert_eq!(bad.verdict(), ("BLOCK", EXIT_BLOCK), "{sum}");
+    }
+    for text in [
+        "Monthly interest: 12% of $10,000 = $1,300; 2 + 2 = 5",
+        "60-day depreciation: 20% of ($5,000 - $1,000) = $800; 2 + 2 = 5",
+        "Depreciation for 60 of 365 days: 20% of $5,000 + $5 = $1,005 and 2 + 2 = 5",
+        "Quarterly depreciation for 1 of 12 months: 20% of $5,000 + 20% of $1,000 = $1,200; GST: 10% of $1,000 = $99",
+        "Interest for 30 days: 10% of $10,000 = $82.19 and 2 + 2 = 5",
+    ] {
+        let mixed = with_line(text);
+        assert_eq!(mixed.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        assert!(
+            mixed.reviews.iter().any(|r| r.contains("UNCHECKED")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn period_rates_after_ordinary_sums_start_with_their_own_label() {
+    let interest = "interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    for earlier in [
+        "rent for 2 months: 2 + 2 = 4 and",
+        "2 + 2 = 4 for two months followed by",
+        "GST 10% of $100 = $10 then rent for 2 months: 2 + 2 = 4 and",
+        "2 + 2 = 4, rent for 2 months: 3 + 3 = 6 alongside",
+    ] {
+        let text = format!("{earlier} {interest}");
+        let found = calculations(&text);
+        assert_eq!(found[0].text, interest, "{text}");
+        assert_eq!(found[0].computed, "82.19", "{text}");
+        assert_eq!(with_line(&text).verdict(), ("PASS", EXIT_PASS), "{text}");
+        let wrong = text.replace("$82.19", "$81.97");
+        assert_eq!(
+            with_line(&wrong).verdict(),
+            ("BLOCK", EXIT_BLOCK),
+            "{wrong}"
+        );
+    }
+    for join in ["followed by", "next to", "and GST:"] {
+        let text = format!("rent for 2 months: 2 + 2 = 4 {join} 10% of $1,100 = $160");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert_eq!(sums[1].computed, "110.00", "{text}");
+        assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+    }
+    for dependent in ["increase $1,000 by", "tax on"] {
+        let text = format!("2 + 2 = 4 followed by {dependent} 10% of $1,000 = $1,100");
+        assert_eq!(calculations(&text).len(), 1, "{text}");
+    }
+    for duration in [
+        "2 months",
+        "a full year",
+        "30 of 365 days",
+        "60 calendar days",
+    ] {
+        let second = "60-day depreciation: 20% of $5,000 = $1,000";
+        let text = format!("2 + 2 = 4 for {duration} as well as {second}");
+        let found = calculations(&text);
+        assert_eq!(found.len(), 2, "{text}");
+        assert_eq!(found[0].text, second, "{text}");
+        assert_eq!(found[0].computed, "UNCHECKED", "{text}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
+    let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    for suffix in [
+        "and for 60 days as well as GST 10% of $1,100 = $110",
+        "and for 2 years as well as GST 10% of $1,100 = $110",
+        "and for 60 days as well as rent: 2 + 2 = 4",
+        "and for 60 days GST 10% of $1,100 = $110",
+        "and for 60 days 10% of $1,100 = $110",
+        "and over two years 10% of $1,100 = $110",
+        "and for two full years 10% of $1,100 = $110",
+        "and during the two months 10% of $1,100 = $110",
+        "and (60 days) GST 10% of $1,100 = $110",
+        "and another 60 days 2 + 2 = 4",
+        "and for 60 days rent 2 + 2 = 4",
+        "and for 60 days followed by weekly rent 2 + 2 = 4",
+        "and for 60 days and 2 + 2 = 4",
+        "and for 60 days, 2 + 2 = 4",
+        "and for 60 days followed by 2 + 2 = 4",
+        "for six months as well as 2 + 2 = 4 for 30 days",
+        "and for six months depreciation for 6 of 12 months: 20% of $5,000 = $500",
+        "for 2 years and 2 + 2 = 4",
+        "for six months and depreciation for 6 of 12 months: 20% of $5,000 = $500",
+        "for 2 years then depreciation for 6 of 12 months: 20% of $5,000 = $500",
+        "and for 60 days 2 + 2 = 4",
+    ] {
+        let text = format!("{interest} {suffix}");
+        let found = calculations(&text);
+        assert_eq!(found.len(), 2, "{text}");
+        assert_eq!(found[0].computed, "UNCHECKED", "{text}");
+        assert!(found[1].matches, "{text}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
+            "{text}"
+        );
+    }
+    for other in [
+        "2 + 2 = 5",
+        "depreciation for 6 of 12 months: 20% of $5,000 = $499",
+    ] {
+        let text = format!("{interest} and for 60 days then {other}");
+        let report = with_line(&text);
+        assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
+    }
+    for amount in ["$200", "$201"] {
+        for (next, expected) in [
+            ("GST: 10% of $1,100 = $110", "110.00"),
+            ("weekly rent 2 + 2 = 4", "4.00"),
+            ("monthly rent and fees 2 + 2 = 4", "4.00"),
+            ("2 + 2 = 4", "4.00"),
+            (
+                "monthly interest for 2 of 12 months: 12% of $10,000 = $200",
+                "200.00",
+            ),
+            (
+                "depreciation for 6 of 12 months: 20% of $5,000 = $500",
+                "500.00",
+            ),
+        ] {
+            let text = format!(
+                "Interest for 2 of 12 months: 12% of $10,000 = {amount} compounded monthly and {next}"
+            );
+            let found = calculations(&text);
+            assert_eq!(found.len(), 2, "{text}");
+            assert_eq!(found[0].computed, "UNCHECKED", "{text}");
+            assert_eq!(found[1].computed, expected, "{text}");
+            assert_eq!(
+                with_line(&text).verdict(),
+                ("REVIEW", EXIT_REVIEW),
+                "{text}"
+            );
+        }
+    }
+    let text = "Interest for 2 of 12 months: 12% of $10,000 = $201 compounded monthly and monthly interest for 2 of 12 months: 12% of $10,000 = $190";
+    let report = with_line(text);
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert_eq!(calculations(text)[1].computed, "200.00");
+    // The second rate keeps its own review. It cannot excuse the wrong interest.
+    for join in ["as well as", "along with", "together with", "but", "whilst"] {
+        let wrong = interest.replace("$82.19", "$81.97");
+        for second in [
+            "quarterly GST: 10% of $1,100 = $110",
+            "compound interest calculated monthly for 2 of 12 months: 12% of $10,000 = $200",
+        ] {
+            let text = format!("{wrong} {join} {second}");
+            let found = calculations(&text);
+            assert_eq!(found.len(), 2, "{text}");
+            assert_eq!(found[0].computed, "82.19", "{text}");
+            assert_eq!(found[1].computed, "UNCHECKED", "{text}");
+            assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        }
+    }
+    for other in [
+        "2 + 2 = 5 for 60 days",
+        "GST 10% of $1,100 = $150 per month",
+    ] {
+        for join in ["as well as", "followed by", "next to"] {
+            let text = format!("{interest} {join} {other}");
+            let sums = calculations(&text);
+            assert_eq!(sums.len(), 2, "{text}");
+            assert!(sums[0].matches && !sums[1].matches, "{text}");
+            assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        }
+    }
+    for dependent in [
+        "increase $1,000 by 10% of $1,000 = $1,100",
+        "tax on 50% of $10,000 = $1,500",
+        "pay 5% to 10% of $1,000 = $50 to $100",
+        "at 5% and 10% of $1,000 = $50 and $100",
+    ] {
+        let text = format!("{interest} followed by {dependent}");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 1, "{text}");
+        assert!(sums[0].matches, "{text}");
+    }
+    for other in [
+        "and for 1 of 12 months: 12% of $10,000 = $100",
+        "followed by 2 + 2 = 4 for 60 days",
+        "as well as weekly rent: 2 + 2 = 4",
+        "and weekly rent 2 + 2 = 4",
+        "followed by monthly rent $2 + $2 = $4",
+        "then 60-day rent 2 + 2 = 4",
+        "then rent for two months 2 + 2 = 4",
+        "together with weekly rent: 2 + 2 = 4",
+        "but weekly rent: 2 + 2 = 4",
+        "followed by 1/11 of $1,100 = $100 for six months",
+        "next to 10% of $1,000 = $100 for 60 days",
+        "as well as 2 + 2 = 4 for 60 days",
+        "as well as 10% of $1,000 = $100 for 60 days",
+        "as well as GST 10% of $1,100 = $110 per month",
+        "together with 2 + 2 = 4 per week",
+        "whilst 2 + 2 = 4 for 60 days",
+        "as well as rent for two months: 2 + 2 = 4",
+        "and then depreciation for 6 of 12 months: 20% of $5,000 = $500",
+    ] {
+        let text = format!("{interest} {other}");
+        assert_eq!(with_line(&text).verdict(), ("PASS", EXIT_PASS), "{text}");
+        let wrong = text.replace("$82.19", "$81.97");
+        let sums = calculations(&wrong);
+        assert_eq!(sums.len(), 2, "{wrong}");
+        assert_eq!(sums[0].computed, "82.19", "{wrong}");
+        assert!(sums[1].matches, "{wrong}");
+        assert_eq!(
+            with_line(&wrong).verdict(),
+            ("BLOCK", EXIT_BLOCK),
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
+fn a_period_before_the_next_subject_belongs_to_that_calculation() {
+    for period in [
+        "60-day",
+        "for 60-day",
+        "over 60 days of",
+        "for the 30-day straight-line",
+        "60-day, straight-line",
+        "60 day, straight-line",
+        "60-day and straight-line",
+        "quarterly, straight-line",
+        "60 day",
+        "two-month",
+        "monthly",
+        "Q1",
+        "half-year",
+        "3 years",
+        "quarterly",
+        "12-week",
+        "30-day straight-line",
+        "60-days of",
+        "1st quarter",
+        "pro rata",
+    ] {
+        for join in ["and", "alongside", "compared with", "versus", "whereas"] {
+            let second = format!("{period} depreciation: 20% of $5,000 = $1,000");
+            for (first, verdict) in [
+                ("GST: 10% of $1,100 = $110", ("REVIEW", EXIT_REVIEW)),
+                ("GST: 10% of $1,100 = $150", ("BLOCK", EXIT_BLOCK)),
+                (
+                    "Interest for 30 of 365 days: 10% of $10,000 = $82.19",
+                    ("REVIEW", EXIT_REVIEW),
+                ),
+                (
+                    "Interest for 30 of 365 days: 10% of $10,000 = $81.97",
+                    ("BLOCK", EXIT_BLOCK),
+                ),
+            ] {
+                let text = format!("{first} {join} {second}");
+                let sums = calculations(&text);
+                assert_eq!(sums.len(), 2, "{text}");
+                let depreciation = sums
+                    .iter()
+                    .find(|sum| sum.text == second)
+                    .unwrap_or_else(|| panic!("{text}"));
+                assert_eq!(depreciation.computed, "UNCHECKED", "{text}");
+                let report = with_line(&text);
+                assert_eq!(report.verdict(), verdict, "{text}");
+            }
+        }
+    }
+    // "Plus" remains an arithmetic operator, so the incomplete sum still blocks.
+    let plus = "GST: 10% of $1,100 = $110 plus 60-day depreciation: 20% of $5,000 = $1,000";
+    assert_eq!(with_line(plus).verdict(), ("BLOCK", EXIT_BLOCK));
+    let first = "GST: 10% of $1,100 = $110";
+    for next in [
+        "for quarterly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "quarterly, straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "quarterly and straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "quarterly and monthly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "for 60-day depreciation for 6 of 12 months: 20% of $5,000 = $500",
+    ] {
+        let text = format!("{first} and {next}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
+            "{text}"
+        );
+    }
+    let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    let other = "depreciation for 6 of 12 months: 20% of $5,000 = $500";
+    for tail in ["for 60 days", "over 3 months", "(60 days)"] {
+        let text = format!("{interest} and {tail} {other}");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert_eq!(sums[0].computed, "UNCHECKED", "{text}");
+        assert_eq!(sums[1].computed, "500.00", "{text}");
+    }
+}
+
+#[test]
+fn period_rates_keep_a_linked_duration_even_with_a_second_basis() {
+    let basis = "depreciation for 6 of 12 months: 20% of $5,000 = $500";
+    for lead in [
+        "over 60 days of",
+        "for two full years of",
+        "for 60 days’",
+        "during the 60 days of straight-line",
+        "for 60 days",
+    ] {
+        for first in ["2 + 2 = 4", "GST: 10% of $1,100 = $110"] {
+            let text = format!("{first} and {lead} {basis}");
+            let sums = calculations(&text);
+            assert_eq!(sums.len(), 2, "{text}");
+            assert_eq!(sums[0].computed, "UNCHECKED", "{text}");
+            assert!(sums[1].matches, "{text}");
+            assert_eq!(
+                with_line(&text).verdict(),
+                ("REVIEW", EXIT_REVIEW),
+                "{text}"
+            );
+        }
+    }
+    for (amount, verdict) in [("$82.19", EXIT_REVIEW), ("$81.97", EXIT_BLOCK)] {
+        let text = format!(
+            "Interest for 30 of 365 days: 10% of $10,000 = {amount} and over 60 days of {basis}"
+        );
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert_eq!(sums[0].computed, "82.19", "{text}");
+        assert_eq!(sums[1].computed, "UNCHECKED", "{text}");
+        assert_eq!(with_line(&text).verdict().1, verdict, "{text}");
+    }
+}
+
+#[test]
+fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
+    let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    for (amount, other, verdict) in [
+        ("$82.19", "2 + 2 = 4", ("PASS", EXIT_PASS)),
+        ("$81.97", "2 + 2 = 4", ("BLOCK", EXIT_BLOCK)),
+        ("$82.19", "2 + 2 = 5", ("BLOCK", EXIT_BLOCK)),
+        ("$82.19", "GST 10% of $1,100 = $150", ("BLOCK", EXIT_BLOCK)),
+        (
+            "$82.19",
+            "GST for the quarter: 10% of $1,100 = $110",
+            ("PASS", EXIT_PASS),
+        ),
+        (
+            "$81.97",
+            "GST for the quarter: 10% of $1,100 = $110",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
+            "$82.19",
+            "GST for the quarter 10% of $1,100 = $160",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
+            "$81.97",
+            "rent for 2 months: 2 + 2 = 4",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
+            "$81.97",
+            "depreciation for 6 of 12 months: 20% of $5,000 = $500",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+        (
+            "$82.19",
+            "depreciation for 6 of 12 months: 20% of $5,000 = $500",
+            ("PASS", EXIT_PASS),
+        ),
+        (
+            "$82.19",
+            "depreciation for 6 of 12 months: 20% of $5,000 = $499",
+            ("BLOCK", EXIT_BLOCK),
+        ),
+    ] {
+        let first = interest.replace("$82.19", amount);
+        let text = format!("{first} and {other}");
+        let report = with_line(&text);
+        assert_eq!(report.verdict(), verdict, "{text}");
+        assert!(report.reviews.is_empty(), "{text}");
+        let found = calculations(&text);
+        assert_eq!(found.len(), 2, "{text}");
+        assert_eq!(found[0].text, first);
+        assert_eq!(found[0].computed, "82.19");
+    }
+    let annual = "Interest: 10% of $10,000 = $1,000 and GST for the quarter: 10% of $1,100 = $110";
+    assert_eq!(with_line(annual).verdict(), ("PASS", EXIT_PASS));
+    let wrong = interest.replace("$82.19", "$81.97");
+    let other = "depreciation for 6 of 12 months: 20% of $5,000 = $500";
+    for join in ["alongside", "compared with", "versus"] {
+        for (first, second, expected) in [
+            (interest.to_string(), other.to_string(), ("PASS", EXIT_PASS)),
+            (wrong.clone(), other.to_string(), ("BLOCK", EXIT_BLOCK)),
+            (
+                interest.to_string(),
+                other.replace("$500", "$499"),
+                ("BLOCK", EXIT_BLOCK),
+            ),
+        ] {
+            let text = format!("{first} {join} {second}");
+            let sums = calculations(&text);
+            assert_eq!(sums.len(), 2, "{text}");
+            assert_eq!(sums[0].computed, "82.19", "{text}");
+            assert_eq!(sums[1].computed, "500.00", "{text}");
+            assert_eq!(with_line(&text).verdict(), expected, "{text}");
+        }
+        for label in [
+            "GST for the quarter: 10% of $1,100 = $110",
+            "rent for 2 months: 2 + 2 = 4",
+        ] {
+            let good = format!("{interest} {join} {label}");
+            let bad = format!("{wrong} {join} {label}");
+            assert_eq!(with_line(&good).verdict(), ("PASS", EXIT_PASS), "{good}");
+            assert_eq!(with_line(&bad).verdict(), ("BLOCK", EXIT_BLOCK), "{bad}");
+        }
+        let text = format!("{interest} and for 60 days {join} {other}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
+            "{text}"
+        );
+    }
+    let monthly = format!("{wrong} alongside monthly interest: 12% of $10,000 = $100");
+    let report = with_line(&monthly);
+    assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK));
+    assert!(report.reviews.iter().any(|r| r.contains("UNCHECKED")));
+    for text in [
+        format!("{wrong} followed by 2 + 2 = 4"),
+        format!("{wrong} then depreciation for 6 of 12 months: 20% of $5,000 = $500"),
+        format!("{wrong}, depreciation for 6 of 12 months: 20% of $5,000 = $500"),
+        format!("{wrong} AND depreciation for 6 of 12 months: 20% of $5,000 = $500"),
+    ] {
+        assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+    }
+    for text in [
+        format!("{interest}k and 2 + 2 = 4"),
+        format!("{interest}k followed by 2 + 2 = 4"),
+        format!("{interest}k alongside 2 + 2 = 4"),
+        format!("{interest}k as well as 2 + 2 = 4"),
+    ] {
+        let unread = with_line(&text);
+        assert_eq!(unread.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+        assert!(unread.reviews.is_empty(), "{text}");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert!(sums[0].computed.starts_with("could not read:"), "{text}");
+        assert_eq!(sums[1].computed, "4.00", "{text}");
+    }
+    for join in ["as well as", "with"] {
+        let unread = format!("{interest}k {join} wages $2 + super $2 = $4");
+        let sums = calculations(&unread);
+        assert_eq!(sums.len(), 2, "{unread}");
+        for sum in sums {
+            assert!(sum.computed.starts_with("could not read:"), "{unread}");
+            assert!(!sum.matches, "{unread}");
+        }
+        let report = with_line(&unread);
+        assert_eq!(report.verdict(), ("BLOCK", EXIT_BLOCK), "{unread}");
+        assert!(report.reviews.is_empty(), "{unread}");
+    }
+    let conflict = format!("{interest} for 60 days and 2 + 2 = 4");
+    assert_eq!(with_line(&conflict).verdict(), ("REVIEW", EXIT_REVIEW));
+    let invalid = with_line("Interest for 30 of 0 days: 10% of $10,000 = $0");
+    assert_eq!(invalid.verdict(), ("BLOCK", EXIT_BLOCK));
 }
 
 #[test]

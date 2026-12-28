@@ -770,8 +770,9 @@ static RATE_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .expect("pattern")
 });
-/// A sum that opens with a rate and runs to an `=` and a digit: a percentage
-/// of one amount (`simple`), as in `10% of $1,100 = $110`; or a rate of a
+/// Include the full result so its cents cannot be read as a duration before
+/// the next label. A sum that opens with a rate may be a percentage
+/// of one amount, as in 10% of $1,100 = $110, or a rate of a
 /// bracketed sum, a rate in a longer sum or a fraction, as in
 /// `50% of ($10,000 - $2,000) = $4,000`, `10% of $1,000 + 20% of $500 = $200`
 /// and `1/11 of $1,100 = $100`. A rate after a division is left out, since
@@ -782,8 +783,10 @@ static RATE_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     let group = format!(r"\( *(?:{NUM})(?:{op}(?:{NUM}))+ *\)");
     let term = format!("(?:{NUM}|{group})");
     let more = format!("(?:{op}{term}|{op_before_rate}(?:{PERCENT_OF}|{FRACTION_OF}){term})");
+    let rate =
+        format!(r"(?:{PERCENT_OF}|\d+(?:\.\d+)? *%(?: *[×*] *| +x +)|(?P<fraction>{FRACTION_OF}))");
     regex::Regex::new(&format!(
-        r"(?i)(?:(?P<simple>{PERCENT_OF}(?:{NUM}) *= *\$?\d)|(?:{PERCENT_OF}(?:(?:{NUM}){more}|{group})|{FRACTION_OF}{term}){more}* *= *[\p{{Pd}}−]?\$?\d)"
+        r"(?i)(?P<product>{rate}(?P<base>{term})(?P<more>{more}+)?) *= *[\p{{Pd}}−]?(?:{NUM})"
     ))
     .expect("pattern")
 });
@@ -815,18 +818,41 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .expect("pattern")
 });
-/// What a yearly rate is charged on, whose period may also be written as
-/// `PERIOD`. Other sums, such as `GST for the quarter`, take the whole rate.
+const FREQUENCY: &str = r"(?:daily|weekly|fortnightly|monthly|quarterly)";
+// A time fraction checks simple interest only. Keep this cue with its
+// calculation, even after another result or before the interest label.
+const COMPOUND: &str = r"compound(?:s|ed|ing)?";
+
+/// What a yearly rate is charged on. The period may also be written
+/// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?i)\b(?:interest|depreciation|GIC|SIC)\b").expect("pattern")
+    let subject = format!(
+        r"(?:(?:(?:simple|{COMPOUND})[ -]+)?interest|(?:straight[ -]line +)?depreciation|GIC|SIC)"
+    );
+    let verb = r"(?:accrue[ds]?|accruing|paid|payable|charged|calculated|applied|recorded|claimed)";
+    regex::Regex::new(&format!(
+        r"(?i)\b(?:{FREQUENCY}(?: *, *| +)(?:and +)?)?{subject}\b(?: +(?:{verb} +)?{FREQUENCY}\b)?"
+    ))
+    .expect("yearly rate label")
 });
-const PERIOD: &str =
-    r"\b(?i:daily|days?|weekly|weeks?|fortnight(?:ly)?|monthly|months?|quarter|half|Q[1-4])\b";
-static PERIOD_IN: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(PERIOD).expect("pattern"));
-/// A period after the result, in its clause, as in `= $82.19 for 30 days`.
-static PERIOD_AFTER: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(&format!(r"^[\d,]*(?:\.\d+)?[^.;=]*{PERIOD}")).expect("pattern")
+// Only the last number word matters in a count such as "twenty-six days".
+const PERIOD_COUNT: &str = concat!(
+    r"(?:\d+|a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|",
+    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|",
+    r"sixty|seventy|eighty|ninety|hundred|thousand)",
+);
+static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    // Match a whole duration before its unit alone. A year in a date
+    // ("2025 income year") is not a count of years.
+    let gap = r"[ \p{Pd}−]+";
+    let unit = r"(?:days?|weeks?|fortnights?|months?|quarters?|years)";
+    let qualified = format!(r"(?:\p{{L}}+{gap}){{1,2}}");
+    let count =
+        format!(r"{PERIOD_COUNT}{gap}(?:year\b|{unit}\b|of +\d+ +{unit}|{qualified}{unit})");
+    regex::Regex::new(&format!(
+        r"(?i)\b(?:{count}|(?:a|one|1){gap}{qualified}year|{unit}|{FREQUENCY}|{COMPOUND}|half|Q[1-4])\b",
+    ))
+    .expect("period")
 });
 /// The end of a clause: a `;`, or a full stop that ends a sentence rather
 /// than `p.a.` or a decimal.
@@ -838,11 +864,284 @@ static DEFINING_VERB: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)\b(?:is|was|are|were|equals?|gives?)\s+$").expect("pattern")
 });
 
+const UNCHECKED_PERIOD: &str = "UNCHECKED";
+
+fn has_period(text: &str) -> bool {
+    PERIOD_IN.is_match(text)
+}
+
+static RATE_JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"(?i)\b(?:and|then|followed +by|next +to|alongside|as +well +as|",
+        r"(?:along|together|compared) +with|versus|whereas|but|while|whilst)\b|, +",
+    ))
+    .expect("equation separator")
+});
+
+/// Keep the words after the amount with it until the last separator before
+/// the next equation. A duration alone cannot introduce a separate rate.
+/// Return the result's tail and the offset of the next calculation's label.
+fn rate_tail(rest: &str, follows_yearly: bool) -> (&str, usize) {
+    let clause = CLAUSE_END
+        .find(rest)
+        .map_or(rest, |end| &rest[..end.start()]);
+    let Some((left, _)) = clause.split_once('=') else {
+        return (clause, 0);
+    };
+    static RESULT_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:\b(?:for|over|during|in|across|within) +|\( *)(?:the +)?$")
+            .expect("duration after a result")
+    });
+    // In "compounded monthly and GST", monthly qualifies the result.
+    // Leave "and compound interest" with the new interest calculation.
+    static COMPOUND_RESULT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(&format!(r"(?i)\b{COMPOUND}\b")).expect("compounding"));
+    if follows_yearly
+        && let Some(cue) = COMPOUND_RESULT.find(left)
+        && let Some(join) = RATE_JOIN.find_at(left, cue.end())
+        && !YEARLY.is_match(&left[..join.start()])
+    {
+        return (&clause[..join.start()], join.end());
+    }
+    let join = RATE_JOIN.find_iter(left).last();
+    // A subject can introduce an ordinary sum without a colon, as in
+    // "and weekly rent 2 + 2 = 4". Only consider the next equation.
+    let next_sum = RATE_OF.find(left).or_else(|| {
+        CLAIM
+            .captures(clause)?
+            .name("calc")
+            .filter(|sum| sum.start() < left.len())
+    });
+    let label = next_sum
+        .map(|sum| &left[..sum.start()])
+        .or_else(|| left.rsplit_once(':').map(|(label, _)| label));
+    let yearly = label.and_then(|label| YEARLY.find_iter(label).last());
+    if let Some(join) = join
+        && yearly.is_none()
+    {
+        // In "and for 60 days GST ..." the conjunction is not a subject.
+        // Keep the duration with the result unless it labels the next sum.
+        let next = &left[join.end()..];
+        if let Some(period) = PERIOD_IN.find(next)
+            && RESULT_PERIOD
+                .find(&next[..period.start()])
+                .is_some_and(|cue| next[..cue.start()].trim().is_empty())
+            && !next[period.end()..].trim_start().starts_with(':')
+        {
+            let end = join.end() + period.end();
+            return (&clause[..end], end);
+        }
+    }
+    // Another rate with its own subject starts a fresh calculation.
+    static PERIOD_LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let duration = format!(r"(?:the +)?(?:{PERIOD_COUNT} +(?:of +\d+ +)?)?\w+");
+        let modifier = format!(
+            r"(?:{FREQUENCY}|{PERIOD_COUNT}[\p{{Pd}}−](?:day|week|fortnight|month|quarter|year))"
+        );
+        regex::Regex::new(&format!(
+            r"(?i)\b(?:\p{{L}}+ +for +{duration}|{modifier} +\p{{L}}+(?:[ -]+\p{{L}}+)*) *:? *$",
+        ))
+        .expect("label ending in a period")
+    });
+    if let Some(label) = label
+        && let Some(subject) = yearly.or_else(|| PERIOD_LABEL.find(label))
+    {
+        // A bare "for 60 days" can qualify a preceding annual rate if the
+        // next rate has its own basis. "60 days of depreciation" and
+        // "60-day depreciation" belong together even with a second basis.
+        static PERIOD_CUE: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(&format!("{}|{}", PERIOD_IN.as_str(), PRO_RATA.as_str()))
+                .expect("period or pro rata cue")
+        });
+        let before = &label[..subject.start()];
+        let mut offset = 0;
+        let mut from = 0;
+        for join in RATE_JOIN.find_iter(before) {
+            // A separator may join modifiers in one label, as in
+            // "60-day, straight-line depreciation". A trailing duration
+            // such as "for 60 days, interest ..." ends at that comma.
+            let part = &before[from..join.start()];
+            from = join.end();
+            if yearly.is_some()
+                && let Some(period) = PERIOD_CUE.find_iter(part).last()
+                && part[period.end()..].trim().is_empty()
+                && (DASH.is_match(period.as_str())
+                    || !RESULT_PERIOD.is_match(&part[..period.start()]))
+            {
+                continue;
+            }
+            offset = from;
+        }
+        let prefix = &before[offset..];
+        let needs_period =
+            yearly.is_some() && (!follows_yearly || !has_period(&label[subject.end()..]));
+        let start = PERIOD_CUE
+            .find_iter(prefix)
+            .enumerate()
+            .find(|(_, period)| {
+                needs_period
+                    || DASH.is_match(period.as_str())
+                    || !matches!(prefix[period.end()..].trim(), "" | ")")
+                    || !RESULT_PERIOD.is_match(&prefix[..period.start()])
+            })
+            .map_or(subject.start(), |(index, period)| {
+                if index == 0 && offset > 0 {
+                    offset
+                } else {
+                    offset + period.start()
+                }
+            });
+        return (&clause[..start], start);
+    }
+    if let Some(join) = join {
+        let next = &left[join.end()..];
+        // A labelled sum or another rate owns its own period, even for
+        // subjects such as GST that do not take an annual rate.
+        if !has_period(next) || next.contains(':') || RATE_OF.is_match(next) {
+            return (&clause[..join.start()], join.end());
+        }
+    }
+    // Even without a recognised separator, a duration after the next sum
+    // belongs to that sum. Leave any duration before it with this result.
+    if let Some(sum) = next_sum
+        && (1..left.len()).contains(&sum.start())
+    {
+        return (&clause[..sum.start()], sum.start());
+    }
+    (clause, 0)
+}
+
+/// Check the elapsed time, not the annual denominator. A week can be
+/// 7 of 365 days. Calendar months have no fixed conversion to days.
+fn whole_periods(frequency: &str, elapsed: u16, unit: &str) -> bool {
+    match (
+        frequency.to_ascii_lowercase().as_str(),
+        unit.to_ascii_lowercase().as_str(),
+    ) {
+        ("daily", "days" | "weeks" | "fortnights")
+        | ("weekly", "weeks" | "fortnights")
+        | ("fortnightly", "fortnights")
+        | ("monthly", "months" | "quarters")
+        | ("quarterly", "quarters") => true,
+        ("weekly", "days") => elapsed.is_multiple_of(7),
+        ("fortnightly", "days") => elapsed.is_multiple_of(14),
+        ("fortnightly", "weeks") => elapsed.is_multiple_of(2),
+        ("quarterly", "months") => elapsed.is_multiple_of(3),
+        _ => false,
+    }
+}
+
+/// A fraction already in the arithmetic must agree with the label.
+/// Accept either order of multiplication and division. An added amount
+/// or another rate leaves it unclear which terms the period covers.
+fn shows_share(factor: &str, elapsed: &str, basis: Option<&str>) -> bool {
+    let factor = factor
+        .replace(' ', "")
+        .replace(['*', 'x', 'X'], "×")
+        .replace('÷', "/");
+    let (count, divisor) = if let Some(rest) = factor.strip_prefix('/') {
+        rest.split_once('×').map_or(("1", rest), |(d, n)| (n, d))
+    } else if let Some(pair) = factor.trim_start_matches('×').split_once('/') {
+        pair
+    } else {
+        return false;
+    };
+    count == elapsed
+        && !divisor.is_empty()
+        && divisor.bytes().all(|c| c.is_ascii_digit())
+        && basis.is_none_or(|d| d == divisor)
+}
+
+/// Never infer a day-count basis or the period a rate covers. When both
+/// counts are stated, feed the fraction to the ordinary decimal evaluator.
+fn period_sum(clause: &str, sum: &str, terms: &regex::Captures<'_>) -> Calculation {
+    static SHARE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\bfor +([0-9]{1,3})(?: +of +([0-9]{1,3}))? +(days|weeks|fortnights|months|quarters) *: *$",
+        )
+        .expect("period share")
+    });
+    let text = format!("{clause}{sum}").trim().to_owned();
+    let unchecked = || unread(text.clone(), UNCHECKED_PERIOD);
+    let Some(rate) = SHARE.captures(clause) else {
+        return unchecked();
+    };
+    let (product, result) = sum.split_once('=').expect("rate sum has an equals sign");
+    let before = &clause[..rate.get(0).expect("a match").start()];
+    let elapsed = rate[1].parse::<u16>().expect("up to three digits");
+    // A single frequency can precede the subject or follow it. Keep
+    // competing periods, unrelated labels and compounding for review.
+    let mut periods = PERIOD_IN.find_iter(before);
+    if periods
+        .next()
+        .is_some_and(|period| !whole_periods(period.as_str(), elapsed, &rate[3]))
+        || periods.next().is_some()
+        || has_period(&YEARLY.replace_all(before, ""))
+        || has_period(result)
+        || PRO_RATA.is_match(result)
+    {
+        return unchecked();
+    }
+    let fraction = terms
+        .name("fraction")
+        .map(|m| m.as_str().split_whitespace().next().expect("fraction"));
+    // A bracketed sum can supply the base. A product inside the brackets
+    // may already include the period, just like one after the closing bracket.
+    let inside = terms["base"]
+        .strip_suffix(')')
+        .filter(|base| base.contains(['×', '*', 'x', 'X', '/', '÷']))
+        .map(|base| &base[NUMBER.find(base).expect("first amount").end()..]);
+    let more = terms.name("more").map(|m| m.as_str());
+    let mut factors = [fraction, inside, more].into_iter().flatten();
+    let basis = rate.get(2).map(|m| m.as_str());
+    let replacement = if fraction.is_some() {
+        "$fraction × "
+    } else {
+        "$percent% × "
+    };
+    let product = RATE_OF.replace(product, replacement);
+    let product = DASH.replace_all(&product, "-");
+    let working = if let Some(factor) = factors.next() {
+        if factors.next().is_some() || !shows_share(factor, &rate[1], basis) {
+            return unchecked();
+        }
+        format!("{product} = {result}")
+    } else if let Some(basis) = basis {
+        format!("{product} × {} / {basis} = {result}", &rate[1])
+    } else {
+        return unchecked();
+    };
+    let (mut found, spans) = calculations_in(&working);
+    // The ordinary scan checks later sums. Only take a result starting at
+    // the rate we rewrote, or the single diagnostic for an unreadable sum.
+    let tail = if let Some(first) = spans.first().filter(|span| span.start == 0) {
+        &working[first.end..]
+    } else if found.len() == 1 && found[0].operands.is_empty() {
+        ""
+    } else {
+        // The basis is explicit, but the result is unreadable. A later
+        // calculation cannot turn that block into a request for a basis.
+        return unread(text, UNREAD_SUM);
+    };
+    let mut calculation = found.swap_remove(0);
+    calculation.text = text
+        .strip_suffix(tail.trim_end())
+        .unwrap_or(&text)
+        .trim_end()
+        .to_owned();
+    calculation
+}
+
 /// The sums on a line that open with a rate and may be read with `×` for its
 /// `of`. `previous` is the line before, where a wrapped sum starts.
-fn rate_sums(line: &str, previous: &str) -> Vec<std::ops::Range<usize>> {
+fn rate_sums(
+    line: &mut String,
+    previous: &str,
+    out: &mut Vec<Calculation>,
+) -> Vec<std::ops::Range<usize>> {
     let mut clause_start = 0;
-    RATE_SUM
+    let mut checked_products = Vec::new();
+    let sums = RATE_SUM
         .captures_iter(line)
         .filter_map(|sum| {
             let whole = sum.get(0).expect("a match");
@@ -854,17 +1153,48 @@ fn rate_sums(line: &str, previous: &str) -> Vec<std::ops::Range<usize>> {
             {
                 clause_start += end.start() + 1;
             }
+            // An ordinary equation can also precede a rate. Keep its label
+            // and trailing duration out of this rate's period.
+            let prior = &line[clause_start..whole.start()];
+            if prior.contains('=')
+                && let Some(last) = scan(&CLAIM, prior).last()
+            {
+                clause_start += last.name("calc").expect("a calculation").end();
+                clause_start += rate_tail(&line[clause_start..], false).1;
+            }
             let clause = &line[clause_start..whole.start()];
-            let part_of_a_period = sum.name("simple").is_some()
-                && (PRO_RATA.is_match(clause)
-                    || (YEARLY.is_match(clause)
-                        && (PERIOD_IN.is_match(clause)
-                            || PERIOD_AFTER.is_match(&line[whole.end()..]))));
+            let yearly = YEARLY.is_match(clause);
+            let (tail, next) = rate_tail(&line[whole.end()..], yearly);
+            let part_of_a_period = (sum.name("fraction").is_none() && PRO_RATA.is_match(clause))
+                || (yearly && (has_period(clause) || has_period(tail)));
+            // "Followed by" separates sums. The "by" in "increase by"
+            // still makes the percentage part of a larger calculation.
+            let prefix = format!("{previous}\n{before}");
             let part_of_a_sum = !DEFINING_VERB.is_match(clause)
-                && PART_OF_A_SUM.is_match(&format!("{previous}\n{before}"));
-            (!part_of_a_period && !part_of_a_sum).then(|| whole.range())
+                && PART_OF_A_SUM.find(&prefix).is_some_and(|part| {
+                    clause_start == 0
+                        || RATE_JOIN
+                            .find_iter(&prefix)
+                            .find(|join| join.range().contains(&part.start()))
+                            .is_none_or(|join| PART_OF_A_SUM.is_match(&prefix[join.end()..]))
+                });
+            clause_start = whole.end() + next;
+            if part_of_a_period {
+                checked_products.push(sum.name("product").expect("rate product").range());
+                let end = whole.end() + tail.len();
+                out.push(period_sum(clause, &line[whole.start()..end], &sum));
+                return None;
+            }
+            (!part_of_a_sum).then(|| whole.range())
         })
-        .collect()
+        .collect();
+    // Leave the result in place for later sums. Do not evaluate the same
+    // product again without its period or shift other matches on this line.
+    for product in checked_products {
+        let blank = " ".repeat(product.len());
+        line.replace_range(product, &blank);
+    }
+    sums
 }
 
 /// The line, each dash a hyphen, with every rate in `sums` written as a
@@ -927,8 +1257,8 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
         // Keep `–` distinct from `-` until percentage rewriting runs, so a
         // label separator such as `Super – 12.5% of $4,870` stays readable
         // whilst subtraction `Price - 10% of $1,000` is skipped.
-        let unfolded = normalise(raw).replace(char::is_whitespace, " ");
-        let line = DASH.replace_all(&unfolded, "-");
+        let mut unfolded = normalise(raw).replace(char::is_whitespace, " ");
+        let line = DASH.replace_all(&unfolded, "-").into_owned();
         // A sum may be wrapped from the line before: this one starts with `+`,
         // which `normalise` drops as a list marker, or is not a list item and
         // follows an amount and an operator.
@@ -941,11 +1271,11 @@ pub fn calculations(text: &str) -> Vec<Calculation> {
         let sums = if wrapped {
             Vec::new()
         } else {
-            rate_sums(&unfolded, &previous)
+            rate_sums(&mut unfolded, &previous, &mut out)
         };
         let found = calculations_with_rates(&unfolded, sums);
         out.extend(found);
-        previous = line.into_owned();
+        previous = line;
     }
     out
 }
@@ -1717,6 +2047,13 @@ pub fn check(response: &str, conclusions: &[Conclusion]) -> Report {
     report.calculations = calculations(response);
     let mut bad_calc = false;
     for c in report.calculations.iter().filter(|c| !c.matches) {
+        if c.computed == UNCHECKED_PERIOD {
+            report.reviews.push(format!(
+                "UNCHECKED period calculation: {}. Show the period fraction explicitly, including its denominator.",
+                c.text
+            ));
+            continue;
+        }
         report.blocks.push(format!(
             "calculation does not reperform: {} (computes to {})",
             c.text, c.computed
