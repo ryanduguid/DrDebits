@@ -994,6 +994,64 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
 }
 
 #[test]
+fn a_period_before_the_next_subject_belongs_to_that_calculation() {
+    for period in [
+        "60-day",
+        "60 day",
+        "two-month",
+        "monthly",
+        "Q1",
+        "half-year",
+        "3 years",
+        "quarterly",
+        "12-week",
+        "30-day straight-line",
+        "60-days of",
+        "1st quarter",
+        "pro rata",
+    ] {
+        for join in ["and", "alongside", "compared with", "versus", "whereas"] {
+            let second = format!("{period} depreciation: 20% of $5,000 = $1,000");
+            for (first, verdict) in [
+                ("GST: 10% of $1,100 = $110", ("REVIEW", EXIT_REVIEW)),
+                ("GST: 10% of $1,100 = $150", ("BLOCK", EXIT_BLOCK)),
+                (
+                    "Interest for 30 of 365 days: 10% of $10,000 = $82.19",
+                    ("REVIEW", EXIT_REVIEW),
+                ),
+                (
+                    "Interest for 30 of 365 days: 10% of $10,000 = $81.97",
+                    ("BLOCK", EXIT_BLOCK),
+                ),
+            ] {
+                let text = format!("{first} {join} {second}");
+                let sums = calculations(&text);
+                assert_eq!(sums.len(), 2, "{text}");
+                let depreciation = sums
+                    .iter()
+                    .find(|sum| sum.text == second)
+                    .unwrap_or_else(|| panic!("{text}"));
+                assert_eq!(depreciation.computed, "UNCHECKED", "{text}");
+                let report = with_line(&text);
+                assert_eq!(report.verdict(), verdict, "{text}");
+            }
+        }
+    }
+    // "Plus" remains an arithmetic operator, so the incomplete sum still blocks.
+    let plus = "GST: 10% of $1,100 = $110 plus 60-day depreciation: 20% of $5,000 = $1,000";
+    assert_eq!(with_line(plus).verdict(), ("BLOCK", EXIT_BLOCK));
+    let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    let other = "depreciation for 6 of 12 months: 20% of $5,000 = $500";
+    for tail in ["for 60 days", "over 3 months", "(60 days)"] {
+        let text = format!("{interest} and {tail} {other}");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert_eq!(sums[0].computed, "UNCHECKED", "{text}");
+        assert_eq!(sums[1].computed, "500.00", "{text}");
+    }
+}
+
+#[test]
 fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
     let interest = "Interest for 30 of 365 days: 10% of $10,000 = $82.19";
     for (amount, other, verdict) in [
@@ -1100,10 +1158,15 @@ fn a_second_sum_does_not_hide_the_period_result_or_inherit_its_basis() {
         format!("{interest}k and 2 + 2 = 4"),
         format!("{interest}k followed by 2 + 2 = 4"),
         format!("{interest}k alongside 2 + 2 = 4"),
+        format!("{interest}k as well as 2 + 2 = 4"),
     ] {
         let unread = with_line(&text);
         assert_eq!(unread.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
         assert!(unread.reviews.is_empty(), "{text}");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert!(sums[0].computed.starts_with("could not read:"), "{text}");
+        assert_eq!(sums[1].computed, "4.00", "{text}");
     }
     let conflict = format!("{interest} for 60 days and 2 + 2 = 4");
     assert_eq!(with_line(&conflict).verdict(), ("REVIEW", EXIT_REVIEW));

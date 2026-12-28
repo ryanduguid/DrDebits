@@ -856,7 +856,10 @@ fn has_period(text: &str) -> bool {
 /// Return the result's tail and the offset of the next calculation's label.
 fn rate_tail(rest: &str) -> (&str, usize) {
     static JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(?:and|then|followed +by)\b|, +").expect("equation separator")
+        regex::Regex::new(
+            r"(?i)\b(?:and|then|followed +by|alongside|compared +with|versus|whereas)\b|, +",
+        )
+        .expect("equation separator")
     });
     let clause = CLAUSE_END
         .find(rest)
@@ -865,7 +868,6 @@ fn rate_tail(rest: &str) -> (&str, usize) {
         return (clause, 0);
     };
     // Another rate with its own subject starts a fresh calculation.
-    // Keep any competing duration before that subject with this result.
     static PERIOD_LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)\b\p{L}+ +for +(?:the +)?(?:\d+ +(?:of +\d+ +)?)?\w+ *:? *$")
             .expect("label ending in a period")
@@ -880,7 +882,24 @@ fn rate_tail(rest: &str) -> (&str, usize) {
             .last()
             .or_else(|| PERIOD_LABEL.find(label))
     {
-        return (&clause[..subject.start()], subject.start());
+        // A modifier such as "60-day" belongs to the next subject. Keep
+        // "for 60 days" with the preceding result, even after a conjunction.
+        static RESULT_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"(?i)(?:\b(?:for|over|during|in|across|within) +|\( *)(?:the +)?$")
+                .expect("duration after a result")
+        });
+        let before = &label[..subject.start()];
+        let offset = JOIN.find_iter(before).last().map_or(0, |join| join.end());
+        let prefix = &before[offset..];
+        let start = COUNTED_PERIOD
+            .find(prefix)
+            .or_else(|| PERIOD_IN.find(prefix))
+            .or_else(|| PRO_RATA.find(prefix))
+            .filter(|period| !RESULT_PERIOD.is_match(&prefix[..period.start()]))
+            .map_or(subject.start(), |period| {
+                if offset == 0 { period.start() } else { offset }
+            });
+        return (&clause[..start], start);
     }
     if let Some(join) = JOIN.find_iter(left).last() {
         let next = &left[join.end()..];
