@@ -770,7 +770,8 @@ static RATE_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .expect("pattern")
 });
-/// A sum that opens with a rate and runs to an `=` and a digit: a percentage
+/// Include the full result so its cents cannot be read as a duration before
+/// the next label. A sum that opens with a rate may be a percentage
 /// of one amount (`simple`), as in `10% of $1,100 = $110`; or a rate of a
 /// bracketed sum, a rate in a longer sum or a fraction, as in
 /// `50% of ($10,000 - $2,000) = $4,000`, `10% of $1,000 + 20% of $500 = $200`
@@ -783,7 +784,7 @@ static RATE_SUM: LazyLock<regex::Regex> = LazyLock::new(|| {
     let term = format!("(?:{NUM}|{group})");
     let more = format!("(?:{op}{term}|{op_before_rate}(?:{PERCENT_OF}|{FRACTION_OF}){term})");
     regex::Regex::new(&format!(
-        r"(?i)(?:(?P<simple>{PERCENT_OF}(?:{NUM}) *= *\$?\d)|(?:{PERCENT_OF}(?:(?:{NUM}){more}|{group})|{FRACTION_OF}{term}){more}* *= *[\p{{Pd}}−]?\$?\d)"
+        r"(?i)(?:(?P<simple>{PERCENT_OF}(?:{NUM}) *= *(?:{NUM}))|(?:{PERCENT_OF}(?:(?:{NUM}){more}|{group})|{FRACTION_OF}{term}){more}* *= *[\p{{Pd}}−]?(?:{NUM}))"
     ))
     .expect("pattern")
 });
@@ -819,7 +820,7 @@ static PRO_RATA: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// after the result. Other sums, such as `GST for the quarter`, take the whole rate.
 static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(concat!(
-        r"(?i)\b(?:(daily|weekly|fortnightly|monthly|quarterly) +)?",
+        r"(?i)\b(?:(daily|weekly|fortnightly|monthly|quarterly)(?: *, *| +)(?:and +)?)?",
         r"(?:(?:simple[ -]+)?interest|(?:straight[ -]line +)?depreciation|GIC|SIC)\b",
     ))
     .expect("yearly rate label")
@@ -921,10 +922,24 @@ fn rate_tail(rest: &str, follows_yearly: bool) -> (&str, usize) {
                 .expect("period or pro rata cue")
         });
         let before = &label[..subject.start()];
-        let offset = RATE_JOIN
-            .find_iter(before)
-            .last()
-            .map_or(0, |join| join.end());
+        let mut offset = 0;
+        let mut from = 0;
+        for join in RATE_JOIN.find_iter(before) {
+            // A separator may join modifiers in one label, as in
+            // "60-day, straight-line depreciation". A trailing duration
+            // such as "for 60 days, interest ..." ends at that comma.
+            let part = &before[from..join.start()];
+            from = join.end();
+            if yearly.is_some()
+                && let Some(period) = PERIOD_CUE.find_iter(part).last()
+                && part[period.end()..].trim().is_empty()
+                && (DASH.is_match(period.as_str())
+                    || !RESULT_PERIOD.is_match(&part[..period.start()]))
+            {
+                continue;
+            }
+            offset = from;
+        }
         let prefix = &before[offset..];
         let needs_period =
             yearly.is_some() && (!follows_yearly || !has_period(&label[subject.end()..]));
@@ -972,8 +987,9 @@ fn whole_periods(frequency: &str, elapsed: u16, unit: &str) -> bool {
         frequency.to_ascii_lowercase().as_str(),
         unit.to_ascii_lowercase().as_str(),
     ) {
-        ("daily", "days" | "weeks")
-        | ("weekly", "weeks")
+        ("daily", "days" | "weeks" | "fortnights")
+        | ("weekly", "weeks" | "fortnights")
+        | ("fortnightly", "fortnights")
         | ("monthly", "months" | "quarters")
         | ("quarterly", "quarters") => true,
         ("weekly", "days") => elapsed.is_multiple_of(7),
@@ -989,7 +1005,7 @@ fn whole_periods(frequency: &str, elapsed: u16, unit: &str) -> bool {
 fn period_sum(clause: &str, sum: &str) -> Calculation {
     static SHARE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)\bfor +([0-9]{1,3}) +of +([0-9]{1,3}) +(days|weeks|months|quarters) *: *$",
+            r"(?i)\bfor +([0-9]{1,3}) +of +([0-9]{1,3}) +(days|weeks|fortnights|months|quarters) *: *$",
         )
         .expect("period share")
     });

@@ -892,6 +892,8 @@ fn period_rates_without_a_basis_require_review() {
         "Interest: 10% of $10,000 = $1,000 for 2 fortnights",
         "Quarterly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
         "Quarterly straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Quarterly, straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "Monthly depreciation for 2 of 26 fortnights: 10% of $26,000 = $200",
         "Weekly simple interest for 8 of 365 days: 10% of $36,500 = $80",
         "Quarterly depreciation for 5 of 12 months: 20% of $5,000 = $416.67",
         "WEEKLY interest for 8 of 365 DAYS: 10% of $36,500 = $80",
@@ -962,6 +964,26 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
             "Fortnightly interest for 28 of 366 days: 10% of $36,600",
             "$280",
             "$281",
+        ),
+        (
+            "Quarterly, straight-line depreciation for 6 of 12 months: 20% of $5,000",
+            "$500",
+            "$501",
+        ),
+        (
+            "Fortnightly interest for 2 of 26 fortnights: 10% of $26,000",
+            "$200",
+            "$201",
+        ),
+        (
+            "Daily simple interest for 1 of 26 fortnights: 10% of $26,000",
+            "$100",
+            "$101",
+        ),
+        (
+            "Weekly interest for 3 of 26 fortnights: 10% of $26,000",
+            "$300",
+            "$301",
         ),
         (
             "Fortnightly interest for 4 of 52 weeks: 10% of $52,000",
@@ -1100,6 +1122,7 @@ fn a_conflicting_duration_stays_with_its_result_before_another_equation() {
         "for six months as well as 2 + 2 = 4 for 30 days",
         "and for six months depreciation for 6 of 12 months: 20% of $5,000 = $500",
         "for 2 years and 2 + 2 = 4",
+        "for six months and depreciation for 6 of 12 months: 20% of $5,000 = $500",
         "for 2 years then depreciation for 6 of 12 months: 20% of $5,000 = $500",
         "and for 60 days 2 + 2 = 4",
     ] {
@@ -1194,6 +1217,10 @@ fn a_period_before_the_next_subject_belongs_to_that_calculation() {
         "for 60-day",
         "over 60 days of",
         "for the 30-day straight-line",
+        "60-day, straight-line",
+        "60 day, straight-line",
+        "60-day and straight-line",
+        "quarterly, straight-line",
         "60 day",
         "two-month",
         "monthly",
@@ -1240,6 +1267,9 @@ fn a_period_before_the_next_subject_belongs_to_that_calculation() {
     let first = "GST: 10% of $1,100 = $110";
     for next in [
         "for quarterly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "quarterly, straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "quarterly and straight-line depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
+        "quarterly and monthly depreciation for 1 of 12 months: 20% of $5,000 = $83.33",
         "for 60-day depreciation for 6 of 12 months: 20% of $5,000 = $500",
     ] {
         let text = format!("{first} and {next}");
