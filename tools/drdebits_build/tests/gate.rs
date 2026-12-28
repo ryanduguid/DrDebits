@@ -874,6 +874,10 @@ fn period_rates_without_a_basis_require_review() {
         "Interest for 60 days calculated for 30 of 365 days: 10% of $10,000 = $82.19",
         "Interest for six months calculated for 1 of 12 months: 12% of $10,000 = $100",
         "Interest over two years calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for two full years calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for 2 calendar years calculated for 1 of 12 months: 12% of $10,000 = $100",
+        "Interest for 1 of 12 months: 12% of $10,000 = $100 for a full calendar year",
+        "Interest for 1 of 12 months: 12% of $10,000 = $100 for two consecutive years",
         "Interest for a year calculated for 1 of 12 months: 12% of $10,000 = $100",
         "Interest for half a year calculated for 1 of 12 months: 12% of $10,000 = $100",
         "Interest for Q2 calculated for 1 of 12 months: 12% of $10,000 = $100",
@@ -932,6 +936,11 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
         ),
         ("Annual interest: 12% of $10,000", "$1,200", "$1,300"),
         (
+            "Interest for the 2025 income year: 12% of $10,000",
+            "$1,200",
+            "$1,300",
+        ),
+        (
             "Interest for 30 of 365 days: 10% of $10,000",
             "$82.19",
             "$81.97",
@@ -955,6 +964,58 @@ fn period_rates_use_the_written_basis_and_check_each_result() {
         assert_eq!(mixed.verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
         assert!(
             mixed.reviews.iter().any(|r| r.contains("UNCHECKED")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn period_rates_after_ordinary_sums_start_with_their_own_label() {
+    let interest = "interest for 30 of 365 days: 10% of $10,000 = $82.19";
+    for earlier in [
+        "rent for 2 months: 2 + 2 = 4 and",
+        "2 + 2 = 4 for two months followed by",
+        "GST 10% of $100 = $10 then rent for 2 months: 2 + 2 = 4 and",
+        "2 + 2 = 4, rent for 2 months: 3 + 3 = 6 alongside",
+    ] {
+        let text = format!("{earlier} {interest}");
+        let found = calculations(&text);
+        assert_eq!(found[0].text, interest, "{text}");
+        assert_eq!(found[0].computed, "82.19", "{text}");
+        assert_eq!(with_line(&text).verdict(), ("PASS", EXIT_PASS), "{text}");
+        let wrong = text.replace("$82.19", "$81.97");
+        assert_eq!(
+            with_line(&wrong).verdict(),
+            ("BLOCK", EXIT_BLOCK),
+            "{wrong}"
+        );
+    }
+    for join in ["followed by", "next to", "and GST:"] {
+        let text = format!("rent for 2 months: 2 + 2 = 4 {join} 10% of $1,100 = $160");
+        let sums = calculations(&text);
+        assert_eq!(sums.len(), 2, "{text}");
+        assert_eq!(sums[1].computed, "110.00", "{text}");
+        assert_eq!(with_line(&text).verdict(), ("BLOCK", EXIT_BLOCK), "{text}");
+    }
+    for dependent in ["increase $1,000 by", "tax on"] {
+        let text = format!("2 + 2 = 4 followed by {dependent} 10% of $1,000 = $1,100");
+        assert_eq!(calculations(&text).len(), 1, "{text}");
+    }
+    for duration in [
+        "2 months",
+        "a full year",
+        "30 of 365 days",
+        "60 calendar days",
+    ] {
+        let second = "60-day depreciation: 20% of $5,000 = $1,000";
+        let text = format!("2 + 2 = 4 for {duration} as well as {second}");
+        let found = calculations(&text);
+        assert_eq!(found.len(), 2, "{text}");
+        assert_eq!(found[0].text, second, "{text}");
+        assert_eq!(found[0].computed, "UNCHECKED", "{text}");
+        assert_eq!(
+            with_line(&text).verdict(),
+            ("REVIEW", EXIT_REVIEW),
             "{text}"
         );
     }

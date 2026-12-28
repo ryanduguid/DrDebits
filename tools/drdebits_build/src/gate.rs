@@ -823,23 +823,24 @@ static YEARLY: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .expect("yearly rate label")
 });
-static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(?i)\b(?:daily|days?|weekly|weeks?|fortnight(?:s|ly)?|monthly|months?|quarter(?:s|ly)?|half|Q[1-4])\b",
-    )
-    .expect("period")
-});
 // Only the last number word matters in a count such as "twenty-six days".
 const PERIOD_COUNT: &str = concat!(
     r"(?:\d+|a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|",
     r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|",
     r"sixty|seventy|eighty|ninety|hundred|thousand)",
 );
-static COUNTED_PERIOD: LazyLock<regex::Regex> = LazyLock::new(|| {
+static PERIOD_IN: LazyLock<regex::Regex> = LazyLock::new(|| {
+    // Match a whole duration before its unit alone. A year in a date
+    // ("2025 income year") is not a count of years.
+    let gap = r"[ \p{Pd}−]+";
+    let unit = r"(?:days?|weeks?|fortnights?|months?|quarters?|years)";
+    let qualified = format!(r"(?:\p{{L}}+{gap}){{1,2}}");
+    let count =
+        format!(r"{PERIOD_COUNT}{gap}(?:year\b|{unit}\b|of +\d+ +{unit}|{qualified}{unit})");
     regex::Regex::new(&format!(
-        r"(?i)\b{PERIOD_COUNT}[ \p{{Pd}}−]+(?:days?|weeks?|fortnights?|months?|quarters?|years?)\b",
+        r"(?i)\b(?:{count}|(?:a|one|1){gap}{qualified}year|{unit}|daily|weekly|fortnightly|monthly|quarterly|half|Q[1-4])\b",
     ))
-    .expect("counted period")
+    .expect("period")
 });
 /// The end of a clause: a `;`, or a full stop that ends a sentence rather
 /// than `p.a.` or a decimal.
@@ -854,7 +855,7 @@ static DEFINING_VERB: LazyLock<regex::Regex> = LazyLock::new(|| {
 const UNCHECKED_PERIOD: &str = "UNCHECKED";
 
 fn has_period(text: &str) -> bool {
-    PERIOD_IN.is_match(text) || COUNTED_PERIOD.is_match(text)
+    PERIOD_IN.is_match(text)
 }
 
 static RATE_JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -897,19 +898,27 @@ fn rate_tail(rest: &str) -> (&str, usize) {
             regex::Regex::new(r"(?i)(?:\b(?:for|over|during|in|across|within) +|\( *)(?:the +)?$")
                 .expect("duration after a result")
         });
+        static PERIOD_CUE: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(&format!("{}|{}", PERIOD_IN.as_str(), PRO_RATA.as_str()))
+                .expect("period or pro rata cue")
+        });
         let before = &label[..subject.start()];
         let offset = RATE_JOIN
             .find_iter(before)
             .last()
             .map_or(0, |join| join.end());
         let prefix = &before[offset..];
-        let start = COUNTED_PERIOD
-            .find(prefix)
-            .or_else(|| PERIOD_IN.find(prefix))
-            .or_else(|| PRO_RATA.find(prefix))
-            .filter(|period| !RESULT_PERIOD.is_match(&prefix[..period.start()]))
-            .map_or(subject.start(), |period| {
-                if offset == 0 { period.start() } else { offset }
+        // A result and the next subject may both carry a duration.
+        let start = PERIOD_CUE
+            .find_iter(prefix)
+            .enumerate()
+            .find(|(_, period)| !RESULT_PERIOD.is_match(&prefix[..period.start()]))
+            .map_or(subject.start(), |(index, period)| {
+                if index == 0 && offset > 0 {
+                    offset
+                } else {
+                    offset + period.start()
+                }
             });
         return (&clause[..start], start);
     }
@@ -998,6 +1007,15 @@ fn rate_sums(
                 .last()
             {
                 clause_start += end.start() + 1;
+            }
+            // An ordinary equation can also precede a rate. Keep its label
+            // and trailing duration out of this rate's period.
+            let prior = &line[clause_start..whole.start()];
+            if prior.contains('=')
+                && let Some(last) = scan(&CLAIM, prior).last()
+            {
+                clause_start += last.name("calc").expect("a calculation").end();
+                clause_start += rate_tail(&line[clause_start..]).1;
             }
             let clause = &line[clause_start..whole.start()];
             let (tail, next) = rate_tail(&line[whole.end()..]);
