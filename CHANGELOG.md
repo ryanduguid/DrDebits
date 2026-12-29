@@ -10,10 +10,10 @@ release.
 
 ### Changed
 
-- **TPB catalogue, GS52:** the entry now tells the reader to record any AI use. On 30 October 2026 the TPB added records of AI use to the minimum records that `TPB(GS) 52/2024` expects under s 30 of the Code Determination. The TPB control set already asks for a record of material AI use.
+- **TPB catalogue, GS52:** the entry now tells the reader to record any AI use in providing the service. On 30 October 2026 the TPB added records of AI use to the minimum records that `TPB(GS) 52/2024` expects, where relevant, under s 30 of the Code Determination. The TPB control set already asks for a record of material AI use.
 - **TPB catalogue, GS01:** the entry no longer names the 13 August 2026 update as the latest. The TPB updated `TPB(GS) 01/2010` again on 6 November 2026.
 
-The guide-wide source-check and review dates are unchanged.
+Both entries carry the `SOURCE CURRENCY NOT CONFIRMED` label until a competent human reviews the updates. The guide-wide source-check and review dates are unchanged.
 
 ## [v0.14.0] - 2026-12-28
 
