@@ -6,7 +6,9 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use common::repo_root;
@@ -34,21 +36,24 @@ const T: Duration = Duration::from_secs(60);
 /// Answers every request with `body` (or nothing) and records what was asked.
 struct Scripted {
     body: Option<String>,
-    asked: RefCell<Vec<(String, Duration)>>,
+    asked: Mutex<Vec<(String, Duration)>>,
 }
 
 impl Scripted {
     fn new(body: Option<&str>) -> Scripted {
         Scripted {
             body: body.map(str::to_string),
-            asked: RefCell::new(Vec::new()),
+            asked: Mutex::new(Vec::new()),
         }
     }
 }
 
 impl Register for Scripted {
     fn get(&self, url: &str, timeout: Duration) -> Option<String> {
-        self.asked.borrow_mut().push((url.to_string(), timeout));
+        self.asked
+            .lock()
+            .expect("unpoisoned")
+            .push((url.to_string(), timeout));
         self.body.clone()
     }
 }
@@ -157,7 +162,7 @@ fn current_null_metadata_reports_the_fetched_record() {
         assert!(
             !finding.detail.contains("did not answer") && !finding.detail.contains("SUPERSEDED")
         );
-        let asked = register.asked.borrow();
+        let asked = register.asked.lock().expect("unpoisoned");
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].1, Duration::from_secs(7));
         let query = percent_decode(asked[0].0.split_once('?').unwrap().1);
@@ -280,7 +285,8 @@ fn null_current_metadata_keeps_future_queries_skipped() {
     assert!(
         register
             .asked
-            .borrow()
+            .lock()
+            .expect("unpoisoned")
             .iter()
             .all(|(url, _)| url.contains("isCurrent")),
         "no future-version query"
@@ -413,7 +419,7 @@ fn future_versions_are_requested_nearest_first() {
         registered_versions(&register, "C2009A00013", day("2026-09-27"), T),
         Some(vec![])
     );
-    let url = percent_decode(&register.asked.borrow()[0].0);
+    let url = percent_decode(&register.asked.lock().expect("unpoisoned")[0].0);
     assert!(
         url.contains("$orderby=start asc") && url.contains("start gt 2026-09-27T00:00:00"),
         "{url}"
@@ -583,7 +589,9 @@ fn serve_once(body: &'static [u8]) -> (String, std::thread::JoinHandle<String>) 
 fn the_live_register_returns_the_body_as_text() {
     let (url, server) = serve_once(br#"{"value": []}"#);
     assert_eq!(
-        sources::Live.get(&url, Duration::from_secs(10)).as_deref(),
+        sources::Live::default()
+            .get(&url, Duration::from_secs(10))
+            .as_deref(),
         Some(r#"{"value": []}"#)
     );
     let request = server.join().unwrap();
@@ -600,13 +608,19 @@ fn the_live_register_returns_the_body_as_text() {
 #[test]
 fn the_live_register_treats_an_undecodable_or_missing_answer_as_no_answer() {
     let (url, server) = serve_once(b"\xff\xfe");
-    assert_eq!(sources::Live.get(&url, Duration::from_secs(10)), None);
+    assert_eq!(
+        sources::Live::default().get(&url, Duration::from_secs(10)),
+        None
+    );
     server.join().unwrap();
     // Nothing listens on a port once its listener is dropped.
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", closed.local_addr().unwrap());
     drop(closed);
-    assert_eq!(sources::Live.get(&url, Duration::from_secs(10)), None);
+    assert_eq!(
+        sources::Live::default().get(&url, Duration::from_secs(10)),
+        None
+    );
 }
 
 #[test]
@@ -630,4 +644,149 @@ fn the_sources_command_reports_a_missing_or_empty_source_table() {
         (out.code, out.stdout.as_str()),
         (1, "no Register sources found in the source-status table\n")
     );
+}
+
+#[test]
+fn check_runs_concurrently_and_preserves_pin_order() {
+    const SIX_PINS: &str = "## Source status
+
+| Source | Version checked | Status | Role |
+|---|---|---|---|
+| [*Act 1*](https://www.legislation.gov.au/C2025A00001/latest) | `C2025C00001`, Compilation No 1, 1 January 2025 | In force | Primary |
+| [*Act 2*](https://www.legislation.gov.au/C2025A00002/latest) | `C2025C00002`, Compilation No 1, 1 January 2025 | In force | Primary |
+| [*Act 3*](https://www.legislation.gov.au/C2025A00003/latest) | `C2025C00003`, Compilation No 1, 1 January 2025 | In force | Primary |
+| [*Act 4*](https://www.legislation.gov.au/C2025A00004/latest) | `C2025C00004`, Compilation No 1, 1 January 2025 | In force | Primary |
+| [*Act 5*](https://www.legislation.gov.au/C2025A00005/latest) | `C2025C00005`, Compilation No 1, 1 January 2025 | In force | Primary |
+| [*Act 6*](https://www.legislation.gov.au/C2025A00006/latest) | `C2025C00006`, Compilation No 1, 1 January 2025 | In force | Primary |
+";
+    struct Parallel {
+        gate: Barrier,
+        active: AtomicUsize,
+        peak: AtomicUsize,
+    }
+    impl Register for Parallel {
+        fn get(&self, url: &str, _: Duration) -> Option<String> {
+            if url.contains("isCurrent") {
+                let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(now, Ordering::SeqCst);
+                let num = (1..=6)
+                    .find(|n| url.contains(&format!("C2025A0000{n}")))
+                    .unwrap();
+                if num <= 4 {
+                    // Deadlocks unless MAX_WORKERS >= 4 pins run concurrently.
+                    self.gate.wait();
+                    if num == 1 {
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                }
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                Some(format!(
+                    r#"{{"value": [{{"titleId": "C2025A0000{num}",
+                    "registerId": "C2025C0000{num}",
+                    "compilationNumber": "1",
+                    "start": "2025-01-01"}}]}}"#
+                ))
+            } else {
+                Some(r#"{"value": []}"#.to_string())
+            }
+        }
+    }
+    let reg = Parallel {
+        gate: Barrier::new(4),
+        active: AtomicUsize::new(0),
+        peak: AtomicUsize::new(0),
+    };
+    let (checked, findings) = check(&reg, SIX_PINS, day("2026-09-27"), T);
+    assert_eq!(checked, 6);
+    assert_eq!(reg.peak.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        findings
+            .iter()
+            .map(|f| (f.pin.title_id.as_str(), f.outcome))
+            .collect::<Vec<_>>(),
+        [
+            ("C2025A00001", "current"),
+            ("C2025A00002", "current"),
+            ("C2025A00003", "current"),
+            ("C2025A00004", "current"),
+            ("C2025A00005", "current"),
+            ("C2025A00006", "current"),
+        ]
+    );
+}
+
+#[test]
+#[should_panic(expected = "worker boom")]
+fn check_propagates_worker_panic() {
+    struct OnePanics;
+    impl Register for OnePanics {
+        fn get(&self, url: &str, _: Duration) -> Option<String> {
+            if url.contains("C1953A00001") {
+                panic!("worker boom");
+            }
+            Some(r#"{"value": []}"#.to_string())
+        }
+    }
+    let _ = check(&OnePanics, TABLE, day("2026-09-27"), T);
+}
+
+#[test]
+fn the_live_register_reuses_keep_alive_connections() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/versions", listener.local_addr().unwrap());
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_server = Arc::clone(&accepts);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        accepts_server.fetch_add(1, Ordering::SeqCst);
+        let body = br#"{"value": []}"#;
+        let head = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: application/json\r\n",
+            "Content-Length: 13\r\n",
+            "Connection: keep-alive\r\n\r\n",
+        );
+        for delay_ms in [0u64, 0, 500] {
+            let mut req = Vec::new();
+            let mut byte = [0u8; 1];
+            while !req.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    return;
+                }
+                req.push(byte[0]);
+            }
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+            let _ = stream.flush();
+        }
+    });
+    let live = sources::Live::default();
+    let cached = Duration::from_secs(10);
+    assert_eq!(live.get(&url, cached).as_deref(), Some(r#"{"value": []}"#));
+    assert_eq!(live.get(&url, cached).as_deref(), Some(r#"{"value": []}"#));
+    // Changed timeout overrides via .config() and times out against the 500 ms delay.
+    assert_eq!(live.get(&url, Duration::from_millis(80)), None);
+    server.join().unwrap();
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_live_register_returns_none_on_dropped_connection() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/versions", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        drop(stream);
+    });
+    assert_eq!(
+        sources::Live::default().get(&url, Duration::from_secs(5)),
+        None
+    );
+    server.join().unwrap();
 }

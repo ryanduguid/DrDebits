@@ -32,7 +32,7 @@ pub struct Args {
     source_incomplete: bool,
 }
 
-fn normalise(text: &str) -> String {
+pub(crate) fn normalise(text: &str) -> String {
     let nfkc: String = text.nfkc().collect();
     py::split_whitespace(&nfkc).join(" ")
 }

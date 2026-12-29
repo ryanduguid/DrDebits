@@ -20,9 +20,85 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests scan only the CodeQL languages their diff can affect,
+  # falling back to the lightweight Actions scan on docs-only pull requests so
+  # the required CodeQL check always reports; pushes to main, scheduled runs,
+  # manual runs and any diff failure scan both.
+  changes:
+    name: Detect changed languages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      languages: ${{ steps.detect.outputs.languages }}
+    steps:
+      - name: Check out source for pull request diff
+        id: checkout
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select affected CodeQL languages
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          all='["rust","actions"]'
+          emit_all() {
+            echo "languages=$all" >> "$GITHUB_OUTPUT"
+            echo "CodeQL languages: rust, actions ($1)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          if [[ "$EVENT_NAME" != "pull_request" || "$CHECKOUT_OUTCOME" != "success" ]]; then
+            emit_all "full scan"
+          fi
+          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ ]] || ! parent=$(git rev-parse HEAD^) || [[ "$BASE" != "$parent" ]]; then
+            emit_all "base diff unavailable"
+          fi
+          diff_file=$(mktemp)
+          trap 'rm -f "$diff_file"' EXIT
+          if ! git -c core.quotepath=false diff -z --name-only --no-renames "$BASE" HEAD > "$diff_file"; then
+            emit_all "git diff failed"
+          fi
+          rust=0
+          actions=0
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              .github/workflows/codeql.yml|.github/codeql/*)
+                rust=1; actions=1
+                ;;
+              .github/workflows/*|.github/actions/*|action.yml|*/action.yml|action.yaml|*/action.yaml)
+                actions=1
+                ;;
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain|*/rust-toolchain|rust-toolchain.toml|*/rust-toolchain.toml|.cargo/*|*/.cargo/*)
+                rust=1
+                ;;
+            esac
+          done < "$diff_file"
+          langs=()
+          names=()
+          if (( rust )); then langs+=('"rust"'); names+=("rust"); fi
+          if (( actions )); then langs+=('"actions"'); names+=("actions"); fi
+          if [[ "${#langs[@]}" -eq 0 ]]; then
+            # Branch protection requires the CodeQL check on every pull request;
+            # run the lightweight Actions scan when no source language changed.
+            langs+=('"actions"')
+            names+=("actions (required-check fallback)")
+          fi
+          joined=$(IFS=,; printf '%s' "${langs[*]}")
+          echo "languages=[$joined]" >> "$GITHUB_OUTPUT"
+          echo "CodeQL languages: ${names[*]}." >> "$GITHUB_STEP_SUMMARY"
+
   analyze:
     timeout-minutes: 15
     name: Analyze (${{ matrix.language }})
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [rust, actions]
+        language: ${{ fromJSON(needs.changes.result == 'success' && needs.changes.outputs.languages != '' && needs.changes.outputs.languages != '[]' && needs.changes.outputs.languages || '["rust","actions"]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,7 +129,7 @@ jobs:
     # unless every job it needs succeeded, when a job in this file is missing
     # from needs, or when a pull request removes a job without adding a
     # "# removed-jobs: <job>" comment to this file.
-    needs: [analyze]
+    needs: [analyze, changes]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -66,6 +142,19 @@ jobs:
           # The merge commit's first parent holds the base branch's workflow.
           fetch-depth: 2
           sparse-checkout: .github
+      - name: Require full language selection outside pull requests
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            if ! jq -e '(.changes.outputs.languages | fromjson? | sort) == ["actions","rust"]' <<< "$RESULTS" >/dev/null; then
+              echo "Non-pull-request runs must scan every language." >&2
+              exit 1
+            fi
+          fi
       - name: Require every job to be listed, kept and successful
         env:
           RESULTS: ${{ toJSON(needs) }}

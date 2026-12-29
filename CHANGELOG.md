@@ -11,7 +11,28 @@ release.
 ### Changed
 
 - **`SOURCE CURRENCY NOT CONFIRMED` (*Taxation Administration Act 1953*, ss 12-405 and 12A-110 in Schedule 1):** pinned `C2026C00516` (Compilation No 228) does not include `C2026A00112`, Schedule 4 items 98 to 101, which commenced on 1 January 2027. The source-status section now records the amendments as in force and the income years they apply to. No guide control relies on those sections, and the pin is unchanged.
-- **`SOURCE CURRENCY NOT CONFIRMED` (*Anti-Money Laundering and Counter-Terrorism Financing Act 2006*, definition of *financing of terrorism* in s 5 and s 41(1)(g) and (h)):** pinned `C2026C00520` (Compilation No 64) does not include `C2026A00106`, Schedule 2 items 1 to 4, which commenced on 24 December 2026. The source-status section now records the amendments as in force. No guide control relies on those provisions, and the pin is unchanged.
+
+## [v0.14.0] - 2026-12-28
+
+### Release scope and source currency
+
+`gate` now checks the percentage in a longer sum and reports when it skips the facts check. The release review on 28 December covered the source changes and manual links. The guide retains Taxation Administration Act Compilation 228. Recheck the operative text on 1 January 2027 before applying the scheduled amendments. The guide-wide review dates are unchanged.
+
+### Changed
+
+- ***Anti-Money Laundering and Counter-Terrorism Financing Act 2006* compilation pin:** advanced from `C2026C00520` (Compilation No 64) to `C2026C00567` (Compilation No 65, 24 December 2026) following confirmed substantive human review on 25 December 2026. This clears the `SOURCE CURRENCY NOT CONFIRMED` notice for the definition of *financing of terrorism* in s 5 and for s 41(1)(g) and (h) (amended by `C2026A00106`, Schedule 2 items 1 to 4). Existing control wording is retained, and the guide-wide source-check date is unchanged.
+- `gate --source` prepares each source for comparison once, however many quotations the draft holds. Its findings are unchanged.
+
+### Fixed
+
+- `gate` no longer drops a rate before a longer sum. `30% of $10,000 - $500 = $9,500` passed and the correct `$2,500` blocked, because the sum was read from `$10,000`. It now recomputes a percentage or a fraction with the rest of its sum, as in `10% of $1,000 + 20% of $500 = $200`, `50% of ($10,000 - $2,000) = $4,000` and `1/11 of $1,100 = $100`, and blocks a sum that follows a rate it cannot read, as in `Tax on 50% of $10,000 - $500 = $9,500`.
+- `gate` blocks a bare percentage added to or taken from dollars as ambiguous. `$1,000 + 10% = $1,000.10` passed, and `$1,000 + 10% = $1,100` blocked with `1000.10` as the computed value.
+- A percentage of an amount that `gate` cannot read no longer hides a wrong one on the same line, as in `10% of $1,100 = $160; 10% of $1,200,000 = $120k`.
+- `gate` leaves yearly interest and depreciation unread for a period such as `Daily interest`, `for the quarter` or `= $82.19 for 30 days`, and after `p.a.`, instead of blocking it.
+- `gate --authorities` reads an Act named in italics, as in `s 8-1 of the *Income Tax Assessment Act 1997*`, instead of asking for review of a listed section.
+- `gate` recomputes a percentage of an amount, so `10% of $1,100 = $160` blocks and the correct `4020.00 + 30% of 15000.00 = 8520.00` no longer does. A percentage that may belong to a larger sum or a pro-rata calculation, as in `Tax on 50% of $10,000 = $1,500`, `Price - 10% of $1,000 = $900` or `Interest for 30 days: 10% of $10,000 = $82.19`, is not read. A result rounded down under a rule can block, as it does when the sum is written with `×`.
+- The prohibited-conclusion screen and canary check read through Markdown bold, italic, code and link marks and non-whitespace control characters inside a phrase.
+- The approval summary prints format characters, such as direction marks and zero-width characters, and line and paragraph separators as escapes.
 
 ## [v0.13.0] - 2026-12-22
 
@@ -510,7 +531,8 @@ reporting (#99, #144, #149, #152, #154, #157, #158, #166, #167), and CI and
 documentation housekeeping (#48, #101, #111, #135, #184, #185, #186, #189, #198,
 #207).
 
-[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/ryanduguid/DrDebits/compare/v0.14.0...HEAD
+[v0.14.0]: https://github.com/ryanduguid/DrDebits/compare/v0.13.0...v0.14.0
 [v0.10.0]: https://github.com/ryanduguid/DrDebits/compare/v0.9.0...v0.10.0
 [v0.9.0]: https://github.com/ryanduguid/DrDebits/compare/v0.8.0...v0.9.0
 [v0.8.0]: https://github.com/ryanduguid/DrDebits/compare/v0.7.0...v0.8.0

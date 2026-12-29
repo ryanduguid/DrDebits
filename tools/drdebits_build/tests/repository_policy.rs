@@ -72,26 +72,6 @@ fn section(text: &str, heading: &str) -> String {
     }
 }
 
-fn normalise_line_endings(text: &str) -> String {
-    let normalised = text.replace("\r\n", "\n");
-    assert!(!normalised.contains('\r'));
-    normalised
-}
-
-fn assert_guide_locators(text: &str) {
-    for (heading, canonical) in [
-        ("### Scope", SCOPE_SECTION),
-        ("### APES 220 Taxation Services", APES_220_SECTION),
-        ("### Technology and AI", AI_SECTION),
-    ] {
-        assert_eq!(
-            normalise_line_endings(&section(text, heading)),
-            canonical,
-            "{heading}"
-        );
-    }
-}
-
 /// `html.unescape` for numeric references and the common named ones.
 fn unescape(text: &str) -> String {
     let re = Regex::new(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);").unwrap();
@@ -220,7 +200,16 @@ fn locator_metadata_is_exact_without_advancing_full_review_date() {
 
 #[test]
 fn guide_binds_each_locator_to_its_subject_section() {
-    assert_guide_locators(&read(GUIDE_SOURCE));
+    let text = read(GUIDE_SOURCE);
+    for (heading, canonical) in [
+        ("### Scope", SCOPE_SECTION),
+        ("### APES 220 Taxation Services", APES_220_SECTION),
+        ("### Technology and AI", AI_SECTION),
+    ] {
+        let normalised = section(&text, heading).replace("\r\n", "\n");
+        assert!(!normalised.contains('\r'));
+        assert_eq!(normalised, canonical, "{heading}");
+    }
 }
 
 #[test]

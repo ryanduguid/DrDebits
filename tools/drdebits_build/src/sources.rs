@@ -19,7 +19,8 @@
 //! too, because an amending instrument is registered weeks before it
 //! commences; one that comes into force within `HORIZON_DAYS` is a finding.
 
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -42,6 +43,8 @@ const HORIZON_DAYS: i64 = 120;
 // Future versions come back nearest first, so a full page can only leave out
 // changes later than every one it holds.
 const FUTURE_VERSIONS: usize = 10;
+// Bounded concurrency keeps the Register load polite while overlapping RTT.
+const MAX_WORKERS: usize = 4;
 
 fn title_id() -> String {
     format!("[A-Z]{d}{{4}}[A-Z]{d}{{5}}", d = *py::D)
@@ -146,7 +149,7 @@ pub fn parse_pins(text: &str) -> Vec<Pin> {
 }
 
 /// Fetches a Register response body; None for any network, HTTP or decoding failure.
-pub trait Register {
+pub trait Register: Sync {
     fn get(&self, url: &str, timeout: Duration) -> Option<String>;
 }
 
@@ -408,6 +411,17 @@ pub fn classify(pin: &Pin, version: Option<&Current>) -> Finding {
     }
 }
 
+fn check_pin(register: &dyn Register, pin: &Pin, today: Date, timeout: Duration) -> Vec<Finding> {
+    let version = current_version(register, &pin.title_id, timeout);
+    let mut out = vec![classify(pin, version.as_ref())];
+    // Unusable, incomplete or uncompiled current metadata is already reported.
+    if matches!(version, Some(Current::Usable { .. })) {
+        let versions = registered_versions(register, &pin.title_id, today, timeout);
+        out.extend(upcoming(pin, versions.as_deref(), today, HORIZON_DAYS));
+    }
+    out
+}
+
 /// The number of sources checked and every finding for them.
 pub fn check(
     register: &dyn Register,
@@ -416,17 +430,46 @@ pub fn check(
     timeout: Duration,
 ) -> (usize, Vec<Finding>) {
     let pins = parse_pins(text);
-    let mut findings = Vec::new();
-    for pin in &pins {
-        let version = current_version(register, &pin.title_id, timeout);
-        findings.push(classify(pin, version.as_ref()));
-        // Unusable, incomplete or uncompiled current metadata is already reported.
-        if matches!(version, Some(Current::Usable { .. })) {
-            let versions = registered_versions(register, &pin.title_id, today, timeout);
-            findings.extend(upcoming(pin, versions.as_deref(), today, HORIZON_DAYS));
+    let workers = pins.len().min(MAX_WORKERS);
+    let next = AtomicUsize::new(0);
+    let (chunks, panic_payload) = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(pin) = pins.get(i) else {
+                            break;
+                        };
+                        local.push((i, check_pin(register, pin, today, timeout)));
+                    }
+                    local
+                })
+            })
+            .collect();
+        let mut chunks = Vec::with_capacity(handles.len());
+        let mut first_panic = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(local) => chunks.push(local),
+                Err(payload) => {
+                    first_panic.get_or_insert(payload);
+                }
+            }
+        }
+        (chunks, first_panic)
+    });
+    if let Some(payload) = panic_payload {
+        std::panic::resume_unwind(payload);
+    }
+    let mut ordered: Vec<Vec<Finding>> = vec![Vec::new(); pins.len()];
+    for local in chunks {
+        for (i, found) in local {
+            ordered[i] = found;
         }
     }
-    (pins.len(), findings)
+    (pins.len(), ordered.into_iter().flatten().collect())
 }
 
 /// Print the report and return the exit code.
@@ -482,22 +525,55 @@ pub fn report(checked: usize, findings: &[Finding], out: &mut dyn std::io::Write
     }
 }
 
-/// The Register over HTTPS, with the environment's proxy and redirects.
-pub struct Live;
+/// The Register over HTTPS, with the environment's proxy and redirects,
+/// reusing one pooled agent and cached TLS platform-verifier config across
+/// requests sharing the first call's timeout.
+pub struct Live {
+    agent: OnceLock<(Duration, ureq::Agent)>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Live {
+            agent: OnceLock::new(),
+        }
+    }
+}
+
+impl Live {
+    fn agent(&self, timeout: Duration) -> &(Duration, ureq::Agent) {
+        self.agent.get_or_init(|| {
+            let config = ureq::Agent::config_builder()
+                .user_agent(UA)
+                .timeout_global(Some(timeout))
+                .max_idle_connections_per_host(MAX_WORKERS)
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                        .build(),
+                )
+                .build();
+            (timeout, config.into())
+        })
+    }
+}
 
 impl Register for Live {
     fn get(&self, url: &str, timeout: Duration) -> Option<String> {
-        let config = ureq::Agent::config_builder()
-            .user_agent(UA)
-            .timeout_global(Some(timeout))
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build();
-        let agent: ureq::Agent = config.into();
-        let mut response = agent.get(url).call().ok()?;
+        let (cached_timeout, agent) = self.agent(timeout);
+        // Only touch .config() when the timeout differs: in ureq 3.6, request-level
+        // config disables caching the TLS PlatformVerifier on the connector.
+        let call = if *cached_timeout == timeout {
+            agent.get(url).call()
+        } else {
+            agent
+                .get(url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+                .call()
+        };
+        let mut response = call.ok()?;
         let bytes = response
             .body_mut()
             .with_config()
@@ -526,7 +602,7 @@ pub fn main(root: Option<&str>, args: Args) -> u8 {
         }
     };
     let (checked, findings) = check(
-        &Live,
+        &Live::default(),
         &text,
         register_today(),
         Duration::from_secs(args.timeout),

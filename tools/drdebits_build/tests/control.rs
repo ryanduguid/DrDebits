@@ -4,7 +4,6 @@
 //! Stage, grant, fence, settle and recover control tests.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -57,7 +56,6 @@ impl Entropy for SeqEntropy {
 }
 
 struct ScriptedPrompt {
-    responses: VecDeque<Result<bool, Fail>>,
     exact_approve: bool,
     seen_summaries: Vec<String>,
     seen_phrases: Vec<String>,
@@ -66,7 +64,6 @@ struct ScriptedPrompt {
 impl ScriptedPrompt {
     fn approve_expected() -> Self {
         Self {
-            responses: VecDeque::new(),
             exact_approve: true,
             seen_summaries: Vec::new(),
             seen_phrases: Vec::new(),
@@ -74,10 +71,7 @@ impl ScriptedPrompt {
     }
 
     fn decline() -> Self {
-        let mut responses = VecDeque::new();
-        responses.push_back(Ok(false));
         Self {
-            responses,
             exact_approve: false,
             seen_summaries: Vec::new(),
             seen_phrases: Vec::new(),
@@ -89,9 +83,6 @@ impl ApprovalPrompt for ScriptedPrompt {
     fn confirm(&mut self, summary: &str, expected_phrase: &str) -> Result<bool, Fail> {
         self.seen_summaries.push(summary.to_string());
         self.seen_phrases.push(expected_phrase.to_string());
-        if let Some(reply) = self.responses.pop_front() {
-            return reply;
-        }
         Ok(self.exact_approve)
     }
 }

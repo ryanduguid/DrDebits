@@ -283,7 +283,7 @@ fn write_report(data: &Value, counts: [usize; 4], tests: usize) -> Result<()> {
     let scope = env::var("SCOPE")?;
     let date = env::var("MEASURED")?;
     let badge = json!({"schemaVersion":1,"label":format!("Mutation score ({scope})"),
-        "message":format!("{value} · {date}"),"color":"66023C","labelColor":"000000","style":"flat"});
+        "message":format!("{value} · {date}"),"color":"005EB8","labelColor":"000000","style":"flat"});
     fs::write("badge.json", format!("{badge}\n"))?;
     println!(
         "**{value}** from {caught} caught, {missed} missed and {timeout} timed out. \

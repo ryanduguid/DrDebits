@@ -3,9 +3,10 @@
 
 //! Live link checking. Report-only: prints findings, never edits anything.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -103,12 +104,13 @@ pub fn collect_urls(root: &PyPath) -> Result<Vec<String>, Fail> {
             texts.push(builder::read_text(&p)?);
         }
     }
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
     for text in &texts {
         for m in URL_RE.find_iter(text) {
-            let url = m.as_str().trim_end_matches(['.', ',', ';']).to_string();
-            if !out.contains(&url) {
-                out.push(url);
+            let url = m.as_str().trim_end_matches(['.', ',', ';']);
+            if seen.insert(url) {
+                out.push(url.to_string());
             }
         }
     }
@@ -328,16 +330,45 @@ pub type Lookup = fn(&str, u16) -> Result<Vec<SocketAddr>, DnsError>;
 
 /// The real network: one resolution checked for public addresses and then
 /// used for the connection, with no proxy, so the address checked is the
-/// address connected to.
+/// address connected to. Shares one `ureq::Agent` and cached TLS
+/// platform-verifier config across requests sharing the first call's timeout;
+/// bodyless responses (redirects, 204, 304) return to the pool, whilst
+/// body-bearing responses are dropped unread without draining.
+/// `PublicResolver` runs per request/hop before pool borrow so private or
+/// rebound addresses stay blocked.
 pub struct Live {
-    pub lookup: Lookup,
+    lookup: Lookup,
+    agent: OnceLock<(Duration, ureq::Agent)>,
+}
+
+impl Live {
+    /// Create a live checker using `lookup` for DNS resolution.
+    #[must_use]
+    pub fn with_lookup(lookup: Lookup) -> Self {
+        Live {
+            lookup,
+            agent: OnceLock::new(),
+        }
+    }
+
+    fn agent(&self, timeout: Duration) -> &(Duration, ureq::Agent) {
+        self.agent.get_or_init(|| {
+            let resolver = PublicResolver {
+                lookup: self.lookup,
+            };
+            let agent = ureq::Agent::with_parts(
+                agent_config(timeout),
+                ureq::unversioned::transport::DefaultConnector::new(),
+                resolver,
+            );
+            (timeout, agent)
+        })
+    }
 }
 
 impl Default for Live {
     fn default() -> Self {
-        Live {
-            lookup: system_lookup,
-        }
+        Self::with_lookup(system_lookup)
     }
 }
 
@@ -467,15 +498,22 @@ impl Network for Live {
     }
 
     fn get(&self, url: &str, timeout: Duration) -> Result<Reply, GetError> {
-        let resolver = PublicResolver {
-            lookup: self.lookup,
+        let (cached_timeout, agent) = self.agent(timeout);
+        // Only touch .config() when the timeout differs: in ureq 3.6, request-level
+        // config disables caching the TLS PlatformVerifier on the connector.
+        let call = if *cached_timeout == timeout {
+            agent.get(url).call()
+        } else {
+            agent
+                .get(url)
+                .config()
+                .timeout_connect(Some(timeout))
+                .timeout_send_request(Some(timeout))
+                .timeout_recv_response(Some(timeout))
+                .build()
+                .call()
         };
-        let agent = ureq::Agent::with_parts(
-            agent_config(timeout),
-            ureq::unversioned::transport::DefaultConnector::new(),
-            resolver,
-        );
-        outcome(agent.get(url).call())
+        outcome(call)
     }
 }
 
@@ -670,5 +708,59 @@ mod tests {
             addrs[0],
             SocketAddr::new(IpAddr::from([93, 184, 216, 1]), 8443)
         );
+    }
+
+    #[test]
+    fn live_reuses_its_agent_and_applies_changed_timeouts() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/");
+        let server = std::thread::spawn(move || {
+            for delay_ms in [0u64, 500] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut req = Vec::new();
+                let mut byte = [0u8; 1];
+                while !req.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) > 0 {
+                    req.push(byte[0]);
+                }
+                if delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let default_live = Live::default();
+        let cached = Duration::from_secs(2);
+        assert!(std::ptr::eq(
+            default_live.agent(cached),
+            default_live.agent(Duration::from_millis(80))
+        ));
+        let agent: ureq::Agent = agent_config(cached).into();
+        let live = Live {
+            lookup: system_lookup,
+            agent: OnceLock::from((cached, agent)),
+        };
+        let first = live.agent(cached);
+        let second = live.agent(Duration::from_millis(80));
+        assert!(std::ptr::eq(first, second));
+        // Same-timeout path skips .config() and succeeds.
+        assert_eq!(
+            live.get(&url, cached),
+            Ok(Reply {
+                status: 204,
+                location: None
+            })
+        );
+        // Changed-timeout path uses .config() and enforces the shorter 80 ms limit.
+        assert_eq!(
+            live.get(&url, Duration::from_millis(80)),
+            Err(GetError::Timeout)
+        );
+        server.join().unwrap();
     }
 }

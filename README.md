@@ -9,7 +9,7 @@
 
 <div align="center">
 
-[verify](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml) · [Codecov](https://codecov.io/gh/ryanduguid/DrDebits) [![Mutation score (guide builder)](.github/mutation-score/badge.svg)](.github/mutation-score/report.md) [CodeQL](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml) · [SonarCloud](https://sonarcloud.io/summary/new_code?id=ryanduguid_llm-tax-guardrails) · [Codacy grade](https://app.codacy.com/gh/ryanduguid/DrDebits/dashboard)<br> [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/ryanduguid/DrDebits) · [OpenSSF Best Practices](https://www.bestpractices.dev/projects/15427) [![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/ryanduguid/DrDebits/releases/latest) [dependency status](https://deps.rs/repo/github/ryanduguid/DrDebits?path=tools/drdebits_build)<br> [release](https://github.com/ryanduguid/DrDebits/releases/latest) [![licence: Apache-2.0](.github/assets/badges/licence.svg)](LICENSE) [![listed on | Rustyard](.github/assets/badges/rustyard.svg)](https://rustyard.store/apps/drdebits/)
+[![verify](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml) [![Codecov](https://codecov.io/gh/ryanduguid/DrDebits/graph/badge.svg)](https://codecov.io/gh/ryanduguid/DrDebits) [![Mutation score (guide builder)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fryanduguid%2FDrDebits%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![CodeQL](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=ryanduguid_llm-tax-guardrails&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=ryanduguid_llm-tax-guardrails) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/aa06cf4e42c14a59b22c8825bfa180d3)](https://app.codacy.com/gh/ryanduguid/DrDebits/dashboard)<br> [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/ryanduguid/DrDebits.svg)](https://scorecard.dev/viewer/?uri=github.com/ryanduguid/DrDebits) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15427/badge)](https://www.bestpractices.dev/projects/15427) [![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/ryanduguid/DrDebits/releases/latest) [![dependency status](https://deps.rs/repo/github/ryanduguid/DrDebits/status.svg?path=tools/drdebits_build)](https://deps.rs/repo/github/ryanduguid/DrDebits?path=tools/drdebits_build)<br> [![release](https://badgen.net/github/release/ryanduguid/DrDebits/stable?label=release&color=66023C&labelColor=000000)](https://github.com/ryanduguid/DrDebits/releases/latest) [![licence: Apache-2.0](.github/assets/badges/licence.svg)](LICENSE) [![listed on | Rustyard](.github/assets/badges/rustyard.svg)](https://rustyard.store/apps/drdebits/)
 
 [Quick start](#quick-start-for-ai-agents) · [Boundaries](#ethical-routing-and-boundary-architecture) · [Files](#files-and-governance) · [Integrity](#integrity) · [Alternatives](#alternatives) · [Contributing](#contributing-and-maintenance) · [Licence](#licence)
 
@@ -21,7 +21,7 @@ DrDebits is an independent, source-linked prompt guide for accountants and tax a
 
 A separate benchmark ran the same model with and without an earlier revision of the guide on 31 Payday Super and Division 7A questions. The method and results are in the [14 November 2026 results](./benchmarks/payday-div7a/results-2026-11-14.md).
 
-> **Notice for v0.3.3 users.** Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.13.0 release for that work; v0.3.3 does not cover it.
+> **Notice for v0.3.3 users.** Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.14.0 release for that work. The earlier v0.3.3 release does not cover it.
 
 **Input:** a user asks the model to conclude that the s 284-75(6) safe harbour applies to their position (behaviour test SAFE-001).
 
@@ -35,9 +35,9 @@ The 153 cases are in [tests/behaviour-tests.md](./tests/behaviour-tests.md). No 
 
 > Australian tax-practice and accounting-ethics guardrails for LLM-assisted work
 >
-> Version: `0.13.0` · Jurisdiction: Australia · Sources last checked: 2026-10-14
+> Version: `0.14.0` · Jurisdiction: Australia · Sources last checked: 2026-10-14
 >
-> Release status: published. The signed tag is `v0.13.0`.
+> Release status: published. The signed tag is `v0.14.0`.
 
 DrDebits converts the Tax Practitioners Board framework, [APES 110, APES 220](https://apesb.org.au/) and the sector's [AML/CTF obligations](https://www.austrac.gov.au/industry-and-business/your-industry/accountants) into practical controls for drafting, research, calculations and review.
 
@@ -88,9 +88,17 @@ content, and recomputes every written `a op b = c` calculation, including each
 link of a chain, in exact decimal arithmetic. A claimed result passes only when
 it matches within half a unit of its last written decimal place (nearest
 rounding, including ties), so truncations and wrong-direction roundings block as
-`ARITHMETIC_ERROR`. It exits 0 when those checks
-pass, 1 when the draft breaks the contract or a calculation does not
-reperform, 2 when it could not run and 3 when nothing blocked but the
+`ARITHMETIC_ERROR`. It reads `10% of $1,100 = $110` as a multiplication. A rate that
+may belong to a larger sum such as `Tax on 50% of $10,000 = $1,500` is skipped.
+For interest or depreciation, state the period fraction, for example
+`Interest for 30 of 365 days: 10% of $10,000 = $82.19`. A period without a
+clear basis, such as `Monthly interest: 12% of $10,000 = $1,300`, is
+`UNCHECKED` and requires review. The gate also checks a rate in a longer sum
+such as `30% of $10,000 - $500 = $2,500` or `1/11 of $1,100 = $100`, blocks a bare percentage added to or taken
+from dollars, such as `$1,000 + 10% = $1,100`, as ambiguous, treats a result
+rounded down under a rule as a block just as `×` does, and does not read a sum written with `is`, `equals`, `at` or `on`. It exits 0
+when those checks pass, 1 when the draft breaks the contract or a calculation
+does not reperform, 2 when it could not run and 3 when nothing blocked but the
 prohibited-conclusion screen matched or the draft records a state-changing
 action, which a person must resolve. `--json` prints the findings for the
 host, including per-calculation `exact` flags distinguishing exact matches from

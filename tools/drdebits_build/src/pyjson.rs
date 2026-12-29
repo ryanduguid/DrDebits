@@ -5,6 +5,8 @@
 //! builder's `object_pairs_hook` refused it. Output matches
 //! `json.dumps(..., indent=2, ensure_ascii=False)`.
 
+use std::collections::HashSet;
+
 use num_bigint::BigInt;
 
 use crate::py;
@@ -270,8 +272,9 @@ pub fn loads(text: &str) -> Result<Json, DecodeError> {
                         let pairs = std::mem::take(pairs);
                         stack.pop();
                         // The builder's object_pairs_hook.
-                        for (i, (k, _)) in pairs.iter().enumerate() {
-                            if pairs[..i].iter().any(|(earlier, _)| earlier == k) {
+                        let mut seen = HashSet::with_capacity(pairs.len());
+                        for (k, _) in &pairs {
+                            if !seen.insert(k.as_str()) {
                                 return Err(DecodeError(format!(
                                     "duplicate key {}",
                                     py::repr_str(k)
@@ -703,5 +706,16 @@ mod tests {
                 .0
                 .starts_with("Maximum nesting depth exceeded:")
         );
+    }
+
+    #[test]
+    fn duplicate_key_reports_first_duplicate_and_handles_large_objects() {
+        assert_eq!(err(r#"{"a":1,"b":2,"b":3,"a":4}"#), "duplicate key 'b'");
+        assert_eq!(err(r#"{"a":1,"b":2,"a":3,"b":4}"#), "duplicate key 'a'");
+        let unique_entries: Vec<String> = (0..5_000).map(|i| format!(r#""k{i}":{i}"#)).collect();
+        let unique = format!("{{{}}}", unique_entries.join(","));
+        assert!(matches!(loads(&unique), Ok(Json::Object(pairs)) if pairs.len() == 5_000));
+        let dup = format!(r#"{{{},"k0":5000}}"#, unique_entries.join(","));
+        assert_eq!(err(&dup), "duplicate key 'k0'");
     }
 }

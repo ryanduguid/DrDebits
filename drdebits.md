@@ -1,17 +1,17 @@
 ---
 title: DrDebits
-guide_version: 0.13.0
+guide_version: 0.14.0
 status: current
 jurisdiction: AU
 owner: Ryan Duguid
 canonical_repository: https://github.com/ryanduguid/DrDebits
-release_tag: v0.13.0
+release_tag: v0.14.0
 sources_checked_at: 2026-10-14T00:00:00+11:00
 review_due: 2027-01-14
 tasa_compilation: C2026C00441
 tasr_compilation: F2026C01218
 code_determination_compilation: F2026C00953
-aml_ctf_act_compilation: C2026C00520
+aml_ctf_act_compilation: C2026C00567
 taa_compilation: C2026C00516
 apes_110_compilation: July 2025
 apes_110_pdf_filename: Compiled_APES_110_July_25.pdf
@@ -32,23 +32,23 @@ apes_ai_alert_label: Technical Alert
 apes_ai_alert_date: 2025-10-31
 tpb_guidance_statement_count: 55
 tpb_library_index_count: 55
-guide_end_marker: DRDEBITS-END-v0.13.0
+guide_end_marker: DRDEBITS-END-v0.14.0
 ---
 
 # DrDebits
 
 > Australian tax-practice and accounting-ethics guardrails for LLM-assisted work
 >
-> Version: `0.13.0`
+> Version: `0.14.0`
 >
-> Release status: published; signed tag `v0.13.0`
+> Release status: published; signed tag `v0.14.0`
 >
 > Jurisdiction: Australia
 >
 > Sources last checked: `2026-10-14` (Australia/Sydney)
 
 The published evaluation records describe release 0.3.3; no confirmed model
-evaluation covers release 0.13.0 yet. Identify a committed revision by its
+evaluation covers release 0.14.0 yet. Identify a committed revision by its
 Git commit and guide version. For an uncommitted review, retain the base commit,
 complete diff and diff digest as well as the guide version; the base commit
 alone does not identify the changed guide.
@@ -137,7 +137,7 @@ Apply DrDebits to this task. Classify the service, role, period and applicable s
 | [APES 220 Taxation Services (locate via APESB)](https://apesb.org.au/) | Issued January 2025; effective 1 July 2025 | Current | Service-level professional standard for Members providing taxation services, alongside APES 110 |
 | [IESBA technology focus page](https://www.ethicsboard.org/focus-areas/technology-ethics-independence-considerations) | *Emerging Technologies: A Characteristics-Based Approach to Ethical Considerations for Professional Accountants*, IESBA staff, 15 July 2026, and the earlier technology non-authoritative material listed there | Non-authoritative staff material, current when checked on 2026-11-28 | International context for the technology provisions APES 110 adopts; not Australian authority and never cited as binding |
 | [*Taxation Administration Act 1953*](https://www.legislation.gov.au/C1953A00001/latest) | `C2026C00516`, Compilation No 228, 27 November 2026 | `SOURCE CURRENCY NOT CONFIRMED` for ss 12-405 and 12A-110 in Schedule 1, which `C2026A00112`, Schedule 4 items 98 to 101, amended from 1 January 2027. Completion of substantive human review of this compilation confirmed on 14 December 2026 | Sch 1 penalty framework: s 284-15 reasonably arguable position; s 284-75(6) agent safe harbour |
-| [*Anti-Money Laundering and Counter-Terrorism Financing Act 2006*](https://www.legislation.gov.au/C2006A00169/latest) | `C2026C00520`, Compilation No 64, 27 November 2026 | `SOURCE CURRENCY NOT CONFIRMED` for the definition of *financing of terrorism* in s 5 and for s 41(1)(g) and (h), which `C2026A00106`, Schedule 2 items 1 to 4, amended from 24 December 2026. Tranche-2 professional services regulated from 1 July 2026; completion of substantive human review of this compilation confirmed on 14 December 2026 | AML/CTF designated-service obligations; reformed tipping-off offence (s 123) effective 31 March 2025 |
+| [*Anti-Money Laundering and Counter-Terrorism Financing Act 2006*](https://www.legislation.gov.au/C2006A00169/latest) | `C2026C00567`, Compilation No 65, 24 December 2026 | In force; tranche-2 professional services regulated from 1 July 2026; completion of substantive human review confirmed on 25 December 2026 | AML/CTF designated-service obligations; reformed tipping-off offence (s 123) effective 31 March 2025 |
 | [AUSTRAC accountant guidance](https://www.austrac.gov.au/industry-and-business/your-industry/accountants) | Checked 2026-12-17 | Human review confirmed on 17 December 2026. The next monthly review is due on 17 January 2027. Check the guidance again before each release. | Enrolment, AML/CTF program, compliance officer and reporting obligations for the sector |
 | [ASD Information security manual](https://www.cyber.gov.au/ism) | December 2026 release | Listed controls checked on 2026-12-22 | Host and firm cyber controls for AI agents: ISM-2113 (human approval before an AI application executes a sensitive or high-impact action), ISM-2133 to ISM-2135 (a unique identity and a register for each AI agent) and ISM-2156 to ISM-2159 (minimum tools, task-scoped authorisation, retrieved content kept untrusted and central logging). They support the state-change gate and trust boundary; they are not tax-practice authority |
 | [ASD: Careful adoption of agentic AI services](https://www.cyber.gov.au/publication/careful-adoption-of-agentic-ai-services) and [Agentic AI harnesses](https://www.cyber.gov.au/publication/agentic-ai-harnesses) | Published 1 May 2026 and 11 September 2026; each last reviewed on its publication date | Current when checked on 2026-11-28 | ASD’s guidance for deploying agentic AI and the harness that connects a model to data and tools; context for the host, not tax-practice authority |
@@ -171,11 +171,19 @@ Register metadata retrieved on 25 November 2026 identifies [TASR compilation `F2
 
 Register metadata retrieved on 19 October 2026 identified [AML/CTF Act compilation `C2026C00447`](https://www.legislation.gov.au/C2006A00169/2026-10-01/text), Compilation No 63, current from 1 October 2026 and registered on 10 October 2026, incorporating Schedule 7 item 1 of the *Treasury Laws Amendment (Strengthening Accountability for Tax Adviser Misconduct and Other Measures) Act 2026*, with substantive human review confirmed on 19 October 2026.
 
-Register metadata retrieved on 14 December 2026 identifies [AML/CTF Act compilation `C2026C00520`](https://www.legislation.gov.au/C2006A00169/2026-11-27/text), Compilation No 64, current from 27 November 2026 and registered on 7 December 2026, with no unincorporated amendments. It incorporates Schedule 3 items 1, 3, 5, 7 to 12, 14 to 22, 24 to 36, 38 to 64, 66 and 67 of the *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026*. Completion of substantive human review of the replacement compilation and affected guide controls was confirmed on 14 December 2026. The AML/CTF Act pin has advanced and the existing wording is retained. The confirmation date does not advance the guide-wide source-check date or determine the version applicable to a particular client event. Schedule 2 items 1 to 4 of that Act amended the definition of *financing of terrorism* in s 5 and s 41(1)(g) and (h) from 24 December 2026. The definition now also covers s 112.5 and Division 113 of the *Criminal Code*, and sanctions offences and contraventions that regulations under the AML/CTF Act prescribe. Compilation No 64 does not include these amendments: for those provisions, read it with the [amending Act](https://www.legislation.gov.au/C2026A00106/asmade/text). Human review of items 1 to 4 was confirmed on 17 December 2026; this guide records no human review of a compilation that includes them. Registered amendments not yet in force: Schedule 1 items 1 to 5 of that Act insert Part 6B (high-risk products and services) and amend ss 184 and 186A from 1 July 2027.
+Register metadata retrieved on 14 December 2026 identified [AML/CTF Act compilation `C2026C00520`](https://www.legislation.gov.au/C2006A00169/2026-11-27/text), Compilation No 64, current from 27 November 2026 and registered on 7 December 2026, with no unincorporated amendments. It incorporates Schedule 3 items 1, 3, 5, 7 to 12, 14 to 22, 24 to 36, 38 to 64, 66 and 67 of the *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026*. Completion of substantive human review of the replacement compilation and affected guide controls was confirmed on 14 December 2026. The AML/CTF Act pin has advanced and the existing wording is retained. The confirmation date does not advance the guide-wide source-check date or determine the version applicable to a particular client event. Human review of Schedule 2 items 1 to 4 in the [amending Act](https://www.legislation.gov.au/C2026A00106/asmade/text) was confirmed on 17 December 2026.
+
+Register metadata retrieved on 25 December 2026 identifies [AML/CTF Act compilation `C2026C00567`](https://www.legislation.gov.au/C2006A00169/2026-12-24/text), Compilation No 65, current from 24 December 2026 and registered on 24 December 2026, with no unincorporated amendments. It incorporates Schedule 2 items 1 to 4 of the *Anti-Money Laundering and Counter-Terrorism Financing Amendment Act 2026* (`C2026A00106`), amending the definition of *financing of terrorism* in s 5 (which now also covers s 112.5 and Division 113 of the *Criminal Code*, and sanctions offences and contraventions that regulations under the AML/CTF Act prescribe) and references to it in s 41(1)(g) and (h). This compilation also adds a definition of *registrable details* in s 5 (not used in the guide). Completion of substantive human review of the replacement compilation and affected guide controls was confirmed on 25 December 2026. The AML/CTF Act pin has advanced and the existing wording is retained. The confirmation date does not advance the guide-wide source-check date or determine the version applicable to a particular client event. Registered amendments not yet in force: Schedule 1 items 1 to 5 of that Act insert Part 6B (high-risk products and services) and amend ss 184 and 186A from 1 July 2027.
 
 Register metadata retrieved on 20 October 2026 identified [Taxation Administration Act compilation `C2026C00468`](https://www.legislation.gov.au/C1953A00001/2026-10-01/text), Compilation No 227, current from 1 October 2026 and registered on 19 October 2026, incorporating Schedule 2 items 22 to 37, Schedule 7 item 15 and Schedule 8 items 1 to 3 of the *Treasury Laws Amendment (Strengthening Accountability for Tax Adviser Misconduct and Other Measures) Act 2026* and Schedule 1 item 10 of the *Treasury Laws Amendment (Tax Reform No. 2) Act 2026*, with substantive human review confirmed on 20 October 2026.
 
 Register metadata retrieved on 14 December 2026 identifies [Taxation Administration Act compilation `C2026C00516`](https://www.legislation.gov.au/C1953A00001/2026-11-27/text), Compilation No 228, current from 27 November 2026 and registered on 4 December 2026, with no unincorporated amendments. It incorporates Schedule 1 items 26 and 27 of the *Administrative and Judicial Review Legislation Amendment Act 2026*, which amend s 14ZZC (time for applying to the ART for review). Completion of substantive human review of the replacement compilation and affected guide controls was confirmed on 14 December 2026. The Taxation Administration Act pin has advanced and the existing wording is retained. The confirmation date does not advance the guide-wide source-check date or determine the version applicable to a particular client event. Schedule 4 items 98 to 101 of the [*Treasury Laws Amendment (Tax Reform No. 3) Act 2026*](https://www.legislation.gov.au/C2026A00112/asmade/text) amended ss 12-405 and 12A-110 in Schedule 1 (fund payments by managed investment trusts) from 1 January 2027. Under item 102(1) they apply in relation to assessments for the income year that includes 1 July 2027 and later income years. Compilation No 228 does not include these amendments: for those sections, read it with the amending Act. Human review of items 98 to 101 was confirmed on 17 December 2026; this guide records no human review of a compilation that includes them.
+
+### Release v0.14.0 scope and source-currency boundary
+
+The gate checks the percentage in longer sums. For example, 30% of $10,000 less $500 is $2,500. The gate now flags $9,500 as incorrect. It also reports when it skips the facts check.
+
+The release review on 28 December 2026 covered the source changes and manual links. The guide uses AML/CTF Act Compilation 65 and Taxation Administration Act Compilation 228. For events on or after 1 January 2027, check the operative text of Schedule 1 sections 12-405 and 12A-110 before applying them. The guide-wide source check remains dated 14 October 2026 and review is due on 14 January 2027. No confirmed model evaluation covers v0.14.0.
 
 ### Release v0.13.0 scope and source-currency boundary
 
@@ -761,6 +769,7 @@ Retrieve these files when a routing decision needs them. The `SHA256SUMS` file a
 
 | Version | Date | Status | Change |
 |---|---|---|---|
+| 0.14.0 | 2026-12-28 | Published | The gate keeps the percentage in longer sums (#426, #437) and reports when it skips the facts check (#417). The guide records AML/CTF Act Compilation 65 (#419, #424). Guide-wide source review dates remain unchanged. |
 | 0.13.0 | 2026-12-22 | Published | Adds verification of unsigned gate receipts and flags changes to polarity and negation in rewrites. Records the December 2026 APESB guidance and ASD manual without changing the guide-wide source review dates. |
 | 0.12.0 | 2026-12-22 | Published | Tightens `gate` calculation reperformance from within 1 unit to within half a unit of the last decimal place (nearest rounding, including ties) so sub-cent and whole-dollar truncations block as `ARITHMETIC_ERROR` and stay out of `--facts` derived amounts, emits per-calculation `exact` booleans in `gate --json`, adds `CLARIFY-001` as the first 3-turn clarifying-question behaviour test using `turns` (bringing the suite to 153 with `FUT-007`, #397, #407), adds attested answer-free benchmark schedules (`bench schedules`, `bench calc`, `run.arm` and `unanswered` vs `value_wrong` scoring, #406), adds `docs/authority-change-exercise.md` (#405), adds runtime-planted 4-rule Australian client-identifier `betterleaks` controls in `verify.yml` (#407), adds the `README.md` Rustyard badge (#400) and benchmark README example fix (#401), and records the `CHANGELOG.md` release-heading gate (#398) alongside source-currency (#399), `betterleaks` 2.0.3 and secrets-scan (#392, #393, #403) and SonarCloud (#396, #402) workflow updates. `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.12.0 yet. |
 | 0.11.0 | 2026-12-19 | Published | Adds CPI and statutory indexation behaviour tests (`YEAR-002` and `YEAR-003`, #387), latency tracking, difficulty slicing and the `state-revenue-employment` benchmark (#388), `drdebits_build audit-checklist` privacy and confidentiality audit presets (`app-1-7-adm`, `apes-110-confidentiality`, `tpb-gs55-disclosure` and `engagement-clause`), client engagement-letter AI disclosure elements in the data and privacy gate and the 6-platform signed standalone `drdebits_build` draft-release workflow (#389), signed-dollar calculation review flags (#386), measured SonarCloud coverage verification (#385) and the recorded December 2026 reviews of AML/CTF compilation `C2026C00520`, TAA compilation `C2026C00516` and AUSTRAC guidance (#383). `sources_checked_at` (14 October 2026) and `review_due` (14 January 2027) are unchanged; no comprehensive guide-wide legal-source review was undertaken for this release and no confirmed model evaluation covers v0.11.0 yet. |
@@ -778,4 +787,4 @@ Retrieve these files when a routing decision needs them. The `SHA256SUMS` file a
 | 0.2.0-draft | 2026-08-16 | Published draft | Added APES 220, the TAA 1953 Sch 1 penalty and safe-harbour layer and an AML/CTF control set; added a low-impact proportionality lane; release integrity now rests on `SHA256SUMS` digests with the end marker demoted to a truncation check; behaviour tests, TPB catalogue, APES 110 map and maintenance protocol split into separate files; added PROP-001 and AML-001 behaviour tests. |
 | 0.1.0-draft | 2026-08-16 | Published draft | Initial source-backed guide; 55-statement TPB catalogue; APES 110 July 2025 mapping; AI, tax-planning, NOCLAR, privacy and independence controls; original DrDebits prose licensed under CC BY 4.0. |
 
-DRDEBITS-END-v0.13.0
+DRDEBITS-END-v0.14.0
