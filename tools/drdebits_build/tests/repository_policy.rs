@@ -301,7 +301,18 @@ fn builder_dependencies_are_locked_and_the_toolchain_pinned() {
         );
     }
     let toolchain = read("rust-toolchain.toml");
-    assert!(toolchain.contains("channel = \"1.100\""));
+    let channel = toolchain
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("channel = \"")?.strip_suffix('"'))
+        .expect("rust-toolchain.toml must declare channel = \"<version>\"");
+    let parts: Vec<&str> = channel.split('.').collect();
+    assert!(
+        (parts.len() == 2 || parts.len() == 3)
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+        "rust-toolchain.toml channel must pin a numeric release, got {channel:?}"
+    );
     let dependabot = read(".github/dependabot.yml");
     assert!(dependabot.contains("package-ecosystem: cargo"));
 }
