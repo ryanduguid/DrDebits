@@ -11,15 +11,15 @@
 
 [![verify](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml)
 [![Codecov](https://codecov.io/gh/ryanduguid/DrDebits/graph/badge.svg)](https://codecov.io/gh/ryanduguid/DrDebits)
-[![Mutation score (guide builder)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fryanduguid%2FDrDebits%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md)
+[![Mutation score (guide builder)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fryanduguid%2FDrDebits%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md)<br>
 [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=ryanduguid_llm-tax-guardrails&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=ryanduguid_llm-tax-guardrails)
-[![Codacy code quality](https://app.codacy.com/project/badge/Grade/aa06cf4e42c14a59b22c8825bfa180d3)](https://app.codacy.com/gh/ryanduguid/DrDebits/dashboard)<br>
+[![Codacy code quality](https://app.codacy.com/project/badge/Grade/aa06cf4e42c14a59b22c8825bfa180d3)](https://app.codacy.com/gh/ryanduguid/DrDebits/dashboard)
+[![CodeQL](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml)
+[![dependency status](https://deps.rs/repo/github/ryanduguid/DrDebits/status.svg?path=tools/drdebits_build)](https://deps.rs/repo/github/ryanduguid/DrDebits?path=tools/drdebits_build)<br>
 [![SLSA build provenance](.github/assets/badges/slsa.svg)](https://github.com/ryanduguid/DrDebits/attestations)
 [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/ryanduguid/DrDebits.svg)](https://scorecard.dev/viewer/?uri=github.com/ryanduguid/DrDebits)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15427/badge)](https://www.bestpractices.dev/projects/15427)
-[![CodeQL](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml)
-[![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/ryanduguid/DrDebits/releases/latest)
-[![dependency status](https://deps.rs/repo/github/ryanduguid/DrDebits/status.svg?path=tools/drdebits_build)](https://deps.rs/repo/github/ryanduguid/DrDebits?path=tools/drdebits_build)<br>
+[![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/ryanduguid/DrDebits/releases/latest)<br>
 [![release](https://badgen.net/github/release/ryanduguid/DrDebits/stable?label=release&color=66023C&labelColor=000000)](https://github.com/ryanduguid/DrDebits/releases/latest)
 [![licence: Apache-2.0](.github/assets/badges/licence.svg)](LICENSE)
 [![listed on | Rustyard](.github/assets/badges/rustyard.svg)](https://rustyard.store/apps/drdebits/)
