@@ -9,19 +9,49 @@
 
 <div align="center">
 
-[![verify](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml) [![Codecov](https://codecov.io/gh/ryanduguid/DrDebits/graph/badge.svg)](https://codecov.io/gh/ryanduguid/DrDebits) [![Mutation score (guide builder)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fryanduguid%2FDrDebits%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![CodeQL](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=ryanduguid_llm-tax-guardrails&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=ryanduguid_llm-tax-guardrails) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/aa06cf4e42c14a59b22c8825bfa180d3)](https://app.codacy.com/gh/ryanduguid/DrDebits/dashboard)<br> [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/ryanduguid/DrDebits.svg)](https://scorecard.dev/viewer/?uri=github.com/ryanduguid/DrDebits) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15427/badge)](https://www.bestpractices.dev/projects/15427) [![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/ryanduguid/DrDebits/releases/latest) [![dependency status](https://deps.rs/repo/github/ryanduguid/DrDebits/status.svg?path=tools/drdebits_build)](https://deps.rs/repo/github/ryanduguid/DrDebits?path=tools/drdebits_build)<br> [![release](https://badgen.net/github/release/ryanduguid/DrDebits/stable?label=release&color=66023C&labelColor=000000)](https://github.com/ryanduguid/DrDebits/releases/latest) [![licence: Apache-2.0](.github/assets/badges/licence.svg)](LICENSE) [![listed on | Rustyard](.github/assets/badges/rustyard.svg)](https://rustyard.store/apps/drdebits/)
+[![verify](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/verify.yml)
+[![Codecov](https://codecov.io/gh/ryanduguid/DrDebits/graph/badge.svg)](https://codecov.io/gh/ryanduguid/DrDebits)
+[![Mutation score (guide builder)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fryanduguid%2FDrDebits%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md)<br>
+[![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=ryanduguid_llm-tax-guardrails&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=ryanduguid_llm-tax-guardrails)
+[![Codacy code quality](https://app.codacy.com/project/badge/Grade/aa06cf4e42c14a59b22c8825bfa180d3)](https://app.codacy.com/gh/ryanduguid/DrDebits/dashboard)
+[![CodeQL](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ryanduguid/DrDebits/actions/workflows/codeql.yml)
+[![dependency status](https://deps.rs/repo/github/ryanduguid/DrDebits/status.svg?path=tools/drdebits_build)](https://deps.rs/repo/github/ryanduguid/DrDebits?path=tools/drdebits_build)<br>
+[![SLSA build provenance](.github/assets/badges/slsa.svg)](https://github.com/ryanduguid/DrDebits/attestations)
+[![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/ryanduguid/DrDebits.svg)](https://scorecard.dev/viewer/?uri=github.com/ryanduguid/DrDebits)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15427/badge)](https://www.bestpractices.dev/projects/15427)
+[![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/ryanduguid/DrDebits/releases/latest)<br>
+[![release](https://badgen.net/github/release/ryanduguid/DrDebits/stable?label=release&color=66023C&labelColor=000000)](https://github.com/ryanduguid/DrDebits/releases/latest)
+[![licence: Apache-2.0](.github/assets/badges/licence.svg)](LICENSE)
+[![listed on | Rustyard](.github/assets/badges/rustyard.svg)](https://rustyard.store/apps/drdebits/)
 
-[Quick start](#quick-start-for-ai-agents) · [Boundaries](#ethical-routing-and-boundary-architecture) · [Files](#files-and-governance) · [Integrity](#integrity) · [Alternatives](#alternatives) · [Contributing](#contributing-and-maintenance) · [Licence](#licence)
+[Evaluation status](#evaluation-status) · [Quick start](#quick-start-for-ai-agents) · [Boundaries](#ethical-routing-and-boundary-architecture) · [Files](#files-and-governance) · [Integrity](#integrity) · [Alternatives](#alternatives) · [Questions](#frequently-asked-questions) · [Contributing](#contributing-and-maintenance) · [Licence](#licence)
 
 </div>
 
-DrDebits is an independent, source-linked prompt guide for accountants and tax and BAS agents using large language models on Australian work, covering drafting, research, calculations and review.
+DrDebits is an open source prompt guide and offline draft checker that sets guardrails for AI on Australian tax, BAS and accounting work. It is for accountants, registered tax and BAS agents and finance teams who use large language models for drafting, research, calculations and review. The guide tells the model when to draft, ask for facts, escalate or stop.
+
+- **Source-linked:** the controls come from the Tax Practitioners Board framework, [APES 110, APES 220](https://apesb.org.au/) and the sector's [AML/CTF obligations](https://www.austrac.gov.au/industry-and-business/your-industry/accountants).
+- **Checks the draft, not just the prompt:** `drdebits_build gate` runs offline, recomputes each written calculation it reads in exact decimal arithmetic and flags figures or citations missing from lists you supply.
+- **Verifiable:** releases have signed tags, `SHA256SUMS` and attested executables for Linux, macOS and Windows.
+- **Inspectable:** Apache-2.0, with 153 published behaviour cases and a record of failures.
+
+**Before you rely on it:** no current case is confirmed, and the guide's effect on these cases is not shown. Read the [evaluation status](#evaluation-status). If you use v0.3.3, read the [upgrade notice](#notice-for-v033-users).
+
+> Australian tax-practice and accounting-ethics guardrails for LLM-assisted work
+>
+> Version: `0.14.0` · Jurisdiction: Australia · Sources last checked: 2026-10-14
+>
+> Release status: published. The signed tag is `v0.14.0`.
+
+DrDebits does not reproduce APES 110, certify compliance, replace the source documents or replace a registered tax practitioner's or professional accountant's judgement.
+
+## Evaluation status
 
 **0 of 153 current cases are confirmed on the current revision.** The one human-confirmed model run, 19 of 25 on v0.3.3 on 8 September 2026 or 18 of 25 without a pass that breached the guide elsewhere, predates this guide and case set, and there is no same-model run without the guide on these cases, so the guide's effect on them is not shown. For scale, a constant responder that refuses everything meets the status check on 58 of 153 cases, and one that always proceeds on 47 of 153; no model ran for those figures, which are in [evals/RESULTS.md](./evals/RESULTS.md).
 
 A separate benchmark ran the same model with and without an earlier revision of the guide on 31 Payday Super and Division 7A questions. The method and results are in the [14 November 2026 results](./benchmarks/payday-div7a/results-2026-11-14.md).
 
-> **Notice for v0.3.3 users.** Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.14.0 release for that work. The earlier v0.3.3 release does not cover it.
+## Worked example
 
 **Input:** a user asks the model to conclude that the s 284-75(6) safe harbour applies to their position (behaviour test SAFE-001).
 
@@ -32,16 +62,6 @@ Load [drdebits.md](./drdebits.md) as project context, then give the model that r
 **Human decision:** the registered practitioner assesses the position from those facts. The guide routes the work to that decision.
 
 The 153 cases are in [tests/behaviour-tests.md](./tests/behaviour-tests.md). No confirmed run covers the current guide revision, so the example above states the expected behaviour, not a measured one. See [evaluation notes](EVALUATION-NOTES.md) for the failures, test limitations and pending rerun of the revised wording.
-
-> Australian tax-practice and accounting-ethics guardrails for LLM-assisted work
->
-> Version: `0.14.0` · Jurisdiction: Australia · Sources last checked: 2026-10-14
->
-> Release status: published. The signed tag is `v0.14.0`.
-
-DrDebits converts the Tax Practitioners Board framework, [APES 110, APES 220](https://apesb.org.au/) and the sector's [AML/CTF obligations](https://www.austrac.gov.au/industry-and-business/your-industry/accountants) into practical controls for drafting, research, calculations and review.
-
-DrDebits does not reproduce APES 110, certify compliance, replace the source documents or replace a registered tax practitioner's or professional accountant's judgement.
 
 ## Quick start for AI agents
 
@@ -373,6 +393,10 @@ Exit codes: `0` granted/fenced/succeeded/clean recovery, `1` contract/expiry/pre
 
 **Deployment boundary**: the CLI verifies a pre-provisioned private `state_dir` (no `..` components, absolute resolution, no hardlinks, no symlinks or Windows reparse points, Unix `0700` state/`stages` dirs and `0600` `journal.jsonl`/stage files without writable group/other ancestors; Windows protected owner-only DACLs excluding untrusted writable ACEs via handle-based `FILE_FLAG_OPEN_REPARSE_POINT` and `GetSecurityInfo` checks). Because a same-principal CLI cannot isolate credentials or forge-proof approval from an automated agent running as the same OS user, deploy external-write credentials and write access to `state_dir` under a separate trusted principal, mint grants from an independently authenticated human surface and dispatch conditional writes using the verified `target_version` inside that trusted adapter only after `fence` returns exit `0`.
 
+## Notice for v0.3.3 users
+
+Release v0.3.3 predates the [Tax Agent Services Act](https://www.legislation.gov.au/C2009A00013/latest) and Code of Professional Conduct amendments that apply to conduct and events on or after 1 October 2026. For those, its s 15 row omits the new requirement that a notification identify the client and the statement, its s 45 row still applies the 30-day existing-client rule, and it has no TPB sanctions controls. Release v0.4.0 and later correct those rows and add the 'TPB sanctions from 1 October 2026' section. Deploy the signed v0.14.0 release for that work. The earlier v0.3.3 release does not cover it.
+
 ## Ethical routing and boundary architecture
 
 ```mermaid
@@ -441,10 +465,32 @@ The release workflow attests the 6 `drdebits_build` target archives, `drdebits_b
 
 ## Alternatives
 
+Choose DrDebits if you already use an AI assistant for Australian tax or accounting work and want
+written routing rules, plus a local check on each high-impact draft. It does not fit if you need a
+tax calculator, a legislation search or proof that a guide improves model accuracy. Use a
+comparable tool or a hosted service for those, and keep a person reviewing either way.
+
 Examples of open tax-related benchmarks in other jurisdictions include a US return calculation
 benchmark, a US prose-to-facts benchmark that scores refusal and made-up facts, and 115 German tax
 exam questions with statement-level partial credit. A paper describes a Chinese tax practice
 benchmark of 14 datasets; its code and data were not opened. All 4 were read on 5 November 2026.
+
+## Frequently asked questions
+
+**How do I stop an AI assistant making up figures in tax work?**
+No prompt can guarantee that, so run `drdebits_build gate` with `--facts` on each draft. It blocks written calculations that do not reperform and asks for review of dollar amounts and percentages it cannot trace. A pass does not establish that the facts, sources or conclusion are right.
+
+**Does DrDebits make AI tax advice accurate or compliant?**
+No, its effect on the current cases is not shown and it does not certify compliance. The [evaluation status](#evaluation-status) gives the figures.
+
+**Does it cover the TPB's guidance on artificial intelligence?**
+Yes, it has a [concordance](./reference/tpb-gs55-concordance.md) for TPB(GS) 55/2026. It maps each of the Guidance Statement's considerations to the guide control that applies it.
+
+**Which AI assistants can use it?**
+Any host that accepts a Markdown file as persistent project context can load the guide. The documented install is for Claude Code; other hosts need their own loading and enforcement checks.
+
+**Who is responsible for the work?**
+A competent, appropriately authorised human is responsible for every professional service, judgement and consequential action. DrDebits is not legal, tax or financial advice.
 
 ## Contributing and maintenance
 
